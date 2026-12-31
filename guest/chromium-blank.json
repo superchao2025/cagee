@@ -1,0 +1,9 @@
+{
+  "HomepageLocation": "about:blank",
+  "HomepageIsNewTabPage": false,
+  "NewTabPageLocation": "about:blank",
+  "RestoreOnStartup": 4,
+  "RestoreOnStartupURLs": ["about:blank"],
+  "ApplicationLocaleValue": "en-US",
+  "AcceptLanguages": "en-US,en"
+}

@@ -1,0 +1,103 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: cage-preview:; media-src cage-preview:; frame-src cage-preview:; connect-src ws://127.0.0.1:*" />
+    <title>cagee</title>
+    <link rel="stylesheet" href="xterm.css" />
+    <link rel="stylesheet" href="style.css" />
+  </head>
+  <body>
+    <aside class="sidebar">
+      <div class="sidebar-top drag">
+        <button type="button" id="brand">cagee</button>
+      </div>
+      <nav id="nav"></nav>
+      <div id="projects" class="sidebar-scroll"></div>
+    </aside>
+
+    <main>
+      <header id="topbar" class="topbar drag">
+        <div class="topbar-heading">
+          <span id="title"></span>
+        </div>
+        <span class="spacer"></span>
+        <span id="browser-tools" hidden>
+          <button type="button" id="paste">粘贴到虚拟机</button>
+          <button type="button" id="copy" disabled>复制虚拟机剪贴板</button>
+        </span>
+        <span id="settings-tools" hidden></span>
+        <span id="page-tools" hidden></span>
+        <button type="button" id="session-info" class="icon-button" hidden></button>
+        <button type="button" id="toggle-browser" class="icon-button" hidden></button>
+      </header>
+
+      <div id="content" data-view="home">
+        <section id="layer-home" class="page">
+          <div id="home"></div>
+        </section>
+        <section id="layer-network" class="page">
+          <div class="page-body">
+            <div id="network"></div>
+            <h3>日志</h3>
+            <pre id="logs"></pre>
+          </div>
+        </section>
+        <section id="layer-settings" class="settings-layout">
+          <nav id="settings-tabs" class="settings-nav"></nav>
+          <div id="settings-body" class="settings-main"></div>
+        </section>
+        <section id="layer-history" class="page">
+          <div class="page-body">
+            <div id="history"></div>
+          </div>
+        </section>
+        <section id="layer-vm" class="page">
+          <div class="page-body vm-page">
+            <div id="vm"></div>
+          </div>
+        </section>
+        <section id="layer-files">
+          <div class="files-main">
+            <div id="files-tabs" class="files-tabs"></div>
+            <div id="files-crumb" class="files-crumb"></div>
+            <div class="files-viewer-wrap">
+              <div id="files-find" class="files-find" hidden></div>
+              <div id="files-viewer" class="files-viewer"></div>
+            </div>
+          </div>
+          <aside class="files-side">
+            <div id="files-side-head" class="files-side-head"></div>
+            <div id="files-list" class="files-list"></div>
+          </aside>
+        </section>
+        <section id="layer-browser">
+          <div id="screen"></div>
+          <div id="vnc-placeholder">
+            <p>虚拟机启动后可以使用浏览器</p>
+            <button type="button" id="vnc-start" class="primary">启动环境</button>
+          </div>
+        </section>
+        <section id="layer-terminal">
+          <div id="question" hidden>
+            <span id="question-text"></span>
+            <button type="button" id="question-reopen" class="primary">改用其他方式继续</button>
+          </div>
+          <div id="terminals"></div>
+        </section>
+      </div>
+
+      <footer class="statusbar">
+        <div id="status-items"></div>
+        <div id="status-ports"></div>
+        <div id="status-traffic" class="status-item" title="连接延迟与实时网速"></div>
+        <span class="spacer"></span>
+        <div id="status-clock" class="status-item" title="虚拟机时区的当前时间"></div>
+        <div id="status-power"></div>
+      </footer>
+    </main>
+
+    <div id="toast" hidden></div>
+    <script type="module" src="app.js"></script>
+  </body>
+</html>

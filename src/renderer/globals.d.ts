@@ -1,0 +1,59 @@
+type TerminalInfo = import("../main/terminals").TerminalInfo;
+type TerminalEvent = import("../main/terminals").TerminalEvent;
+type TerminalRequest = import("../main/terminals").TerminalRequest;
+
+interface CageBridge {
+  api<T>(method: "GET" | "POST" | "PUT", route: string, body?: unknown): Promise<T>;
+  vncUrl(): Promise<string>;
+  pickDirectory(): Promise<string | null>;
+  showLogs(): Promise<void>;
+  files: {
+    list(dir?: string): Promise<import("../core/files").FileListing>;
+    read(file: string): Promise<import("../core/files").FileContent>;
+    write(file: string, text: string): Promise<import("../core/files").FileContent>;
+    copyText(text: string): Promise<void>;
+    relative(file: string): Promise<string>;
+    duplicate(file: string): Promise<string>;
+    rename(file: string, name: string): Promise<string>;
+    remove(file: string): Promise<void>;
+    reveal(file: string): Promise<void>;
+  };
+  pasteImage(): Promise<string | null>;
+  clipboardText(): Promise<string>;
+  uploadImage(data: ArrayBuffer, ext?: string): Promise<string>;
+  ensureBrowser(accountId: string): Promise<void>;
+  openLink(url: string, accountId: string): Promise<void>;
+  openHostLink(url: string): Promise<void>;
+  onNavigate(listener: (view: string) => void): void;
+  terminals: {
+    list(): Promise<TerminalInfo[]>;
+    output(id: string): Promise<string>;
+    open(request: TerminalRequest): Promise<string>;
+    reconnect(id: string): Promise<boolean>;
+    rebindAgent(agent: TerminalRequest["agent"], accountId: string): Promise<void>;
+    input(id: string, data: string): void;
+    resize(id: string, cols: number, rows: number): void;
+    decide(id: string, decision: import("../core/sessionLoop").LimitDecision): void;
+    reopenLimit(id: string): void;
+    release(id: string): void;
+    stop(id: string): void;
+    close(id: string): void;
+    closeSession(id: string): void;
+    subscribe(listener: (event: TerminalEvent) => void): void;
+  };
+}
+
+interface Window {
+  cage: CageBridge;
+}
+
+declare module "@novnc/novnc" {
+  export default class RFB extends EventTarget {
+    constructor(target: Element, url: string);
+    scaleViewport: boolean;
+    resizeSession: boolean;
+    clipboardPasteFrom(text: string): void;
+    focus(): void;
+    disconnect(): void;
+  }
+}

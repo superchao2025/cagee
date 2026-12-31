@@ -1,0 +1,132 @@
+// 给虚拟机里每个会话的通用说明：接入了哪些目录、各项目怎么编译安装，以及用户自己补充的内容。
+import fs from "node:fs";
+import path from "node:path";
+import type { Config } from "./config";
+
+/** 项目根目录往下找几层构建文件。 */
+const MAX_DEPTH = 2;
+const MAX_ENTRIES = 30;
+const SKIP = new Set(["node_modules", "build", "target", "dist", "out", "vendor", "Pods", "DerivedData"]);
+
+export interface BuildEntry {
+  /** 相对项目根目录，根目录本身为 "."。 */
+  dir: string;
+  label: string;
+  command: string;
+}
+
+const nodeCommand = (names: Set<string>) => (names.has("pnpm-lock.yaml") ? "mac pnpm" : names.has("yarn.lock") ? "mac yarn" : "mac npm");
+
+const KINDS: { label: string; match(names: Set<string>): string | undefined }[] = [
+  { label: "Gradle", match: (names) => (names.has("gradlew") ? "./gradlew" : undefined) },
+  { label: "Maven", match: (names) => (names.has("pom.xml") ? (names.has("mvnw") ? "./mvnw" : "mvn") : undefined) },
+  { label: "Flutter", match: (names) => (names.has("pubspec.yaml") ? "flutter" : undefined) },
+  {
+    label: "Xcode",
+    match: (names) => ([...names].some((name) => !name.startsWith("_") && /\.(xcodeproj|xcworkspace)$/.test(name)) ? "xcodebuild" : undefined),
+  },
+  { label: "Node", match: (names) => (names.has("package.json") ? nodeCommand(names) : undefined) },
+  { label: "Rust", match: (names) => (names.has("Cargo.toml") ? "mac cargo" : undefined) },
+  { label: "Go", match: (names) => (names.has("go.mod") ? "mac go" : undefined) },
+  { label: "Make", match: (names) => (names.has("Makefile") ? "mac make" : undefined) },
+];
+
+/** 按构建文件识别项目的编译方式；上级目录已经识别出的同类型不再重复列子目录。 */
+export function detectBuilds(root: string): BuildEntry[] {
+  const found: BuildEntry[] = [];
+  const queue: { dir: string; depth: number; seen: Set<string> }[] = [{ dir: ".", depth: 0, seen: new Set() }];
+  while (queue.length && found.length < MAX_ENTRIES) {
+    const { dir, depth, seen } = queue.shift()!;
+    let entries: fs.Dirent[];
+    try {
+      entries = fs.readdirSync(path.join(root, dir), { withFileTypes: true });
+    } catch {
+      continue;
+    }
+    const names = new Set(entries.map((entry) => entry.name));
+    const matched = new Set(seen);
+    for (const kind of KINDS) {
+      const command = seen.has(kind.label) ? undefined : kind.match(names);
+      if (!command) continue;
+      matched.add(kind.label);
+      found.push({ dir, label: kind.label, command });
+    }
+    if (depth >= MAX_DEPTH) continue;
+    for (const entry of entries.sort((a, b) => a.name.localeCompare(b.name))) {
+      if (!entry.isDirectory() || entry.name.startsWith(".") || SKIP.has(entry.name) || /\.(xcodeproj|xcworkspace)$/.test(entry.name)) continue;
+      queue.push({ dir: path.posix.join(dir, entry.name), depth: depth + 1, seen: matched });
+    }
+  }
+  return found.slice(0, MAX_ENTRIES);
+}
+
+function buildLinesByDir(entries: BuildEntry[], commands: boolean): string[] {
+  const dirs = new Map<string, string[]>();
+  for (const { dir, label, command } of entries) {
+    const list = dirs.get(dir) ?? [];
+    list.push(commands ? `${label}（${command}）` : label);
+    dirs.set(dir, list);
+  }
+  return [...dirs].sort(([a], [b]) => a.localeCompare(b)).map(([dir, list]) => `  - ${dir === "." ? "根目录" : dir}：${list.join("、")}`);
+}
+
+function projectLines(config: Config): string[] {
+  const { hostBuild } = config.hostBridge;
+  const lines = config.workspaces.flatMap((dir) => [
+    `- ${dir}`,
+    ...buildLinesByDir(detectBuilds(dir), hostBuild),
+  ]);
+  return lines.length ? lines : ["- 还没有接入项目目录"];
+}
+
+function buildLines(config: Config): string[] {
+  const { hostBuild, adb, ios } = config.hostBridge;
+  if (!hostBuild) {
+    return [
+      "## 编译和安装",
+      "",
+      "没有开启“在 Mac 上编译和安装”，虚拟机里无法编译、打包 Android 或 iOS 应用。需要时请让用户在“设置 → 设备与 Docker”里开启，不要自行下载工具链。",
+      ...(adb ? ["可以用 adb 操作 Mac 上的 Android 设备和模拟器。"] : []),
+      ...(ios ? ["可以用 xcrun simctl 操作 Mac 上的 iOS 模拟器。"] : []),
+    ];
+  }
+  return [
+    "## 编译、打包、部署和安装",
+    "",
+    "- 全部在用户的 Mac 上执行。不要在虚拟机里安装 JDK、Android SDK、NDK、Rust、Node 等工具链，也不要建 Linux 版的构建缓存目录。",
+    "- 直接运行即自动转到 Mac：./gradlew、./mvnw、gradle、mvn、adb、emulator、xcodebuild、xcrun、flutter、dart、pod、fastlane、swift。",
+    "- 其他构建命令加 mac 前缀：mac npm run build、mac cargo build、mac go build、mac make、mac ./scripts/build.sh。安装依赖也加 mac，避免把 Linux 版原生模块装进共享目录。",
+    "- 必须在项目目录内执行；产物和待安装的文件放在项目目录内，Mac 和虚拟机的 /tmp 不是同一个目录。",
+    "- 装到 Android 设备：先用 adb devices 查看，多台时用 -s 指定；再用 ./gradlew installDebug 或 adb install -r <apk>。",
+    "- 装到 iOS 真机：xcrun devicectl list devices 查设备，xcodebuild -destination 'id=<设备>' 编译，xcrun devicectl device install app --device <设备> <App.app> 安装。",
+    "- 用 mac 启动的服务运行在 Mac 上，虚拟机里访问不到。",
+  ];
+}
+
+export function sessionContext(config: Config): string {
+  const { docker } = config.hostBridge;
+  const services = [
+    ...(config.forwardPorts
+      ? ["- 虚拟机里启动的服务，在 Mac 上用“虚拟机端口 + 10000”访问（如 3000 对应 127.0.0.1:13000）。手机要访问它时用 adb reverse tcp:<设备端口> tcp:<虚拟机端口>。"]
+      : []),
+    ...(docker ? ["- docker 操作的是 Mac 上的 Docker，只能挂载项目目录；运行中容器的端口在虚拟机里用 127.0.0.1:原端口访问。"] : []),
+  ];
+  const custom = config.sessionContext.trim();
+  return [
+    "# cagee 环境说明",
+    "",
+    "当前终端在 cagee 的 Linux 虚拟机里。项目目录与用户的 Mac 实时共享：同一份文件、同样的路径，改动立即在 Mac 上生效。",
+    "",
+    "## 接入的项目目录",
+    "",
+    "下面是全部接入的目录和识别到的构建方式。具体做法以项目自己的说明（CLAUDE.md、AGENTS.md、README）为准；任务不需要时不要改其他项目。",
+    "",
+    ...projectLines(config),
+    ...((config.shareRoots ?? []).length ? ["", `共享根目录（其下的内容都可读写）：${config.shareRoots.join("、")}`] : []),
+    ...(config.dependencies.length ? ["", "## 映射进来的依赖缓存目录", "", "来自 Mac，用于查阅依赖源码：", ...config.dependencies.map((dir) => `- ${dir}`)] : []),
+    "",
+    ...buildLines(config),
+    ...(services.length ? ["", "## 服务与容器", "", ...services] : []),
+    ...(custom ? ["", "## 用户的补充说明", "", custom] : []),
+  ].join("\n");
+}

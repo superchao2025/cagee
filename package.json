@@ -1,0 +1,74 @@
+{
+  "name": "cagee",
+  "productName": "cagee",
+  "version": "0.1.0",
+  "description": "在无网卡虚拟机中运行 Claude Code / Cursor CLI，出网必须经过检查网关",
+  "license": "MIT",
+  "private": true,
+  "main": "dist/main/main.js",
+  "bin": {
+    "cage": "bin/cage.js"
+  },
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "postinstall": "node scripts/fix-pty.cjs && node scripts/set-dev-app-name.cjs",
+    "build": "tsc -p tsconfig.json && node scripts/build-assets.mjs",
+    "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p tsconfig.renderer.json --noEmit",
+    "test": "vitest run",
+    "start": "node scripts/set-dev-app-name.cjs && npm run build && electron .",
+    "daemon": "npm run build && node dist/cli/index.js daemon",
+    "package": "npm run build && electron-builder --mac dir --arm64",
+    "dist": "npm run build && electron-builder --mac dmg --arm64"
+  },
+  "build": {
+    "appId": "dev.cagee.app",
+    "productName": "cagee",
+    "directories": {
+      "output": "release"
+    },
+    "files": [
+      "dist/**/*",
+      "bin/**/*",
+      "package.json"
+    ],
+    "extraResources": [
+      {
+        "from": "guest",
+        "to": "guest"
+      },
+      {
+        "from": "assets",
+        "to": "assets"
+      },
+      {
+        "from": "bin/cage-app.sh",
+        "to": "cage"
+      }
+    ],
+    "icon": "build/icon.icns",
+    "mac": {
+      "category": "public.app-category.developer-tools",
+      "identity": null,
+      "icon": "build/icon.icns"
+    }
+  },
+  "dependencies": {
+    "@novnc/novnc": "^1.7.0",
+    "@xterm/addon-fit": "^0.10.0",
+    "@xterm/addon-web-links": "^0.11.0",
+    "@xterm/xterm": "^5.5.0",
+    "node-pty": "^1.1.0",
+    "ws": "^8.23.4"
+  },
+  "devDependencies": {
+    "@types/node": "^24.19.5",
+    "@types/ws": "^8.18.2",
+    "electron": "^45.8.2",
+    "electron-builder": "^26.18.0",
+    "esbuild": "^0.28.2",
+    "typescript": "^7.1.2",
+    "vitest": "^5.1.2"
+  }
+}

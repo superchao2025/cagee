@@ -1,0 +1,2028 @@
+// 编排层：虚拟机、网关、检查调度和会话分配。CLI 与界面都只通过控制接口调用它。
+import { randomUUID } from "node:crypto";
+import { EventEmitter } from "node:events";
+import fs from "node:fs";
+import net from "node:net";
+import path from "node:path";
+import { AGENT_LABEL, crossArgs, exhausted } from "../guest/common";
+import { AccountStore, type Account, type UsageWindow } from "./accounts";
+import { LIST_CODEX_THREADS, parseCodexSessionMeta, pickCodexThread, type CodexThreadMeta } from "./codexSessions";
+import { evaluate, bindMissing, type Verdict } from "./checks/exitPolicy";
+import { probeExitIp, sampleTarget } from "./checks/exitProbe";
+import { lookupLocation } from "./checks/geo";
+import { createProbeService } from "./checks/probeService";
+import { failures, type Report } from "./checks/report";
+import {
+  checkTargets,
+  runFullCheck,
+  runRecheck,
+  type CheckContext,
+  type ExitInfo,
+  type Guest,
+  type VmLayout,
+} from "./checks/runner";
+import type { SessionState } from "../guest/hook";
+import {
+  loadConfig,
+  saveConfig,
+  validateConfig,
+  workspaceFor,
+  checkWorkspace,
+  checkDependency,
+  resolveShareList,
+  coveredBy,
+  suggestedDependencies,
+  vmLimits,
+  type Config,
+} from "./config";
+import { Gate, HOLD_MS } from "./gateway/gate";
+import { probeableHostAddresses, watchHostNetwork } from "./gateway/hostnet";
+import { AGENTS, isAgent, type Agent } from "./gateway/policy";
+import { HostBridge, type BridgeInfo } from "./hostBridge";
+import { listenGateway } from "./gateway/socks";
+import { createDialer, type Dialer } from "./gateway/upstream";
+import { formatLogTime } from "./logTime";
+import { ensureDirs, paths, readJson, writeJson } from "./paths";
+import { PortForwarder, type PortForwarderLike } from "./ports";
+import { isSessionCli, SessionStore, type LimitWait, type SessionCli, type SessionRecord } from "./sessions";
+import { components, PROBE_SHARE, VmManager, type Component, type InstallUpdate } from "./vm/manager";
+import { requiredExtras, type Extra } from "./vm/bridgeGuest";
+import { onSshFailure, quote, sshExec, type ExecOptions } from "./vm/ssh";
+import { CHANNEL_REASON, decideRestart, probeSshChannel, type ChannelProbe } from "./vm/sshChannel";
+import { controlMaster } from "./vm/sshMaster";
+import type { VmProcess, VmStats } from "../guest/vmstat";
+
+const LIB = "/usr/local/lib/cage";
+const BACKOFF_S = [15, 30, 60, 120, 240, 300];
+const RECHECK_MS = 5_000;
+const DROP_RECHECK_MS = 3_000;
+/** 暂停转发期间的重试间隔。 */
+const SUSPEND_RETRY_MS = 2_000;
+const INSTALL_WATCH_MS = 5_000;
+/** 租约到期前至少提前这么久开始复核；平时仍按 5 秒节奏。 */
+const RECHECK_LEAD_MS = 2 * 60_000;
+const USAGE_REFRESH_MS = 30 * 60_000;
+const CHANNEL_PROBE_MS = 60_000;
+const CHANNEL_WAIT_MS = 5_000;
+const RESTART_WINDOW_MS = 60 * 60_000;
+
+export type Phase = "stopped" | "starting" | "installing" | "checking" | "ready" | "blocked" | "paused";
+
+export interface VmLike {
+  guest: Guest;
+  running: boolean;
+  mountedWorkspaces: string[];
+  mountedDependencies: string[];
+  appliedCpus: number;
+  appliedMemoryMiB: number;
+  appliedDiskGiB: number;
+  appliedSwapGiB: number;
+  start(config: Config, progress: (message: string) => void): Promise<void>;
+  stop(): Promise<void>;
+  onExit(listener: () => void): void;
+  layout(): Promise<VmLayout>;
+  missingComponents(): Promise<Component[]>;
+  installComponent(component: Component, progress: (update: InstallUpdate) => void): Promise<void>;
+  /** 应用设备与 Docker 的虚拟机内设置，返回还需安装的附加组件。 */
+  applyBridge?(config: Config): Promise<Extra[]>;
+  installExtra?(name: Extra, progress: (update: InstallUpdate) => void): Promise<void>;
+}
+
+export type InstallState = "installed" | "pending" | "installing" | "failed" | "skipped";
+
+export interface ComponentInstall {
+  state: InstallState;
+  message: string;
+  progress: number | null;
+}
+
+const pendingInstall = (message = "等待安装"): ComponentInstall => ({ state: "pending", message, progress: null });
+const installedNow = (): ComponentInstall => ({ state: "installed", message: "已安装", progress: 100 });
+
+export interface NetworkProbes {
+  sampleExit: (dialer: Dialer) => Promise<string>;
+  locate: typeof lookupLocation;
+  sampleTarget: typeof sampleTarget;
+}
+
+export interface DaemonOptions {
+  vm?: VmLike;
+  probes?: NetworkProbes;
+  exec?: (command: string, options?: ExecOptions) => Promise<string>;
+  gate?: Gate;
+  ports?: PortForwarderLike;
+  /** 探测 SSH 通道；测试注入。 */
+  probeChannel?: () => Promise<ChannelProbe>;
+}
+
+/** 本机确认框。 */
+export type Confirm = (title: string, detail: string) => Promise<boolean>;
+
+export interface SessionRequest {
+  agent: Agent;
+  cwd: string;
+  args: string[];
+  account?: string;
+  /** 续接历史会话。 */
+  resume?: string;
+  /** 接着另一个工具的历史会话继续（会话 ID）。 */
+  from?: string;
+  /** 命令行发起的会话在守护进程看来始终算忙，重启前要等它结束。 */
+  owner?: "desktop" | "cli";
+  /** Cursor 会话启动 Cursor CLI 或 Grok；缺省为 Cursor CLI。 */
+  cli?: SessionCli;
+}
+
+export interface Run {
+  runId: string;
+  chain: string;
+  sessionId: string;
+  accountId: string;
+  accountName: string;
+  remoteCommand: string;
+  agent: Agent;
+  cli?: SessionCli;
+  cwd: string;
+  args: string[];
+  /** 启动前这个会话就已经有内容。 */
+  resumed: boolean;
+  /** 本次跨工具接力新建的记录，没用起来就丢弃。 */
+  fresh: boolean;
+  /** 本次是从另一个工具接过来的。 */
+  handoffFrom?: Agent;
+}
+
+export interface LimitReport extends SessionRequest {
+  chain: string;
+  accountId: string;
+  sessionId: string;
+  /** 启动时分配的会话 ID，与 CLI 实际使用的不同时用来找回记录。 */
+  recordId?: string;
+  resetAt: number | null;
+  /** 谁在等额度恢复。命令行发起的等待桌面应用不接管。 */
+  owner?: LimitWait["owner"];
+}
+
+export interface LimitAccountOption {
+  id: string;
+  name: string;
+  available: boolean;
+  reason?: string;
+}
+
+export interface LimitAgentOption {
+  agent: Agent;
+  available: boolean;
+  reason?: string;
+  accounts: LimitAccountOption[];
+}
+
+export interface LimitSessionOption {
+  id: string;
+  agent: Agent;
+  title: string;
+  open: boolean;
+}
+
+export interface LimitChoice {
+  agent: Agent;
+  accountId: string;
+  /** current 接续当前会话，new 新建，其余为已有会话 ID。 */
+  target: "current" | "new" | string;
+  carry: boolean;
+}
+
+export interface LimitProposal {
+  action: "choose" | "wait";
+  reason?: string;
+  sessionId: string;
+  chain: string;
+  agent: Agent;
+  cwd: string;
+  title: string;
+  accountId: string;
+  accountName: string;
+  resetAt: number | null;
+  canResume: boolean;
+  suggested: LimitChoice | null;
+  agents: LimitAgentOption[];
+  sessions: LimitSessionOption[];
+}
+
+export interface ContinueRequest {
+  sessionId: string;
+  agent: Agent;
+  accountId: string;
+  target: "current" | "new" | string;
+  carry: boolean;
+}
+
+export type ResumeLimitResult = { ready: true; run: Run } | { ready: false; reason: string; resetAt: number | null };
+
+interface RunOptions {
+  chain: string;
+  sessionId: string;
+  resume: boolean;
+  seedFrom: string;
+  quotaResume?: boolean;
+  handoff?: { from: Agent; sessionId: string; resume: boolean; incremental: boolean; offset: number };
+}
+
+export class Daemon extends EventEmitter {
+  readonly gate: Gate;
+  readonly accounts = new AccountStore();
+  config: Config;
+  phase: Phase = "stopped";
+  message = "尚未启动";
+  report: Report | undefined;
+  exit: ExitInfo | undefined;
+  targets: Record<Agent, Verdict> | undefined;
+  lastCheckAt: number | null = null;
+  nextCheckAt: number | null = null;
+  installed: Partial<Record<Component, boolean>> = {};
+  installs: Record<Component, ComponentInstall> = Object.fromEntries(components.map((name) => [name, pendingInstall("尚未检查")])) as Record<
+    Component,
+    ComponentInstall
+  >;
+
+  private readonly vm: VmLike;
+  private readonly probes: NetworkProbes;
+  private readonly exec: (command: string, options?: ExecOptions) => Promise<string>;
+  private dialerCache: Dialer;
+  private queue: Promise<unknown> = Promise.resolve();
+  private generation = 0;
+  private failureCount = 0;
+  private rechecks = 0;
+  /** 最近一次通过检查的出口 IP。 */
+  private verifiedIp: string | undefined;
+  /** 本机网络变化后等待复核：出口必须仍是这个 IP。 */
+  private expectedIp: string | undefined;
+  private timer: NodeJS.Timeout | undefined;
+  private usageTimer: NodeJS.Timeout | undefined;
+  private nativeTimer: NodeJS.Timeout | undefined;
+  private installRunning = false;
+  private installToken = 0;
+  private usageJobs = new Map<string, Promise<Account>>();
+  private gateway: net.Server | undefined;
+  private bridge: HostBridge | undefined;
+  private confirm: Confirm = async () => false;
+  /** 附加组件（adb、docker）的安装状态。 */
+  private extras: Partial<Record<Extra, ComponentInstall>> = {};
+  /** 安装进行中开关又变了，结束后再核对一次。 */
+  private extrasDirty = false;
+  private stopWatching: (() => void) | undefined;
+  private logs: string[] = [];
+  private readonly ports: PortForwarderLike;
+  readonly sessions = new SessionStore();
+  private statsJob: Promise<HostVmStats> | undefined;
+  private readonly probeChannel: () => Promise<ChannelProbe>;
+  /** 桌面端报告的忙碌状态：有会话正在执行或正在登录。 */
+  private desktopBusy: () => boolean = () => false;
+  private channelTimer: NodeJS.Timeout | undefined;
+  private channelWait: NodeJS.Timeout | undefined;
+  private channelProbe: Promise<void> | undefined;
+  private channelFailures = 0;
+  private channel: { state: "ok" | "lost"; reason: string; action: "restart" | "wait" | "manual" } = { state: "ok", reason: "", action: "manual" };
+  private restarts: number[] = [];
+  private cliSessions = new Set<string>();
+  /** 切换账号后、会话尚未用新账号续接前，记下原来的账号，供 Claude 带上引导状态。 */
+  private accountSwitchFrom = new Map<string, string>();
+
+  constructor(options: DaemonOptions = {}) {
+    super();
+    ensureDirs();
+    this.config = loadConfig();
+    this.gate = options.gate ?? new Gate();
+    this.vm = options.vm ?? new VmManager();
+    this.probes = options.probes ?? { sampleExit: (dialer) => probeExitIp(dialer), locate: lookupLocation, sampleTarget };
+    this.exec = options.exec ?? sshExec;
+    this.ports = options.ports ?? new PortForwarder({ log: (message) => this.log(message) });
+    this.probeChannel = options.probeChannel ?? (() => probeSshChannel(paths.sshSocket));
+    this.dialerCache = createDialer(this.config.upstream);
+    // 复核逾期（例如休眠唤醒后错过提前检查）时自动重新检查。
+    this.gate.on("expired", () => {
+      if (this.phase === "ready") {
+        this.setPhase("blocked", this.gate.reason);
+        this.schedule(DROP_RECHECK_MS, "check");
+      }
+    });
+  }
+
+  /** 网关和网络检查共用的上游拨号器，顺带记录建立连接的耗时。 */
+  private readonly dialer = (): Dialer => async (target, signal) => {
+    const started = performance.now();
+    const socket = await this.dialerCache(target, signal);
+    this.gate.latency = Math.round(performance.now() - started);
+    return socket;
+  };
+
+  log(message: string): void {
+    const line = `${formatLogTime(new Date())} ${message}`;
+    this.logs.push(line);
+    if (this.logs.length > 200) this.logs.shift();
+    try {
+      // 同步写：退出前的最后几行不能丢。
+      fs.appendFileSync(path.join(paths.logs, "daemon.log"), `${line}\n`, { mode: 0o600 });
+    } catch {
+      // 日志写不进去不影响运行。
+    }
+  }
+
+  private setPhase(phase: Phase, message: string): void {
+    this.phase = phase;
+    this.message = message;
+    this.log(`[${phase}] ${message}`);
+    void this.bridge?.refresh();
+    this.emit("status");
+    if (phase === "ready") {
+      this.startUsageRefresh();
+      this.startNativeSync();
+    } else {
+      this.stopUsageRefresh();
+      this.stopNativeSync();
+    }
+  }
+
+  /** 网络放行后每 30 分钟刷新各工具额度，账号页不用每次手点。 */
+  private startUsageRefresh(): void {
+    if (this.usageTimer) return;
+    void this.refreshAllUsage();
+    this.usageTimer = setInterval(() => void this.refreshAllUsage(), USAGE_REFRESH_MS);
+    this.usageTimer.unref();
+  }
+
+  private stopUsageRefresh(): void {
+    if (!this.usageTimer) return;
+    clearInterval(this.usageTimer);
+    this.usageTimer = undefined;
+  }
+
+  private async refreshAllUsage(): Promise<void> {
+    if (this.phase !== "ready" || this.gate.mode !== "open") return;
+    for (const agent of AGENTS) {
+      if (this.agentBlocked(agent)) continue;
+      for (const account of this.accounts.list(agent)) {
+        if (!account.loggedIn) continue;
+        await this.refreshUsage(account.id).catch((err: Error) => this.log(`刷新账号 ${account.name} 额度失败：${err.message}`));
+      }
+    }
+  }
+
+  /** 目标域名未通过或无法验证时，只限制该工具。 */
+  private agentBlocked(agent: Agent): boolean {
+    const verdict = this.targets?.[agent];
+    return !verdict || verdict.state !== "passed";
+  }
+
+  async listen(): Promise<void> {
+    this.gateway = await listenGateway(paths.gateSocket, {
+      gate: this.gate,
+      dialer: this.dialer,
+      probe: createProbeService({ gate: this.gate, dialer: this.dialer }),
+      log: (message) => this.log(message),
+    });
+    this.bridge = new HostBridge({
+      config: () => this.config.hostBridge,
+      vmRunning: () => this.vm.running,
+      paused: () => this.phase === "paused" || this.phase === "stopped",
+      shared: () => this.sharedWorkspaces(),
+      ports: this.ports,
+      log: (message) => this.log(message),
+      confirm: (title, detail) => this.confirm(title, detail),
+    });
+    // 通道启动失败只影响设备与 Docker，不能拖垮网关。
+    await this.bridge.listen().catch((err: Error) => this.log(`设备与 Docker 通道启动失败：${err.message}`));
+    this.stopWatching = watchHostNetwork(() => this.networkChanged());
+    onSshFailure(() => this.suspectChannel());
+    this.channelTimer = setInterval(() => this.suspectChannel(), CHANNEL_PROBE_MS);
+    this.channelTimer.unref();
+    if (readJson<{ enabled?: boolean }>(paths.intent, {}).enabled) void this.up();
+  }
+
+  /** 桌面端提供忙碌判断；命令行单独运行守护进程时没有桌面会话。 */
+  setDesktopBusy(probe: () => boolean): void {
+    this.desktopBusy = probe;
+  }
+
+  /** 桌面端提供确认框；命令行守护进程一律拒绝需要确认的操作。 */
+  setConfirm(confirm: Confirm): void {
+    this.confirm = confirm;
+  }
+
+  async bridgeInfo(): Promise<BridgeInfo> {
+    if (!this.bridge) throw new Error("守护进程尚未就绪");
+    return this.bridge.info();
+  }
+
+  private sharedWorkspaces(): string[] {
+    return this.config.workspaces.flatMap((dir) => (fs.existsSync(dir) ? [fs.realpathSync(dir)] : []));
+  }
+
+  /** 按开关设置虚拟机，记下还缺哪些附加组件。 */
+  private async syncBridgeGuest(): Promise<Extra[]> {
+    if (!this.vm.running || !this.vm.applyBridge) return [];
+    const missing = await this.vm.applyBridge(this.config);
+    this.extras = Object.fromEntries(
+      requiredExtras(this.config.hostBridge).map((name) => {
+        if (!missing.includes(name)) return [name, installedNow()];
+        const known = this.extras[name];
+        return [name, known && known.state !== "installed" ? known : pendingInstall()];
+      }),
+    );
+    this.emit("status");
+    return missing;
+  }
+
+  private async runInstallExtras(token: number): Promise<void> {
+    const missing = await this.syncBridgeGuest().catch((err: Error) => {
+      this.log(`设备与 Docker 设置失败：${err.message}`);
+      return [] as Extra[];
+    });
+    for (const name of missing) {
+      if (token !== this.installToken || this.gate.mode !== "open" || !this.vm.running || !this.vm.installExtra) return;
+      const set = (patch: Partial<ComponentInstall>) => {
+        this.extras[name] = { ...(this.extras[name] ?? pendingInstall()), ...patch };
+        this.emit("status");
+      };
+      set({ state: "installing", message: `正在安装 ${name}`, progress: 0 });
+      try {
+        await this.vm.installExtra(name, (update) => {
+          if (token === this.installToken) set({ state: "installing", message: update.message, progress: update.progress });
+        });
+        if (token !== this.installToken) return;
+        set(installedNow());
+      } catch (err) {
+        if (token !== this.installToken) return;
+        set({ state: "failed", message: (err as Error).message, progress: null });
+        this.log(`安装 ${name} 失败，稍后重试：${(err as Error).message}`);
+      }
+    }
+    // 装好后重新核对状态。
+    if (missing.length && token === this.installToken && this.vm.running) {
+      await this.syncBridgeGuest().catch((err: Error) => this.log(`设备与 Docker 设置失败：${err.message}`));
+    }
+  }
+
+  /** SSH 命令失败或定时到达时探测通道。并发调用共用一次探测。 */
+  suspectChannel(): Promise<void> {
+    // 排队执行：恢复时要停启虚拟机，不能和检查、启动交错。
+    this.channelProbe ??= this.serial(() => this.inspectChannel()).finally(() => {
+      this.channelProbe = undefined;
+    });
+    return this.channelProbe;
+  }
+
+  private async inspectChannel(): Promise<void> {
+    if (!this.vm.running || this.phase === "starting" || this.phase === "stopped") return;
+    if (this.channel.state === "lost") {
+      await this.recoverChannel();
+      return;
+    }
+    const result = await this.probeChannel();
+    if (result === "ok") {
+      this.channelFailures = 0;
+      return;
+    }
+    this.channelFailures += 1;
+    this.log(`SSH 通道探测失败（${result === "silent" ? "连接后没有响应" : "连接被拒绝"}，第 ${this.channelFailures} 次）`);
+    if (this.channelFailures < 2) return;
+    this.channelFailures = 0;
+    this.channel = { state: "lost", reason: CHANNEL_REASON, action: "wait" };
+    this.cancel();
+    this.stopInstall();
+    // 共用连接还活着时仍能复核；否则无法验证虚拟机状态，按规则关闭网络。
+    if (controlMaster.alive() && this.gate.mode === "open") this.schedule(this.nextRecheckDelay(), "recheck");
+    else this.gate.close(CHANNEL_REASON);
+    this.setPhase("blocked", CHANNEL_REASON);
+    await this.recoverChannel();
+  }
+
+  private busySessions(): boolean {
+    if (this.desktopBusy()) return true;
+    for (const id of this.cliSessions) {
+      const record = this.sessions.get(id);
+      if (record?.open && !record.stopped) return true;
+      this.cliSessions.delete(id);
+    }
+    return false;
+  }
+
+  /** 通道失效后的恢复：空闲就重启，忙就等，自动重启次数用完就只提示。 */
+  private async recoverChannel(forced = false): Promise<void> {
+    if (this.channel.state !== "lost") return;
+    const now = Date.now();
+    this.restarts = this.restarts.filter((at) => now - at < RESTART_WINDOW_MS);
+    const decision = decideRestart({ busy: this.busySessions(), recentRestarts: this.restarts.length, forced });
+    if (decision !== "restart") {
+      const action = decision;
+      const message =
+        action === "wait" ? `${CHANNEL_REASON}。有会话正在执行，空闲后自动重启` : `${CHANNEL_REASON}。一小时内已自动重启两次，请手动重启`;
+      if (this.channel.action !== action || this.message !== message) {
+        this.channel = { ...this.channel, action };
+        this.setPhase("blocked", message);
+      }
+      if (action === "wait") this.scheduleChannelWait();
+      return;
+    }
+    if (!forced) this.restarts.push(now);
+    this.channel = { ...this.channel, action: "restart" };
+    this.log(forced ? "用户要求重启虚拟机以恢复 SSH 通道" : "SSH 通道失效，正在重启虚拟机");
+    this.setPhase("starting", "SSH 通道失效，正在重启虚拟机");
+    // 界面先放开终端，重启完成后才能自动续接会话。
+    this.emit("release-terminals");
+    // 调用方已在串行队列中。
+    this.cancel();
+    await this.ports.stop();
+    await this.vm.stop();
+    this.channel = { state: "ok", reason: "", action: "manual" };
+    this.failureCount = 0;
+    await this.bringUp(this.generation);
+  }
+
+  private scheduleChannelWait(): void {
+    if (this.channelWait) return;
+    this.channelWait = setTimeout(() => {
+      this.channelWait = undefined;
+      void this.serial(() => this.recoverChannel());
+    }, CHANNEL_WAIT_MS);
+    this.channelWait.unref();
+  }
+
+  /** 用户点“立即重启”。 */
+  restartVm(): Promise<void> {
+    if (!this.vm.running) return this.up();
+    if (this.channel.state === "lost") return this.serial(() => this.recoverChannel(true));
+    this.emit("release-terminals");
+    return this.serial(async () => {
+      this.cancel();
+      await this.ports.stop();
+      await this.vm.stop();
+      await this.bringUp(this.generation);
+    });
+  }
+
+  private setIntent(enabled: boolean): void {
+    writeJson(paths.intent, { enabled });
+  }
+
+  /** 所有耗时操作串行执行。 */
+  private serial<T>(task: () => Promise<T>): Promise<T> {
+    const next = this.queue.then(task, task);
+    this.queue = next.catch(() => undefined);
+    return next;
+  }
+
+  private cancel(): void {
+    this.generation += 1;
+    if (this.timer) clearTimeout(this.timer);
+    this.timer = undefined;
+    this.nextCheckAt = null;
+  }
+
+  private schedule(delayMs: number, kind: "up" | "check" | "recheck"): void {
+    if (this.timer) clearTimeout(this.timer);
+    const generation = this.generation;
+    this.nextCheckAt = Date.now() + delayMs;
+    this.timer = setTimeout(() => {
+      this.timer = undefined;
+      void this.serial(async () => {
+        if (generation !== this.generation) return;
+        if (kind === "recheck") await this.recheck(generation);
+        else if (kind === "check" && this.vm.running) await this.check(generation);
+        else await this.bringUp(generation);
+      });
+    }, delayMs);
+    this.timer.unref();
+  }
+
+  private retryLater(kind: "up" | "check"): void {
+    const delay = BACKOFF_S[Math.min(this.failureCount, BACKOFF_S.length - 1)];
+    this.failureCount += 1;
+    this.schedule(delay * 1_000, kind);
+  }
+
+  up(): Promise<void> {
+    this.setIntent(true);
+    // 已经放行且没有要做的事时不重复检查，避免切断正在进行的会话。
+    this.config = loadConfig();
+    const complete = components.every((name) => this.installed[name]);
+    // 网络已经放行时，缺工具只继续安装，不重新检查、不断网。
+    if (this.phase === "ready" && this.gate.mode === "open" && !this.needsRestart()) {
+      if (!complete) this.installTools();
+      else if (Object.values(this.extras).some((item) => item.state !== "installed")) this.installTools();
+      return Promise.resolve();
+    }
+    this.cancel();
+    this.failureCount = 0;
+    const generation = this.generation;
+    return this.serial(() => this.bringUp(generation));
+  }
+
+  private async bringUp(generation: number): Promise<void> {
+    const stale = () => generation !== this.generation;
+    if (stale()) return;
+    try {
+      this.config = loadConfig();
+      this.dialerCache = createDialer(this.config.upstream);
+      if (this.vm.running && this.needsRestart()) {
+        this.setPhase("starting", "虚拟机配置已变化，正在重启");
+        this.gate.close("虚拟机配置已变化，正在重启");
+        await this.ports.stop();
+        await this.vm.stop();
+      }
+      if (!this.vm.running) {
+        this.setPhase("starting", "正在启动虚拟机");
+        await this.vm.start(this.config, (message) => this.setPhase("starting", message));
+        this.vm.onExit(() => this.vmExited());
+      }
+      // 启动期间被停止或退出：不能把虚拟机留在后台。
+      if (stale()) return;
+      await this.syncPortForward();
+      await this.syncBridgeGuest().catch((err: Error) => this.log(`设备与 Docker 设置失败：${err.message}`));
+      await this.refreshInstalled();
+      await this.ensureBase(generation);
+      if (stale()) return;
+      await this.check(generation);
+      if (!stale() && this.phase === "ready" && this.gate.mode === "open") this.installTools();
+    } catch (err) {
+      if (stale()) return;
+      this.gate.close("启动失败");
+      this.setPhase("blocked", (err as Error).message);
+      this.retryLater("up");
+    }
+  }
+
+  private vmExited(): void {
+    if (this.phase === "stopped" || this.phase === "paused") return;
+    this.cancel();
+    this.stopInstall();
+    this.gate.close("虚拟机已退出");
+    void this.ports.stop();
+    void controlMaster.close();
+    this.channel = { state: "ok", reason: "", action: "manual" };
+    this.setPhase("stopped", "虚拟机意外退出，请重新启动");
+  }
+
+  private async syncPortForward(): Promise<void> {
+    if (this.vm.running && this.config.forwardPorts) await this.ports.start();
+    else await this.ports.stop();
+  }
+
+  private context(generation: number): CheckContext {
+    const dialer = this.dialer();
+    return {
+      gate: this.gate,
+      config: () => this.config,
+      saveConfig: (config) => {
+        saveConfig(config);
+        this.config = config;
+      },
+      guest: this.vm.guest,
+      layout: () => this.vm.layout(),
+      hostAddresses: () => probeableHostAddresses(),
+      privateFile: path.join(paths.private, "probe.txt"),
+      sharedFile: { host: path.join(paths.probe, "shared.txt"), guest: `${PROBE_SHARE.guest}/shared.txt` },
+      sampleExit: () => this.probes.sampleExit(dialer),
+      locate: (ip) => this.probes.locate(dialer, ip),
+      sampleTarget: (host) => this.probes.sampleTarget(dialer, host),
+      cancelled: () => generation !== this.generation,
+    };
+  }
+
+  /** 宿主侧出口预检：安装阶段在浏览器就绪之前用它代替完整检查。 */
+  private async preflight(generation: number): Promise<ExitInfo> {
+    const context = this.context(generation);
+    const ip = await context.sampleExit();
+    const location = await context.locate(ip);
+    const rule = bindMissing(this.config.exitRule, location);
+    const verdict = evaluate(rule, ip, location);
+    if (verdict.state !== "passed") throw new Error(`出口检查未通过：${verdict.detail}`);
+    if (JSON.stringify(rule) !== JSON.stringify(this.config.exitRule)) context.saveConfig({ ...this.config, exitRule: rule });
+    return { ip, location };
+  }
+
+  private async refreshInstalled(): Promise<Component[]> {
+    const missing = await this.vm.missingComponents();
+    this.installed = Object.fromEntries(components.map((name) => [name, !missing.includes(name)]));
+    for (const name of components) {
+      if (!missing.includes(name)) this.installs[name] = installedNow();
+      else if (this.installs[name].state !== "installing" && this.installs[name].state !== "failed" && this.installs[name].state !== "skipped") {
+        this.installs[name] = pendingInstall();
+      }
+    }
+    this.emit("status");
+    return missing;
+  }
+
+  private setInstall(name: Component, patch: Partial<ComponentInstall>): void {
+    this.installs[name] = { ...this.installs[name], ...patch };
+    this.emit("status");
+  }
+
+  private onInstallProgress(name: Component, update: InstallUpdate): void {
+    this.setInstall(name, {
+      state: "installing",
+      message: update.message,
+      progress: update.progress,
+    });
+  }
+
+  /** 基础组件含 Chromium，完整网络检查前必须先装好。工具安装放到检查通过之后。 */
+  private async ensureBase(generation: number): Promise<void> {
+    const missing = await this.refreshInstalled();
+    if (!missing.includes("base")) return;
+    this.setPhase("installing", "正在安装基础组件");
+    this.setInstall("base", { state: "installing", message: "正在安装基础组件", progress: 0 });
+    const exit = await this.preflight(generation);
+    this.exit = exit;
+    const targets = await checkTargets(this.context(generation), exit.location);
+    this.targets = targets;
+    this.gate.applyTargets(targets);
+    if (generation !== this.generation) return;
+
+    this.gate.install();
+    const epoch = this.gate.epoch;
+    let watching = false;
+    const watchdog = setInterval(() => {
+      if (watching) return;
+      watching = true;
+      this.gate.extend(HOLD_MS.install);
+      void this.watchInstall(generation)
+        .then(() => {
+          if (this.gate.mode === "install" && this.gate.epoch === epoch) this.gate.renewInstall();
+        })
+        .catch((err: Error) => {
+          if (this.gate.epoch === epoch) this.gate.close(err.message);
+        })
+        .finally(() => {
+          watching = false;
+        });
+    }, INSTALL_WATCH_MS);
+    try {
+      if (this.gate.mode !== "install" || this.gate.epoch !== epoch) throw new Error(`安装被中断：${this.gate.reason}`);
+      await this.vm.installComponent("base", (update) => {
+        this.onInstallProgress("base", update);
+        this.setPhase("installing", update.message || "正在安装基础组件");
+      });
+    } catch (err) {
+      this.setInstall("base", { state: "failed", message: (err as Error).message, progress: null });
+      throw err;
+    } finally {
+      clearInterval(watchdog);
+      if (this.gate.epoch === epoch) this.gate.close("基础组件安装结束");
+      await this.refreshInstalled().catch(() => undefined);
+    }
+  }
+
+  private stopInstall(): void {
+    this.installToken += 1;
+  }
+
+  /** 网络已放行后在后台安装工具，不改变网关状态，也不打断复核。 */
+  private installTools(): void {
+    if (this.installRunning) return;
+    this.installRunning = true;
+    this.extrasDirty = false;
+    const token = this.installToken;
+    void this.runInstallTools(token)
+      .then(() => this.runInstallExtras(token))
+      .finally(() => {
+        this.installRunning = false;
+        // 安装被网络中断后，若检查已经重新放行，继续装剩下的工具。
+        if ((token !== this.installToken || this.extrasDirty) && this.phase === "ready" && this.gate.mode === "open") this.installTools();
+      });
+  }
+
+  private async runInstallTools(token: number): Promise<void> {
+    const missing = await this.refreshInstalled().catch(() => components.filter((name) => this.installed[name] === false));
+    for (const name of missing) {
+      if (name === "base") continue;
+      if (token !== this.installToken || this.gate.mode !== "open" || !this.vm.running) return;
+      if (this.targets?.[name]?.state !== "passed") {
+        this.setInstall(name, {
+          state: "skipped",
+          message: `目标域名未通过，暂不安装（${this.targets?.[name]?.detail ?? "尚未检查"}）`,
+          progress: null,
+        });
+        this.log(`跳过安装 ${name}：目标域名未通过（${this.targets?.[name]?.detail ?? "尚未检查"}）`);
+        continue;
+      }
+      this.setInstall(name, { state: "installing", message: `正在安装 ${name}`, progress: 0 });
+      try {
+        await this.vm.installComponent(name, (update) => {
+          if (token === this.installToken) this.onInstallProgress(name, update);
+        });
+        if (token !== this.installToken) return;
+        await this.refreshInstalled();
+        if (this.installed[name]) this.setInstall(name, installedNow());
+        else this.setInstall(name, { state: "failed", message: "安装结束但未检测到组件", progress: null });
+      } catch (err) {
+        if (token !== this.installToken) return;
+        this.setInstall(name, { state: "failed", message: (err as Error).message, progress: null });
+        this.log(`安装 ${name} 失败，稍后重试：${(err as Error).message}`);
+      }
+    }
+  }
+
+  private async check(generation: number): Promise<void> {
+    if (generation !== this.generation) return;
+    // 通道失效时全量检查只会逐项超时，交给通道恢复处理。
+    if (this.channel.state === "lost") return this.recoverChannel();
+    this.setPhase("checking", "正在执行关键检查");
+    this.expectedIp = undefined;
+    try {
+      const result = await runFullCheck(this.context(generation));
+      if (generation !== this.generation) return;
+      this.report = result.report;
+      this.exit = result.exit;
+      this.targets = result.targets;
+      this.lastCheckAt = Date.now();
+      if (result.opened) {
+        this.verifiedIp = result.exit?.ip;
+        this.failureCount = 0;
+        this.rechecks = 0;
+        this.gate.applyTargets(result.targets);
+        this.setPhase("ready", this.readyMessage());
+        this.schedule(this.nextRecheckDelay(), "recheck");
+        void this.restoreClaudeIfReplaced();
+        void this.ensureCliCoexist();
+        this.installTools();
+        return;
+      }
+      this.setPhase("blocked", failures(result.report).join("\n") || "检查未通过");
+    } catch (err) {
+      if (generation !== this.generation) return;
+      this.gate.close("检查出错");
+      this.setPhase("blocked", `检查出错：${(err as Error).message}`);
+    }
+    this.retryLater("check");
+  }
+
+  /** 到期前预留复核时间；剩余不足提前量时立即检查，通过则续期，不先断网。 */
+  private nextRecheckDelay(): number {
+    const expiresAt = this.gate.expiresAt;
+    if (expiresAt == null) return RECHECK_MS;
+    const remaining = expiresAt - Date.now();
+    if (remaining <= RECHECK_LEAD_MS) return 0;
+    return Math.min(RECHECK_MS, remaining - RECHECK_LEAD_MS);
+  }
+
+  private async recheck(generation: number): Promise<void> {
+    if (this.channel.state === "lost" && !controlMaster.alive()) return this.recoverChannel();
+    this.gate.expireIfNeeded();
+    if (this.gate.mode !== "open" || !this.report) return this.check(generation);
+    this.rechecks += 1;
+    this.gate.extend(HOLD_MS.recheck);
+    try {
+      const outcome = await runRecheck(this.context(generation), this.report, {
+        browser: this.rechecks % 6 === 0,
+        expectIp: this.expectedIp,
+      });
+      if (generation !== this.generation) return;
+      if (outcome.targets) this.targets = outcome.targets;
+      if (outcome.renewed) {
+        this.expectedIp = undefined;
+        this.verifiedIp = outcome.ip;
+        this.lastCheckAt = Date.now();
+        this.setReadyMessage(this.readyMessage());
+        const suspended = Object.keys(this.gate.suspensionReasons()).length > 0;
+        this.schedule(suspended ? SUSPEND_RETRY_MS : this.nextRecheckDelay(), "recheck");
+        this.installTools();
+      } else if (outcome.suspended) {
+        this.setReadyMessage(`网络波动，已暂停转发：${outcome.reason}`);
+        this.schedule(SUSPEND_RETRY_MS, "recheck");
+      } else {
+        this.setPhase("blocked", outcome.reason ?? "复核未通过");
+        this.schedule(DROP_RECHECK_MS, "check");
+      }
+    } catch (err) {
+      if (generation !== this.generation) return;
+      this.gate.close("复核出错");
+      this.setPhase("blocked", `复核出错：${(err as Error).message}`);
+      this.schedule(DROP_RECHECK_MS, "check");
+    }
+  }
+
+  /** 安装看门狗：出口失败才中断安装；某个工具的目标域名失败只记下，跳过该组件。 */
+  private async watchInstall(generation: number): Promise<void> {
+    await this.preflight(generation);
+    const targets = await checkTargets(this.context(generation), this.exit?.location);
+    this.targets = targets;
+    this.gate.applyTargets(targets);
+  }
+
+  private readyMessage(): string {
+    const suspensions = this.gate.suspensionReasons();
+    const names = (agents: Agent[]) => agents.map((agent) => AGENT_LABEL[agent]).join("、");
+    const held = AGENTS.filter((agent) => suspensions[agent] !== undefined);
+    const blocked = AGENTS.filter((agent) => this.agentBlocked(agent) && !held.includes(agent));
+    const parts = ["网络已放行"];
+    if (held.length) parts.push(`${names(held)} 的目标域名暂时无法验证，已暂停转发`);
+    if (blocked.length) parts.push(`${names(blocked)} 因目标域名检查未通过而受限`);
+    return parts.join("；");
+  }
+
+  /** 放行期间更新提示；内容变化才记日志和通知界面。 */
+  private setReadyMessage(message: string): void {
+    if (this.phase === "ready" && this.message !== message) this.setPhase("ready", message);
+  }
+
+  checkNow(): Promise<void> {
+    if (!this.vm.running) return this.up();
+    this.cancel();
+    this.failureCount = 0;
+    const generation = this.generation;
+    return this.serial(() => this.check(generation));
+  }
+
+  /** 立即断网并重新检查；启动或安装还没走完时重走完整流程。 */
+  private revoke(reason: string, delayMs: number): void {
+    if (this.phase === "paused" || this.phase === "stopped") return;
+    const booting = this.phase === "starting" || this.phase === "installing";
+    this.cancel();
+    this.stopInstall();
+    this.failureCount = 0;
+    this.gate.close(reason);
+    this.setPhase(booting ? "starting" : "blocked", `${reason}，重新检查`);
+    this.schedule(delayMs, booting ? "up" : "check");
+  }
+
+  private networkChanged(): void {
+    // 放行中的网络抖动先暂停转发，出口没变就保留原连接。
+    if (this.phase === "ready" && this.report && this.verifiedIp && this.gate.suspend("宿主网络发生变化")) {
+      // 作废正在进行的复核，它看到的还是变化前的网络。
+      this.cancel();
+      this.expectedIp = this.verifiedIp;
+      this.setReadyMessage("宿主网络发生变化，已暂停转发，正在复核出口");
+      this.schedule(SUSPEND_RETRY_MS, "recheck");
+      return;
+    }
+    this.revoke("宿主网络发生变化", 3_000);
+  }
+
+  pause(): void {
+    this.setIntent(false);
+    this.cancel();
+    this.stopInstall();
+    this.gate.close("用户已暂停网络");
+    this.setPhase("paused", "网络已暂停");
+  }
+
+  async down(): Promise<void> {
+    this.setIntent(false);
+    this.cancel();
+    this.stopInstall();
+    this.gate.close("虚拟机关闭");
+    this.setPhase("stopped", "正在关闭虚拟机");
+    await this.syncCodexNativeIds();
+    await this.stopVm();
+    this.setPhase("stopped", "已停止");
+  }
+
+  /** 进程退出：关虚拟机但保留启动意图，下次自动恢复。 */
+  async dispose(): Promise<void> {
+    this.log("正在退出");
+    this.cancel();
+    this.stopInstall();
+    this.stopUsageRefresh();
+    this.stopNativeSync();
+    await this.syncCodexNativeIds();
+    this.gate.close("cagee 退出");
+    this.phase = "stopped";
+    this.stopWatching?.();
+    if (this.channelTimer) clearInterval(this.channelTimer);
+    this.channelTimer = undefined;
+    if (this.channelWait) clearTimeout(this.channelWait);
+    this.channelWait = undefined;
+    onSshFailure(undefined);
+    await this.stopVm();
+    await controlMaster.close();
+    this.gateway?.close();
+    this.gateway = undefined;
+    await this.bridge?.close();
+    this.bridge = undefined;
+    this.log("虚拟机与网关已关闭");
+  }
+
+  /** 先立即停，再排队停一次：正在进行中的启动结束后不会留下虚拟机。 */
+  private async stopVm(): Promise<void> {
+    await this.ports.stop();
+    await this.vm.stop();
+    await this.serial(() => this.vm.stop());
+  }
+
+  private needsRestart(): boolean {
+    if (!this.vm.running) return false;
+    // 已删除的共享目录按原路径比较，不让状态查询因此报错。
+    const resolve = (dirs: string[]) => dirs.map((dir) => (fs.existsSync(dir) ? fs.realpathSync(dir) : dir)).sort();
+    const wantedShares = [...(this.config.shareRoots ?? []), ...this.config.workspaces];
+    const existingShares = wantedShares.flatMap((dir) => (fs.existsSync(dir) ? [fs.realpathSync(dir)] : []));
+    const listedShares = new Set(resolve(wantedShares));
+    const mountedShares = this.vm.mountedWorkspaces;
+    return (
+      existingShares.some((dir) => !coveredBy(dir, mountedShares)) ||
+      mountedShares.some((dir) => !listedShares.has(dir)) ||
+      JSON.stringify(resolve(this.config.dependencies ?? [])) !== JSON.stringify([...this.vm.mountedDependencies].sort()) ||
+      this.config.vm.cpus !== this.vm.appliedCpus ||
+      this.config.vm.memoryMiB !== this.vm.appliedMemoryMiB ||
+      this.config.vm.diskGiB !== this.vm.appliedDiskGiB ||
+      this.config.vm.swapGiB !== this.vm.appliedSwapGiB
+    );
+  }
+
+  async updateConfig(patch: Partial<Config>): Promise<Config> {
+    const before = this.config;
+    const next: Config = {
+      ...before,
+      ...patch,
+      vm: { ...before.vm, ...patch.vm },
+      exitRule: { ...before.exitRule, ...patch.exitRule },
+      hostBridge: { ...before.hostBridge, ...patch.hostBridge },
+    };
+    next.workspaces = resolveShareList(next.workspaces, before.workspaces, checkWorkspace);
+    next.shareRoots = resolveShareList(next.shareRoots ?? [], before.shareRoots ?? [], checkWorkspace);
+    next.dependencies = resolveShareList(next.dependencies ?? [], before.dependencies ?? [], checkDependency);
+    validateConfig(next);
+    saveConfig(next);
+    this.config = next;
+    const network = (config: Config) =>
+      JSON.stringify([config.upstream, config.exitRule, config.timezone, config.locale, config.language, config.autoTimezone, config.autoLanguage]);
+    if (network(before) !== network(next)) {
+      this.dialerCache = createDialer(next.upstream);
+      this.revoke("网络设置已修改", 500);
+    }
+    if (before.forwardPorts !== next.forwardPorts) void this.syncPortForward();
+    const context = (config: Config) =>
+      JSON.stringify([config.workspaces, config.shareRoots, config.dependencies, config.sessionContext, config.forwardPorts]);
+    if (JSON.stringify(before.hostBridge) !== JSON.stringify(next.hostBridge)) this.bridgeChanged();
+    else if (context(before) !== context(next) && !this.needsRestart()) {
+      // 需要重启时启动流程会重新写入。
+      void this.syncBridgeGuest().catch((err: Error) => this.log(`会话说明更新失败：${err.message}`));
+    }
+    this.emit("status");
+    if (this.vm.running && this.needsRestart()) {
+      this.emit("release-terminals");
+      await this.up();
+    }
+    return next;
+  }
+
+  private bridgeChanged(): void {
+    void this.bridge?.refresh();
+    void this.syncBridgeGuest()
+      .then(() => {
+        this.extrasDirty = true;
+        if (this.phase === "ready" && this.gate.mode === "open") this.installTools();
+      })
+      .catch((err: Error) => this.log(`设备与 Docker 设置失败：${err.message}`));
+  }
+
+  private requireOpen(agent: Agent): void {
+    if (!isAgent(agent)) throw new Error("只支持 claude、cursor 或 codex");
+    this.gate.expireIfNeeded();
+    if (this.gate.mode !== "open") throw new Error(`网络未放行，拒绝启动：${this.message}`);
+    if (this.installed[agent] === false) throw new Error(`虚拟机内尚未安装 ${agent}，请运行 cage up`);
+    if (this.agentBlocked(agent)) {
+      throw new Error(`${AGENT_LABEL[agent]} 当前受限：${this.targets?.[agent]?.detail ?? "目标域名尚未检查"}`);
+    }
+  }
+
+  private remote(cwd: string, agent: Agent, account: Account, extra: string[]): string {
+    const args = ["--agent", agent, "--account", account.id, "--account-name", account.name, ...extra];
+    return `cd ${quote(cwd)} && exec ${LIB}/node ${LIB}/run.js ${args.map(quote).join(" ")}`;
+  }
+
+  private sessionCli(request: SessionRequest, record?: SessionRecord): SessionCli | undefined {
+    if (request.agent !== "cursor") return undefined;
+    if (record?.cli === "grok" || request.cli === "grok") return "grok";
+    return "cursor";
+  }
+
+  private catchupId(record: SessionRecord): string {
+    return record.agent === "codex" ? record.nativeId || record.id : record.id;
+  }
+
+  private buildRun(request: SessionRequest, account: Account, options: RunOptions): Run {
+    const runId = randomUUID();
+    const { handoff } = options;
+    const record = this.sessions.get(options.sessionId);
+    const cli = this.sessionCli(request, record);
+    const extra = [
+      "--session", options.sessionId,
+      "--run", runId,
+      "--on-limit", this.config.switchMode,
+      "--seed-from", options.seedFrom,
+      "--args", Buffer.from(JSON.stringify(request.args)).toString("base64"),
+      "--handoff-chain", options.chain,
+      ...(cli ? ["--cli", cli] : []),
+      ...(record?.nativeId ? ["--native", record.nativeId] : []),
+      ...(options.resume ? ["--resume"] : []),
+      ...(options.quotaResume ? ["--resume-quota"] : []),
+      ...(handoff ? ["--handoff-from", `${handoff.from}:${handoff.sessionId}`] : []),
+      ...(handoff?.resume ? ["--handoff-resume"] : []),
+      ...(handoff?.incremental ? ["--handoff-incremental"] : []),
+      ...(handoff ? ["--handoff-offset", String(handoff.offset)] : []),
+    ];
+    this.sessions.update(options.sessionId, { lastRunId: runId, stopped: undefined, ...(cli ? { cli } : {}) });
+    return {
+      runId,
+      chain: options.chain,
+      sessionId: options.sessionId,
+      accountId: account.id,
+      accountName: account.name,
+      remoteCommand: this.remote(request.cwd, request.agent, account, extra),
+      agent: request.agent,
+      cli,
+      cwd: request.cwd,
+      args: request.args,
+      resumed: options.resume || !!request.resume || !!handoff?.resume,
+      fresh: !!handoff && !handoff.resume,
+      handoffFrom: handoff?.from,
+    };
+  }
+
+  /** 接着 source 继续：可指定目标会话；同一接力链上已有该工具的会话就续接，否则新建。 */
+  private async handoffRun(
+    source: SessionRecord,
+    request: SessionRequest,
+    account: Account,
+    chain: string,
+    pick?: { targetId?: string; forceNew?: boolean },
+  ): Promise<Run> {
+    const chainId = source.chainId || chain || source.id;
+    if (!source.chainId) this.sessions.update(source.id, { chainId });
+    let peer: SessionRecord | undefined;
+    if (pick?.targetId) {
+      peer = this.sessions.get(pick.targetId);
+      if (!peer || peer.agent !== request.agent || peer.cwd !== source.cwd) throw new Error("找不到要继续的会话");
+    } else if (!pick?.forceNew) {
+      peer = this.sessions.chainPeer(chainId, request.agent, source.cwd, source.id);
+    }
+    if (source.agent === "codex") await this.ensureCodexNative(source);
+    if (peer?.agent === "codex") await this.ensureCodexNative(peer);
+    const sessionId = peer?.id ?? randomUUID();
+    const seedFrom = peer?.accountId ?? "";
+    this.accounts.use(account.id);
+    if (peer) {
+      this.sessions.update(sessionId, {
+        accountId: account.id,
+        open: true,
+        chainId,
+        receivedHandoff: true,
+        handoffFromId: source.id,
+      });
+    } else {
+      this.sessions.add({
+        id: sessionId,
+        agent: request.agent,
+        cli: this.sessionCli(request),
+        cwd: source.cwd,
+        title: source.title,
+        accountId: account.id,
+        chainId,
+        receivedHandoff: true,
+        handoffFromId: source.id,
+      });
+    }
+    return this.buildRun({ ...request, cwd: source.cwd }, account, {
+      chain: chainId,
+      sessionId,
+      resume: false,
+      seedFrom,
+      handoff: {
+        from: source.agent,
+        sessionId: this.catchupId(source),
+        resume: !!peer,
+        incremental: !!source.receivedHandoff,
+        offset: peer?.handoffBytes ?? 0,
+      },
+    });
+  }
+
+  private loggedInAccount(agent: Agent): Account | undefined {
+    const current = this.accounts.current(agent);
+    if (current?.loggedIn) return current;
+    return this.accounts.list(agent).find((item) => item.loggedIn);
+  }
+
+  private mountedCwd(cwd: string): string {
+    const real = fs.realpathSync(cwd);
+    if (!workspaceFor(real, this.vm.mountedWorkspaces)) {
+      throw new Error(`当前目录未共享给虚拟机。请先执行：cage workspace add ${quote(real)}`);
+    }
+    return real;
+  }
+
+  /** 把 agent 钉回 Cursor CLI，并在缺少 Grok 时补装，保证两种 CLI 同时可用。 */
+  private async ensureCliCoexist(): Promise<void> {
+    try {
+      await this.exec(
+        [
+          "if [ -x /usr/local/lib/cage/pin-cli.sh ]; then sudo -u cage -H bash /usr/local/lib/cage/pin-cli.sh; fi",
+          'if [ ! -x /home/cage/.local/bin/grok ] && [ ! -x /home/cage/.grok/bin/agent-host ]; then',
+          "  sudo /usr/local/lib/cage/setup-software.sh grok || true",
+          "fi",
+          "if [ -x /usr/local/lib/cage/pin-cli.sh ]; then sudo -u cage -H bash /usr/local/lib/cage/pin-cli.sh; fi",
+        ].join("\n"),
+        { timeoutMs: 180_000 },
+      );
+    } catch (err) {
+      this.log(`检查 Cursor / Grok CLI 失败：${(err as Error).message}`);
+    }
+  }
+
+  /** 验收脚本若被中断，可能把虚拟机里的 claude 留成模拟程序；启动会话前恢复正式安装。 */
+  private async restoreClaudeIfReplaced(): Promise<void> {
+    try {
+      await this.exec(
+        [
+          'link=$(readlink /home/cage/.local/bin/claude 2>/dev/null || true)',
+          'real=$(ls -1 /home/cage/.local/share/claude/versions 2>/dev/null | sort | tail -n 1)',
+          'if [ -n "$real" ] && { [ "$link" = "/home/cage/fake-claude" ] || [ "$link" = "fake-claude" ] || grep -q "FAKE resumed" /home/cage/.local/bin/claude 2>/dev/null; }; then',
+          '  ln -sfn "/home/cage/.local/share/claude/versions/$real" /home/cage/.local/bin/claude',
+          "  rm -f /home/cage/fake-claude /home/cage/fake-claude.json",
+          "fi",
+        ].join("\n"),
+      );
+    } catch (err) {
+      this.log(`检查 Claude 安装失败：${(err as Error).message}`);
+    }
+  }
+
+  async startSession(request: SessionRequest): Promise<Run> {
+    if (request.cli && !isSessionCli(request.cli)) throw new Error("只支持 cursor 或 grok");
+    if (request.cli === "grok" && request.agent !== "cursor") throw new Error("Grok 会话使用 Cursor 账号");
+    this.requireOpen(request.agent);
+    if (request.agent === "claude") await this.restoreClaudeIfReplaced();
+    if (request.agent === "cursor") await this.ensureCliCoexist();
+    let source: SessionRecord | undefined;
+    if (request.from) {
+      source = this.sessions.get(request.from);
+      if (!source) throw new Error("找不到要接力的会话");
+      if (source.agent === request.agent) throw new Error("同一工具的会话请直接续接，接力只用于换工具");
+      if (request.resume) throw new Error("续接和接力不能同时使用");
+    }
+    // 接力在原会话的项目目录里进行，与调用时所在目录无关。
+    const cwd = this.mountedCwd(source?.cwd ?? request.cwd);
+    if (request.resume) {
+      const existing = this.sessions.get(request.resume);
+      if (existing?.cli === "grok") request = { ...request, cli: "grok" };
+    }
+    let account: Account | undefined;
+    if (request.account) {
+      account = this.accounts.find(request.agent, request.account);
+      if (!account) throw new Error(`没有名为 ${request.account} 的 ${request.agent} 账号`);
+      if (request.cli !== "grok" && !account.loggedIn) throw new Error(`账号 ${account.name} 尚未登录`);
+    } else if (request.resume) {
+      // 续接跟当前账号走；用户刚切换账号时，会话应使用刚选中的那个。
+      const current = this.accounts.current(request.agent);
+      account = current?.loggedIn ? current : this.loggedInAccount(request.agent);
+    } else {
+      // 额度用完时仍启动当前已登录账号，让 CLI 自己展示限额界面。
+      account = this.accounts.candidates(request.agent)[0] ?? this.loggedInAccount(request.agent);
+    }
+    if (!account && request.cli === "grok") {
+      account = this.accounts.current("cursor") ?? this.accounts.list("cursor")[0];
+    }
+    if (!account) {
+      throw new Error(
+        request.cli === "grok"
+          ? "没有 Cursor 账号，请先添加账号后再启动 Grok"
+          : `没有已登录的 ${request.agent} 账号，请先执行 cage login ${request.agent}`,
+      );
+    }
+    if (request.cli !== "grok" && !account.loggedIn) {
+      throw new Error(`账号 ${account.name} 尚未登录`);
+    }
+    if (source) {
+      await this.ensureCodexNative(source);
+      return await this.handoffRun(this.sessions.get(source.id) ?? source, { ...request, cwd }, account, source.chainId || source.id);
+    }
+    this.accounts.use(account.id);
+    let sessionId: string = randomUUID();
+    let args = request.args;
+    let chain = sessionId;
+    let resume = false;
+    if (request.resume) {
+      const record = this.sessions.get(request.resume);
+      if (!record || record.agent !== request.agent) throw new Error("找不到这个会话");
+      if (record.cli === "grok") request = { ...request, cli: "grok" };
+      sessionId = record.id;
+      chain = record.chainId || record.id;
+      const previousAccount = this.accountSwitchFrom.get(record.id) || record.accountId;
+      this.accountSwitchFrom.delete(record.id);
+      // Codex 不能预先指定 ID，续接靠真实 nativeId；拿不到就开新会话。
+      if (record.agent === "codex") {
+        await this.ensureCodexNative(record);
+        resume = !!this.sessions.get(record.id)?.nativeId;
+      } else args = ["--resume", record.id, ...args];
+      this.sessions.update(sessionId, { accountId: account.id, open: true, chainId: chain, limitWait: undefined });
+      const seedFrom = previousAccount && previousAccount !== account.id ? previousAccount : "";
+      if (request.owner === "cli") this.cliSessions.add(sessionId);
+      return this.buildRun({ ...request, args, cwd }, account, { chain, sessionId, resume, seedFrom });
+    }
+    this.sessions.add({
+      id: sessionId,
+      agent: request.agent,
+      cli: this.sessionCli(request),
+      cwd,
+      title: "",
+      accountId: account.id,
+      chainId: chain,
+    });
+    if (request.owner === "cli") this.cliSessions.add(sessionId);
+    return this.buildRun({ ...request, args, cwd }, account, { chain, sessionId, resume, seedFrom: "" });
+  }
+
+  /** 虚拟机内监督脚本和 hook 记录的本次运行状态；cursor 没有 hook。 */
+  private async runState(runId: string): Promise<SessionState> {
+    if (!/^[0-9a-f-]{36}$/.test(runId)) throw new Error("运行编号无效");
+    const out = await this.exec(`cat ~/.cage/runs/${runId}.json 2>/dev/null || echo '{}'`, { timeoutMs: 20_000 });
+    return JSON.parse(out) as SessionState;
+  }
+
+  /** 本次运行里还没续接的连接中断；count 是连续中断次数。 */
+  async interruption(runId: string): Promise<{ at: number; count: number } | null> {
+    const state = await this.runState(runId);
+    return state.interruptedAt ? { at: state.interruptedAt, count: state.interruptions ?? 1 } : null;
+  }
+
+  /** 会话结束：补标题；从未发过提示词的 claude 会话没有可续接的内容，直接删掉。 */
+  async endSession(ended: {
+    agent: Agent;
+    runId: string;
+    sessionId: string;
+    title?: string;
+    resumed?: boolean;
+    fresh?: boolean;
+  }): Promise<void> {
+    const record = this.sessions.get(ended.sessionId);
+    if (!record) return;
+    this.cliSessions.delete(ended.sessionId);
+    let state: SessionState;
+    try {
+      state = await this.runState(ended.runId);
+    } catch (err) {
+      this.log(`读取会话状态失败：${(err as Error).message}`);
+      return;
+    }
+    const title = record.titleLocked ? record.title : (ended.title || record.title || state.title || "").slice(0, 80);
+    const unused = ended.fresh
+      ? !!state.handoffFailed ||
+        (ended.agent === "claude" && !state.prompted) ||
+        (ended.agent === "codex" && !state.prompted && !state.sessionId)
+      : ended.agent === "claude" && !ended.resumed && !record.title && !state.title;
+    if (unused) this.sessions.remove(record.id);
+    else {
+      this.rememberNative(record, state.sessionId);
+      this.rememberHandoff(record, state.chainBytes);
+      const id = ended.agent === "codex" ? record.id : state.sessionId || record.id;
+      if (ended.agent !== "codex") this.sessions.rename(record.id, id);
+      this.sessions.update(id, { title, lastRunId: ended.runId });
+    }
+    this.emit("status");
+  }
+
+  private rememberNative(record: SessionRecord, nativeId?: string): void {
+    if (record.agent === "codex" && nativeId) this.sessions.update(record.id, { nativeId });
+  }
+
+  private startNativeSync(): void {
+    if (this.nativeTimer) return;
+    this.nativeTimer = setInterval(() => void this.syncCodexNativeIds(), 5_000);
+    void this.syncCodexNativeIds();
+  }
+
+  private stopNativeSync(): void {
+    if (!this.nativeTimer) return;
+    clearInterval(this.nativeTimer);
+    this.nativeTimer = undefined;
+  }
+
+  /** 会话进行中就把 Codex 真实 ID 写进记录，避免退出时虚拟机已关掉读不到。 */
+  private async syncCodexNativeIds(): Promise<void> {
+    if (!this.vm.running) return;
+    for (const record of this.sessions.list()) {
+      if (record.agent !== "codex" || record.nativeId || record.open === false) continue;
+      await this.ensureCodexNative(record);
+    }
+  }
+
+  private async listCodexThreads(): Promise<CodexThreadMeta[]> {
+    const out = await this.exec(LIST_CODEX_THREADS, { timeoutMs: 20_000 });
+    return out
+      .split("\n")
+      .map((line) => parseCodexSessionMeta(line.trim()))
+      .filter((item): item is CodexThreadMeta => !!item);
+  }
+
+  /**
+   * Codex 不能预先指定会话 ID。优先用已保存的 nativeId；
+   * 没有时按项目目录和创建时间找回原来的 thread，避免重启后误开新会话。
+   */
+  private async ensureCodexNative(record: SessionRecord): Promise<string | undefined> {
+    if (record.agent !== "codex") return undefined;
+    const current = this.sessions.get(record.id) ?? record;
+    if (current.nativeId) return current.nativeId;
+    try {
+      const picked = pickCodexThread(await this.listCodexThreads(), current.cwd, current.createdAt);
+      if (picked) {
+        this.rememberNative(current, picked);
+        return picked;
+      }
+    } catch (err) {
+      this.log(`查找 Codex 会话失败：${(err as Error).message}`);
+    }
+    if (!current.lastRunId) return undefined;
+    try {
+      const state = await this.runState(current.lastRunId);
+      if (state.sessionId && state.sessionId !== current.id) {
+        this.rememberNative(current, state.sessionId);
+        return state.sessionId;
+      }
+    } catch (err) {
+      this.log(`读取 Codex 运行状态失败：${(err as Error).message}`);
+    }
+    return undefined;
+  }
+
+  private rememberHandoff(record: SessionRecord, chainBytes?: number): void {
+    if (chainBytes == null || !record.handoffFromId) return;
+    this.sessions.update(record.handoffFromId, { handoffBytes: chainBytes });
+  }
+
+  /** 用户修改会话显示名称；之后不再被 CLI 标题覆盖。 */
+  setSessionTitle(id: string, title: string): void {
+    const record = this.sessions.get(id);
+    if (!record) throw new Error("会话不存在");
+    const next = title.trim().slice(0, 80);
+    if (!next) throw new Error("会话名称不能为空");
+    this.sessions.update(id, { title: next, titleLocked: true });
+    this.emit("status");
+  }
+
+  /** 接力被用户拒绝：撤销还没启动过的记录。 */
+  discardSession(id: string): void {
+    this.sessions.remove(id);
+    this.emit("status");
+  }
+
+  /** 用户删除进行中的会话，记录进入历史。重启不会走这里。 */
+  closeSession(id: string): void {
+    this.sessions.update(id, { open: false, limitWait: undefined, stopped: undefined });
+    this.emit("status");
+  }
+
+  /** 停止进行中的会话但不归档。重启不会自动拉起。 */
+  stopSession(id: string): void {
+    const record = this.sessions.get(id);
+    if (!record || !record.open) return;
+    this.sessions.update(id, { stopped: true, limitWait: undefined });
+    this.emit("status");
+  }
+
+  /** 手动换工具继续时的建议。不记额度冷却，账号状态用缓存，弹框可以立刻打开。 */
+  async continueProposal(sessionId: string, agent: Agent): Promise<LimitProposal> {
+    const record = this.sessions.get(sessionId);
+    if (!record) throw new Error("找不到这个会话");
+    if (record.agent === agent) throw new Error("同一工具的会话请直接续接，接力只用于换工具");
+    const agents = await this.limitAgents(undefined, false);
+    const group = agents.find((item) => item.agent === agent);
+    const current = this.accounts.current(agent);
+    const preferred =
+      (current && group?.accounts.find((item) => item.id === current.id)) ||
+      group?.accounts.find((item) => item.available) ||
+      group?.accounts[0];
+    if (record.agent === "codex") await this.ensureCodexNative(record);
+    const latest = this.sessions.get(record.id) ?? record;
+    const canResume = !(latest.agent === "codex" && !latest.nativeId);
+    return {
+      action: "choose",
+      sessionId: latest.id,
+      chain: latest.chainId || latest.id,
+      agent: latest.agent,
+      cwd: latest.cwd,
+      title: latest.title,
+      accountId: latest.accountId,
+      accountName: this.accounts.list().find((item) => item.id === latest.accountId)?.name ?? latest.accountId,
+      resetAt: null,
+      canResume,
+      suggested: preferred ? { agent, accountId: preferred.id, target: "current", carry: true } : { agent, accountId: "", target: "current", carry: true },
+      agents,
+      sessions: this.sessions
+        .list()
+        .filter((item) => item.cwd === record.cwd && item.id !== record.id)
+        .map((item) => ({ id: item.id, agent: item.agent, title: item.title, open: item.open })),
+    };
+  }
+
+  async reportLimit(report: LimitReport): Promise<LimitProposal> {
+    this.accounts.markLimited(report.accountId, report.resetAt);
+    for (const twin of this.accounts.twins(this.accounts.get(report.accountId))) {
+      this.accounts.markLimited(twin.id, report.resetAt);
+    }
+    const record =
+      this.sessions.get(report.recordId || "") ||
+      this.sessions.get(report.sessionId) ||
+      this.sessions.findNative(report.agent, report.sessionId);
+    if (record) {
+      if (record.agent === "codex") this.rememberNative(record, report.sessionId !== record.id ? report.sessionId : record.nativeId);
+      else if (report.recordId) this.sessions.rename(report.recordId, report.sessionId);
+    }
+    const current = record ? this.sessions.get(record.id) ?? record : undefined;
+    if (current) {
+      try {
+        this.rememberHandoff(current, (await this.runState(current.lastRunId || "")).chainBytes);
+      } catch {
+        // 读不到本次运行状态时，仍按已保存的交接位置继续。
+      }
+    }
+    const sessionId = current?.id ?? report.sessionId;
+    const resetAt = this.accounts.get(report.accountId).cooldownUntil ?? report.resetAt;
+    if (current) {
+      this.sessions.update(sessionId, {
+        limitWait: { accountId: report.accountId, resetAt, owner: report.owner ?? "desktop" },
+      });
+    }
+    this.emit("status");
+    return this.buildProposal(sessionId, report, resetAt);
+  }
+
+  /** 重启后根据已保存的等待状态重建建议，不再重复记冷却。 */
+  async waitProposal(sessionId: string, owner: LimitWait["owner"] = "desktop"): Promise<LimitProposal> {
+    const record = this.sessions.get(sessionId);
+    if (!record?.limitWait) throw new Error("这个会话没有在等待额度恢复");
+    if (record.limitWait.owner !== owner) throw new Error("这个会话正由另一端等待额度恢复");
+    return this.buildProposal(sessionId, {
+      agent: record.agent,
+      cwd: record.cwd,
+      args: [],
+      chain: record.chainId || record.id,
+      accountId: record.limitWait.accountId,
+      sessionId: record.id,
+      resetAt: record.limitWait.resetAt,
+      owner,
+    }, record.limitWait.resetAt);
+  }
+
+  async continueSession(choice: ContinueRequest): Promise<Run> {
+    const source = this.sessions.get(choice.sessionId);
+    if (!source) throw new Error("找不到这个会话");
+    if (source.agent === "codex") await this.ensureCodexNative(source);
+    this.requireOpen(choice.agent);
+    const account = this.accounts.get(choice.accountId);
+    if (account.agent !== choice.agent) throw new Error("账号与工具不匹配");
+    if (!account.loggedIn) throw new Error(`账号 ${account.name} 尚未登录`);
+    if (this.accounts.cooling(account)) throw new Error(`账号 ${account.name} 额度尚未恢复`);
+    const stay = choice.target === "current" && choice.agent === source.agent;
+    const previousAccount = source.accountId;
+    this.sessions.update(source.id, { limitWait: undefined });
+    if (stay) {
+      this.accounts.use(account.id);
+      this.sessions.update(source.id, { accountId: account.id, open: true });
+      if (source.agent === "codex") await this.ensureCodexNative(source);
+      const resume = source.agent !== "codex" || !!this.sessions.get(source.id)?.nativeId;
+      return this.buildRun(
+        { agent: source.agent, cli: source.cli, cwd: this.mountedCwd(source.cwd), args: [] },
+        account,
+        { chain: source.chainId || source.id, sessionId: source.id, resume, seedFrom: previousAccount },
+      );
+    }
+    // 换目标后原会话只停止，仍留在列表；本来就在历史里的继续留在历史。
+    if (source.open) this.sessions.update(source.id, { stopped: true, limitWait: undefined });
+    const carry = choice.target === "current" ? true : choice.carry;
+    const args = choice.agent === source.agent ? [] : crossArgs(choice.agent, []);
+    const cli = choice.agent === source.agent ? source.cli : undefined;
+    if (choice.target === "new" || (choice.target === "current" && !carry)) {
+      if (carry) {
+        const run = await this.handoffRun(source, { agent: choice.agent, cli, cwd: source.cwd, args }, account, source.chainId || source.id, {
+          forceNew: true,
+        });
+        this.emit("status");
+        return run;
+      }
+      return this.startFresh(choice.agent, source.cwd, account, args, cli);
+    }
+    if (choice.target === "current") {
+      const run = await this.handoffRun(source, { agent: choice.agent, cli, cwd: source.cwd, args }, account, source.chainId || source.id);
+      this.emit("status");
+      return run;
+    }
+    const target = this.sessions.get(choice.target);
+    if (!target || target.agent !== choice.agent || target.cwd !== source.cwd) throw new Error("找不到要继续的会话");
+    if (carry) {
+      const run = await this.handoffRun(source, { agent: choice.agent, cli: target.cli ?? cli, cwd: source.cwd, args }, account, source.chainId || source.id, {
+        targetId: target.id,
+      });
+      this.emit("status");
+      return run;
+    }
+    this.accounts.use(account.id);
+    this.sessions.update(target.id, { accountId: account.id, open: true, limitWait: undefined });
+    if (target.agent === "codex") await this.ensureCodexNative(target);
+    const resume = target.agent !== "codex" || !!this.sessions.get(target.id)?.nativeId;
+    const run = this.buildRun(
+      { agent: target.agent, cli: target.cli, cwd: this.mountedCwd(target.cwd), args: resume && target.agent !== "codex" ? ["--resume", target.id] : [] },
+      account,
+      { chain: target.chainId || target.id, sessionId: target.id, resume, seedFrom: "" },
+    );
+    this.emit("status");
+    return run;
+  }
+
+  async resumeLimit(sessionId: string): Promise<ResumeLimitResult> {
+    const record = this.sessions.get(sessionId);
+    if (!record?.limitWait) return { ready: false, reason: "没有等待中的额度", resetAt: null };
+    if (!record.open) return { ready: false, reason: "会话已结束", resetAt: null };
+    const resetAt = record.limitWait.resetAt;
+    if (record.agent === "codex") await this.ensureCodexNative(record);
+    if (record.agent === "codex" && !this.sessions.get(record.id)?.nativeId) {
+      return { ready: false, reason: "Codex 会话缺少可续接的 ID，请手动处理", resetAt };
+    }
+    try {
+      this.requireOpen(record.agent);
+    } catch (err) {
+      return { ready: false, reason: (err as Error).message, resetAt };
+    }
+    let refreshed: Account;
+    try {
+      refreshed = await this.refreshUsage(record.limitWait.accountId);
+    } catch (err) {
+      return { ready: false, reason: (err as Error).message, resetAt };
+    }
+    if (refreshed.usageError) return { ready: false, reason: refreshed.usageError, resetAt };
+    if (!refreshed.loggedIn || this.accounts.cooling(refreshed)) {
+      return { ready: false, reason: "额度尚未恢复", resetAt: refreshed.cooldownUntil ?? resetAt };
+    }
+    const account = this.accounts.get(record.limitWait.accountId);
+    this.sessions.update(record.id, { limitWait: undefined, accountId: account.id, open: true });
+    this.accounts.use(account.id);
+    const resume = record.agent !== "codex" || !!this.sessions.get(record.id)?.nativeId;
+    const run = this.buildRun(
+      { agent: record.agent, cli: record.cli, cwd: this.mountedCwd(record.cwd), args: [] },
+      account,
+      { chain: record.chainId || record.id, sessionId: record.id, resume, seedFrom: "", quotaResume: true },
+    );
+    this.emit("status");
+    return { ready: true, run };
+  }
+
+  abandonWait(sessionId: string): void {
+    this.sessions.update(sessionId, { limitWait: undefined });
+    this.emit("status");
+  }
+
+  private startFresh(agent: Agent, cwd: string, account: Account, args: string[], cli?: SessionCli): Run {
+    this.accounts.use(account.id);
+    const sessionId = randomUUID();
+    this.sessions.add({ id: sessionId, agent, cli: agent === "cursor" ? cli ?? "cursor" : undefined, cwd, title: "", accountId: account.id, chainId: sessionId });
+    const run = this.buildRun({ agent, cli, cwd: this.mountedCwd(cwd), args }, account, {
+      chain: sessionId,
+      sessionId,
+      resume: false,
+      seedFrom: "",
+    });
+    this.emit("status");
+    return run;
+  }
+
+  private async buildProposal(sessionId: string, report: LimitReport, resetAt: number | null): Promise<LimitProposal> {
+    const record = this.sessions.get(sessionId);
+    if (record?.agent === "codex") await this.ensureCodexNative(record);
+    const latest = record ? this.sessions.get(record.id) ?? record : undefined;
+    const account = this.accounts.get(report.accountId);
+    const canResume = !(report.agent === "codex" && !latest?.nativeId);
+    const agents = await this.limitAgents(report.accountId, true);
+    const suggested = this.suggestChoice(report.agent, report.accountId, agents);
+    const waitReason = !canResume
+      ? "Codex 会话缺少可续接的 ID，请手动处理"
+      : this.config.switchMode === "off"
+        ? "额度已用完；切换处于关闭状态，等待原账号额度恢复"
+        : !suggested
+          ? "没有可用的备用账号，等待原账号额度恢复"
+          : undefined;
+    const action = this.config.switchMode === "off" || !suggested ? "wait" : "choose";
+    return {
+      action,
+      reason: waitReason,
+      sessionId,
+      chain: record?.chainId || report.chain,
+      agent: report.agent,
+      cwd: record?.cwd ?? report.cwd,
+      title: record?.title ?? "",
+      accountId: account.id,
+      accountName: account.name,
+      resetAt,
+      canResume,
+      suggested,
+      agents,
+      sessions: this.sessions
+        .list()
+        .filter((item) => item.cwd === (record?.cwd ?? report.cwd) && item.id !== sessionId)
+        .map((item) => ({ id: item.id, agent: item.agent, title: item.title, open: item.open })),
+    };
+  }
+
+  private suggestChoice(from: Agent, exclude: string, agents: LimitAgentOption[]): LimitChoice | null {
+    const same = agents.find((item) => item.agent === from)?.accounts.find((item) => item.available && item.id !== exclude);
+    if (same) return { agent: from, accountId: same.id, target: "current", carry: true };
+    for (const agent of this.handoffCandidates(from)) {
+      const next = agents.find((item) => item.agent === agent)?.accounts.find((item) => item.available);
+      if (next) return { agent, accountId: next.id, target: "current", carry: true };
+    }
+    return null;
+  }
+
+  private async limitAgents(exclude?: string, refresh = true): Promise<LimitAgentOption[]> {
+    const excluded = exclude ? this.accounts.get(exclude) : undefined;
+    const twins = new Set(excluded ? this.accounts.twins(excluded).map((item) => item.id) : []);
+    const options: LimitAgentOption[] = [];
+    for (const agent of AGENTS) {
+      let reason: string | undefined;
+      try {
+        this.requireOpen(agent);
+      } catch (err) {
+        reason = (err as Error).message;
+      }
+      const accounts: LimitAccountOption[] = [];
+      for (const account of this.accounts.list(agent)) {
+        if (!account.loggedIn) {
+          accounts.push({ id: account.id, name: account.name, available: false, reason: "尚未登录" });
+          continue;
+        }
+        if (exclude && (account.id === exclude || twins.has(account.id))) {
+          accounts.push({ id: account.id, name: account.name, available: false, reason: "当前账号或同一登录身份" });
+          continue;
+        }
+        if (reason) {
+          accounts.push({ id: account.id, name: account.name, available: false, reason });
+          continue;
+        }
+        const refreshed = refresh ? await this.refreshUsage(account.id).catch(() => account) : account;
+        const available = refreshed.loggedIn && !this.accounts.cooling(refreshed);
+        accounts.push({
+          id: account.id,
+          name: account.name,
+          available,
+          reason: available ? undefined : this.accounts.cooling(refreshed) ? "额度尚未恢复" : "当前不可用",
+        });
+      }
+      options.push({
+        agent,
+        available: !reason && accounts.some((item) => item.available),
+        reason: reason ?? (accounts.some((item) => item.available) ? undefined : "没有可用账号"),
+        accounts,
+      });
+    }
+    return options;
+  }
+
+  /** 当前工具之后按配置顺序轮转，跳过自己。 */
+  private handoffCandidates(from: Agent): Agent[] {
+    const order = this.config.handoffOrder;
+    const start = Math.max(0, order.indexOf(from));
+    return [...order.slice(start + 1), ...order.slice(0, start)].filter((agent) => agent !== from);
+  }
+
+  /** 依次复查候选账号的额度，返回第一个还能用的。 */
+  private async nextAccount(agent: Agent, exclude: string[]): Promise<Account | undefined> {
+    const tried = [...exclude];
+    for (;;) {
+      const next = this.accounts.candidates(agent, tried)[0];
+      if (!next) return undefined;
+      tried.push(next.id);
+      const refreshed = await this.refreshUsage(next.id);
+      if (refreshed.loggedIn && !this.accounts.cooling(refreshed)) return refreshed;
+    }
+  }
+
+  /** 读取 run.js 以 75 退出时写下的结果；顺带记下标题，续接后的提示词不能当标题。 */
+  async runResult(runId: string, sessionId: string): Promise<{ sessionId: string; resetAt: number | null }> {
+    if (!/^[0-9a-f-]{36}$/.test(runId)) throw new Error("运行编号无效");
+    const record = this.sessions.get(sessionId);
+    let result: { sessionId: string; resetAt: number | null };
+    try {
+      const out = await this.exec(`cat ~/.cage/runs/${runId}.result.json`, { timeoutMs: 20_000 });
+      result = JSON.parse(out) as { sessionId: string; resetAt: number | null };
+    } catch {
+      // 监督进程若把限流误报成信号退出，不会写 result.json，改从运行状态和额度补。
+      const state = await this.runState(runId).catch(() => ({}) as SessionState);
+      const account = record ? this.accounts.get(record.accountId) : undefined;
+      const quota = exhausted((state.windows ?? account?.windows ?? []) as UsageWindow[]);
+      result = { sessionId: state.sessionId || sessionId, resetAt: quota.resetAt ?? account?.cooldownUntil ?? null };
+    }
+    if (record) {
+      this.rememberNative(record, result.sessionId);
+      const state = await this.runState(runId).catch(() => ({}) as SessionState);
+      this.rememberHandoff(record, state.chainBytes);
+      if (!record.titleLocked && !record.title && state.title) this.sessions.update(sessionId, { title: state.title });
+      if (record.agent === "codex") return { sessionId: record.id, resetAt: result.resetAt };
+    }
+    return result;
+  }
+
+  /** CLI 以非 75 退出时，仍可能是额度耗尽：运行状态、用量或冷却都能说明。 */
+  async runLimited(runId: string, sessionId: string, accountId: string): Promise<boolean> {
+    if (!/^[0-9a-f-]{36}$/.test(runId)) throw new Error("运行编号无效");
+    const record = this.sessions.get(sessionId);
+    const id = accountId || record?.accountId || "";
+    let state: SessionState = {};
+    try {
+      state = await this.runState(runId);
+    } catch {
+      state = {};
+    }
+    if (state.rateLimitedAt) return true;
+    if (exhausted((state.windows ?? []) as UsageWindow[]).full) return true;
+    if (!id) return false;
+    try {
+      const account = await this.refreshUsage(id);
+      return exhausted((account.windows ?? []) as UsageWindow[]).full || this.accounts.cooling(account);
+    } catch {
+      try {
+        return this.accounts.cooling(this.accounts.get(id));
+      } catch {
+        return false;
+      }
+    }
+  }
+
+  async refreshUsage(id: string): Promise<Account> {
+    const pending = this.usageJobs.get(id);
+    if (pending) return pending;
+    const job = this.queryUsage(id).finally(() => this.usageJobs.delete(id));
+    this.usageJobs.set(id, job);
+    return job;
+  }
+
+  private async queryUsage(id: string): Promise<Account> {
+    const account = this.accounts.get(id);
+    this.requireOpen(account.agent);
+    let result: Record<string, any>;
+    try {
+      const out = await this.exec(`${LIB}/node ${LIB}/usage.js ${account.agent} ${account.id}`, { timeoutMs: 90_000 });
+      result = JSON.parse(out.trim().split("\n").pop() ?? "") as Record<string, any>;
+    } catch (err) {
+      return this.accounts.update(id, { usageError: (err as Error).message, usageAt: Date.now() });
+    }
+    const patch: Partial<Account> = { usageError: result.error, usageAt: Date.now() };
+    // 查询本身出错时保留原登录状态。
+    if (result.loggedIn || !result.error) patch.loggedIn = !!result.loggedIn;
+    if (result.loggedIn) {
+      patch.identity = result.identity;
+      patch.email = result.email;
+      patch.windows = result.windows;
+    }
+    const quota = exhausted((result.windows ?? []) as UsageWindow[]);
+    // 用量查询可能落后于 CLI 的限流信号，冷却未到期时不能因为旧额度把账号重新放出来。
+    if (result.loggedIn && !result.error && !quota.full && (account.cooldownUntil ?? 0) <= Date.now()) {
+      patch.cooldownUntil = undefined;
+    }
+    this.accounts.update(id, patch);
+    if (quota.full) this.accounts.markLimited(id, quota.resetAt);
+    this.emit("status");
+    return this.accounts.get(id);
+  }
+
+  /** 读取虚拟机 CPU、内存、磁盘和进程。并发请求共用同一次采集。 */
+  vmStats(): Promise<HostVmStats> {
+    if (this.statsJob) return this.statsJob;
+    this.statsJob = this.collectVmStats().finally(() => {
+      this.statsJob = undefined;
+    });
+    return this.statsJob;
+  }
+
+  private async collectVmStats(): Promise<HostVmStats> {
+    if (!this.vm.running) throw new Error("虚拟机未运行");
+    let raw: string;
+    try {
+      raw = await this.exec(`${LIB}/node ${LIB}/vmstat.js`, { timeoutMs: 20_000 });
+    } catch (err) {
+      const message = (err as Error).message;
+      if (/vmstat\.js|No such file|Cannot find module|ENOENT/i.test(message)) {
+        throw new Error("虚拟机内还没有监控组件，请重启虚拟机后再查看");
+      }
+      throw err;
+    }
+    const stats = JSON.parse(raw.trim().split("\n").pop() ?? "") as VmStats;
+    return { ...stats, disk: { ...stats.disk, hostAllocatedBytes: hostDiskAllocated() } };
+  }
+
+  /** 结束 cage 用户的进程。校验 PID 与启动时间，防止 PID 复用误杀。 */
+  async killVmProcess(pid: number, startTime: number, force = false): Promise<{ ok: true }> {
+    if (!this.vm.running) throw new Error("虚拟机未运行");
+    if (!Number.isInteger(pid) || pid <= 1) throw new Error("不能结束该进程");
+    if (!Number.isFinite(startTime) || startTime < 0) throw new Error("结束进程参数无效");
+    const args = ["kill", String(pid), String(startTime), force ? "force" : ""].filter(Boolean);
+    try {
+      await this.exec(`${LIB}/node ${LIB}/vmstat.js ${args.map(quote).join(" ")}`, { timeoutMs: 20_000 });
+    } catch (err) {
+      const message = (err as Error).message;
+      if (/vmstat\.js|No such file|Cannot find module|ENOENT/i.test(message)) {
+        throw new Error("虚拟机内还没有监控组件，请重启虚拟机后再试");
+      }
+      throw err;
+    }
+    return { ok: true };
+  }
+
+  /**
+   * 切换当前账号。该工具已登录时，把它名下会话的账号一并改过去；
+   * 正在跑的桌面会话由界面按新账号续接。
+   */
+  useAccount(id: string): { id: string; agent: Agent; name: string; sessions: string[] } {
+    const account = this.accounts.get(id);
+    this.accounts.use(id);
+    const sessions: string[] = [];
+    if (account.loggedIn) {
+      for (const record of this.sessions.list()) {
+        if (record.agent !== account.agent) continue;
+        if (record.accountId === account.id && !record.limitWait) continue;
+        if (record.accountId && record.accountId !== account.id) this.accountSwitchFrom.set(record.id, record.accountId);
+        this.sessions.update(record.id, { accountId: account.id, limitWait: undefined });
+        sessions.push(record.id);
+      }
+    }
+    this.emit("status");
+    return { id: account.id, agent: account.agent, name: account.name, sessions };
+  }
+
+  /** 登录流程在调用方的终端里运行，登录页在虚拟机浏览器里完成。 */
+  loginCommand(agent: Agent, name: string, cli?: SessionCli): { account: Account; remoteCommand: string } {
+    if (cli === "grok") {
+      this.requireOpen("cursor");
+      const account =
+        (name ? this.accounts.find("cursor", name) : undefined) ??
+        this.accounts.current("cursor") ??
+        this.accounts.list("cursor")[0] ??
+        this.accounts.add("cursor", name || "账号1");
+      return { account, remoteCommand: this.remote("/home/cage", "cursor", account, ["--login", "--cli", "grok"]) };
+    }
+    this.requireOpen(agent);
+    const account = this.accounts.find(agent, name) ?? this.accounts.add(agent, name);
+    return { account, remoteCommand: this.remote("/home/cage", agent, account, ["--login"]) };
+  }
+
+  status() {
+    return {
+      phase: this.phase,
+      message: this.message,
+      gate: {
+        mode: this.gate.mode,
+        reason: this.gate.reason,
+        expiresAt: this.gate.expiresAt,
+        connections: this.gate.connectionCount,
+        counters: this.gate.counters,
+        suspended: this.gate.suspensionReasons(),
+      },
+      exit: this.exit ?? null,
+      report: this.report ?? null,
+      targets: this.targets ?? null,
+      blocked: this.gate.blockedAgents(),
+      lastCheckAt: this.lastCheckAt,
+      nextCheckAt: this.nextCheckAt,
+      vm: {
+        running: this.vm.running,
+        installed: this.installed,
+        install: this.installs,
+        workspaces: this.vm.mountedWorkspaces,
+        dependencies: this.vm.mountedDependencies,
+        needsRestart: this.needsRestart(),
+        appliedCpus: this.vm.appliedCpus,
+        appliedMemoryMiB: this.vm.appliedMemoryMiB,
+        appliedDiskGiB: this.vm.appliedDiskGiB,
+        appliedSwapGiB: this.vm.appliedSwapGiB,
+        extras: this.extras,
+      },
+      vmLimits: vmLimits(undefined, undefined, this.config.vm.diskGiB),
+      suggestedDependencies: suggestedDependencies(),
+      config: this.config,
+      accounts: this.accounts.list().map((account) => ({
+        ...account,
+        current: this.accounts.current(account.agent)?.id === account.id,
+        cooling: this.accounts.cooling(account),
+      })),
+      sessions: this.sessions.list(),
+      ports: this.ports.list(),
+      channel: this.channel,
+      traffic: this.gate.traffic,
+      latency: this.gate.latency,
+      logs: this.logs.slice(-50),
+    };
+  }
+}
+
+export type Status = ReturnType<Daemon["status"]>;
+
+export type { VmProcess, VmStats };
+export type HostVmStats = VmStats & { disk: VmStats["disk"] & { hostAllocatedBytes: number | null } };
+
+function hostDiskAllocated(): number | null {
+  try {
+    const stat = fs.statSync(path.join(paths.vm, "disk.raw"));
+    return stat.blocks * 512;
+  } catch {
+    return null;
+  }
+}

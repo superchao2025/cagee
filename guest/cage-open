@@ -1,0 +1,83 @@
+#!/bin/bash
+# 虚拟机内唯一的“打开链接”入口：按账号使用独立的浏览器配置。
+account="${CAGE_ACCOUNT:-default}"
+case "$account" in *[!A-Za-z0-9_-]*) account=default ;; esac
+[ -r /etc/default/locale ] && set -a && . /etc/default/locale && set +a
+export DISPLAY=:1
+# 浏览器语言固定英文，不跟随系统 locale 或代理国家。
+export LANG=en_US.UTF-8
+export LC_ALL=en_US.UTF-8
+export LANGUAGE=en_US:en
+language="en-US"
+profile="$HOME/.cage/browsers/$account"
+fresh="${CAGE_FRESH:-}"
+hold=/tmp/cage-browser-hold
+printf '%s\n' "$account" >/tmp/cage-browser-account
+
+stop_browsers() {
+  if pgrep -f -- "--user-data-dir=$HOME/.cage/browsers/" >/dev/null; then
+    pkill -f -- "--user-data-dir=$HOME/.cage/browsers/" || true
+    for _ in $(seq 1 50); do
+      pgrep -f -- "--user-data-dir=$HOME/.cage/browsers/" >/dev/null || break
+      sleep 0.1
+    done
+  fi
+}
+
+# 登录必须丢掉上次崩溃留下的标签，否则会停在旧的空白页或错误页。
+clear_session() {
+  local dir="$profile/Default"
+  [ -d "$dir" ] || return 0
+  rm -rf "$dir/Sessions"
+  rm -f "$dir/Current Session" "$dir/Current Tabs" "$dir/Last Session" "$dir/Last Tabs"
+  if [ -f "$dir/Preferences" ]; then
+    python3 - "$dir/Preferences" <<'PY'
+import json, sys
+path = sys.argv[1]
+try:
+    data = json.load(open(path, encoding="utf-8"))
+except Exception:
+    raise SystemExit(0)
+profile = data.setdefault("profile", {})
+if profile.get("exit_type") == "Crashed":
+    profile["exit_type"] = "Normal"
+    with open(path, "w", encoding="utf-8") as fh:
+        json.dump(data, fh)
+PY
+  fi
+}
+
+if [ "$fresh" = "1" ]; then
+  : >"$hold"
+  stop_browsers
+  mkdir -p "$profile"
+  clear_session
+elif ! pgrep -f -- "--user-data-dir=$profile" >/dev/null; then
+  # 同一时间只显示当前账号的浏览器，避免登录页开在别的账号窗口后面。
+  stop_browsers
+fi
+
+# 没有指定地址时只开空白页，不进 Chromium 新标签页。
+if [ "$#" -eq 0 ]; then
+  set -- about:blank
+fi
+
+# 虚拟机没有可用 GPU。Debian 默认还会打开 GPU 光栅化，Xvnc 下标签栏等静态界面会漏刷新。
+setsid -f chromium \
+  --user-data-dir="$profile" \
+  --disable-gpu --disable-gpu-compositing \
+  --no-first-run --no-default-browser-check --password-store=basic \
+  --disable-session-crashed-bubble --hide-crash-restore-bubble \
+  --remote-debugging-address=127.0.0.1 --remote-debugging-port=9222 --remote-allow-origins=* \
+  --lang="$language" --accept-lang="en-US,en" --start-maximized --homepage=about:blank "$@" >/dev/null 2>&1
+
+if [ "$fresh" = "1" ] || [ "$#" -gt 0 ]; then
+  for _ in $(seq 1 50); do
+    curl -sf --max-time 0.3 http://127.0.0.1:9222/json >/dev/null && break
+    sleep 0.1
+  done
+fi
+rm -f "$hold"
+
+# 重复启动由脚本内的文件锁挡住，这里每次都拉起即可。
+CAGE_ACCOUNT="$account" setsid -f /usr/local/bin/cage-keep-tab >/dev/null 2>&1 || true

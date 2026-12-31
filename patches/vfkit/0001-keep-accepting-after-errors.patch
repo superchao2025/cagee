@@ -1,0 +1,74 @@
+diff -ruN vfkit/pkg/vf/vsock.go vfkit/pkg/vf/vsock.go
+--- vfkit/pkg/vf/vsock.go	2026-12-24 09:48:34
++++ vfkit/pkg/vf/vsock.go	2026-12-24 09:49:12
+@@ -2,13 +2,16 @@
+ 
+ import (
+ 	"context"
++	"errors"
+ 	"fmt"
+ 	"io"
+ 	"net"
+ 	"net/url"
+ 	"strconv"
++	"time"
+ 
+ 	"github.com/inetaf/tcpproxy"
++	"github.com/sirupsen/logrus"
+ )
+ 
+ func ExposeVsock(vm *VirtualMachine, port uint32, vsockPath string, listen bool) (io.Closer, error) {
+@@ -47,7 +50,11 @@
+ 		switch parsed.Scheme {
+ 		case "unix":
+ 			addr := net.UnixAddr{Net: "unix", Name: parsed.EscapedPath()}
+-			return net.ListenUnix("unix", &addr)
++			listener, err := net.ListenUnix("unix", &addr)
++			if err != nil {
++				return nil, err
++			}
++			return retryListener{listener}, nil
+ 		default:
+ 			return nil, fmt.Errorf("unexpected scheme '%s'", parsed.Scheme)
+ 		}
+@@ -92,7 +99,11 @@
+ 			if len(socketDevices) != 1 {
+ 				return nil, fmt.Errorf("VM has too many/not enough virtio-vsock devices (%d)", len(socketDevices))
+ 			}
+-			return socketDevices[0].Listen(uint32(port))
++			listener, err := socketDevices[0].Listen(uint32(port))
++			if err != nil {
++				return nil, err
++			}
++			return retryListener{listener}, nil
+ 		default:
+ 			return nil, fmt.Errorf("unexpected scheme '%s'", parsed.Scheme)
+ 		}
+@@ -118,3 +129,27 @@
+ 
+ 	return &proxy, proxy.Start()
+ }
++
++// acceptRetryDelay pauses after a failed Accept so a persistent error cannot spin the CPU.
++const acceptRetryDelay = 100 * time.Millisecond
++
++// retryListener keeps accepting after a transient Accept error.
++//
++// tcpproxy stops its accept loop on the first Accept error and leaves the
++// listening socket open, so every later connection only queues until the
++// backlog fills. One bad descriptor must not take the SSH channel down.
++type retryListener struct {
++	net.Listener
++}
++
++func (l retryListener) Accept() (net.Conn, error) {
++	for {
++		conn, err := l.Listener.Accept()
++		if err == nil || errors.Is(err, net.ErrClosed) {
++			return conn, err
++		}
++		logrus.Errorf("accept on %s failed, retrying: %v", l.Addr(), err)
++		time.Sleep(acceptRetryDelay)
++	}
++}
++

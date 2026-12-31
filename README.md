@@ -1,0 +1,143 @@
+# cagee
+
+在无网卡的虚拟机里运行 Claude Code、Cursor CLI、Codex CLI 和浏览器。虚拟机的全部流量只能经过本机的检查网关，检查不通过就不放行。参考 [Claude-Cage](https://github.com/Lee-xeo/Claude-Cage)，用 Electron + TypeScript 实现的精简版。
+
+## 结构
+
+```
+虚拟机（Debian arm64，vfkit，无虚拟网卡）
+  claude / cursor agent / codex / chromium
+    → tun0（hev-socks5-tunnel）→ vsock 桥接
+本机
+    → unix socket → SOCKS5 网关（门禁：关闭 / 检查中 / 放行 / 安装）
+    → 上游：本机网络 | 本机代理 | 系统代理设置（失败不回退直连）
+
+设备与 Docker（默认关闭，独立于网关）
+  adb / xcrun simctl / docker → vsock → 本机过滤代理 → adb 服务 | iOS 模拟器 | Docker
+  gradlew / xcodebuild / flutter / adb … → vsock → 在 Mac 上执行，输出实时传回
+```
+
+| 目录 | 内容 |
+| --- | --- |
+| `src/core` | 网关、网络检查、虚拟机生命周期、账号、会话、守护进程与控制接口 |
+| `src/main`、`src/renderer` | 桌面应用：主进程、内嵌终端、界面 |
+| `src/cli` | `cage` 命令行 |
+| `src/guest`、`guest` | 虚拟机内的监督进程、探针和安装脚本 |
+
+## 使用
+
+需要 Apple 芯片的 Mac。`vfkit`、系统镜像和虚拟机内组件在首次启动时自动下载。
+
+```bash
+npm install
+npm start            # 开发运行
+npm run package      # 生成 release/mac-arm64/cagee.app
+```
+
+首次启动会下载系统镜像并安装组件，需要几分钟；之后启动约十几秒。
+
+### 界面
+
+- 左侧：浏览器、网络检查、历史会话、账号与设置，以及项目和进行中的会话。点击项目名称查看该项目的文件列表和文件。项目右侧的 `+` 新建会话。重启后进行中且未停止的会话会自动恢复；停止的会话留在列表，需手动续接；只有删除才会进入历史。已结束但仍留在列表里的会话，点击即可重新接入。历史会话按项目列出，点“续接”或右键“续接”才会重新打开。
+- 底部状态栏：网络状态、出口 IP、时区、已映射端口、延迟与网速、虚拟机时区时间、启动或停止环境。点“端口 N”可复制本机访问地址。
+- 账号与设置：左侧切换 Claude 账号、Cursor 账号、Codex 账号、网络与出口、会话、项目、依赖、设备与 Docker、虚拟机。虚拟机页可改 CPU、内存上限、硬盘大小和交换区大小。内存单位为 G，最多为本机内存的一半。硬盘默认 50G 且只能扩大，交换区默认 16G。
+- 登录时只显示虚拟机浏览器，并且每次都打开该账号自己的干净会话；授权完成后自动结束登录，如页面给出代码会自动填回。
+- 终端里的链接默认在虚拟机浏览器里打开。按住 Ctrl 点击会在本机打开；回环地址会改写成映射后的本机端口。打开会话后，右上角信息按钮可查看创建时间、当前账号等基础信息。
+- 关掉窗口后会话继续运行；退出应用会关闭虚拟机，下次启动会恢复退出前仍在进行中的会话。Codex 续接原来的 thread；0.178 及之后不再重复传入 `--add-dir`。Cursor CLI 与 Grok 同时可用：`agent` 固定为 Cursor CLI，`grok` 固定为 Grok。Cursor 会话只启动 Cursor CLI，Grok 会话只启动 Grok；Grok 续接不再传入 `--add-dir`。
+
+### 命令行
+
+打包版的命令在 `cagee.app/Contents/Resources/cage`，可自行软链接到 `PATH`。
+
+```bash
+cage up | stop | status | check | pause | resume
+cage workspace add <目录>          # 与虚拟机共享项目目录
+cage workspace root add <目录>     # 共享根目录，其下新增项目无需重启
+cage dep add-common                # 映射本机 Maven/Gradle/JDK 等依赖缓存
+cage login claude --name work      # 登录账号，可添加多个
+cage claude [参数...]              # 在项目目录内运行
+cage cursor [参数...]
+cage grok [参数...]
+cage login grok --name work
+cage codex [参数...]
+cage config upstream proxy socks5://127.0.0.1:7890
+cage config switch ask|off         # 额度用完时弹框确认或不切换
+cage config handoff claude,codex,cursor
+cage ports                         # 查看虚拟机服务映射到本机的端口
+cage config ports on|off           # 开关端口映射
+cage config vm cpus 4              # 设置虚拟机 CPU 核数
+cage config vm memory 8            # 设置虚拟机内存上限（G），最多为本机内存的一半
+cage config vm disk 50             # 设置虚拟机硬盘大小（G），只能扩大
+cage config vm swap 16             # 设置虚拟机交换区大小（G），0 为关闭
+cage devices                       # 查看虚拟机可用的本机设备与容器
+cage context                       # 查看发给每个会话的通用说明
+cage config bridge adb|ios|docker|host-build on|off
+```
+
+## 端口映射
+
+虚拟机启动后，会自动发现其中监听的服务，并映射到本机回环地址。本机端口固定为虚拟机端口加 10000；若已被占用，再继续加 10000，直到 65535。例如虚拟机 `3000` 映射到本机 `13000`，冲突则试 `23000`、`33000`。
+
+- 只映射 `1024` 到 `32767`，不含网关桥接 `1080`、adb 桥接 `5037` 和浏览器显示 `5901`。
+- 本机只监听 `127.0.0.1` 和 `::1`，局域网访问不到。
+- 映射方向是本机访问虚拟机，不给虚拟机增加出网通道；暂停出网时映射仍可用。
+- 用本机浏览器打开这些地址时，页面引用的外部资源走本机网络，不经过检查网关。状态栏“端口 N”可复制本机地址；终端里按住 Ctrl 点击回环地址，也会改写成映射后的本机端口再打开。
+
+## 本机设备与 Docker
+
+虚拟机可以使用本机的 Android 设备、iOS 模拟器以及 Docker。编译、打包、部署和安装到真机都在 Mac 上执行（开启“在 Mac 上编译和安装”）。在“设备与 Docker”页开启，默认全部关闭。开启后本机 Android 设备和容器端口自动接入。
+
+- 只放行白名单内的请求：Docker 只能挂载项目目录，不能用特权模式，现有容器只读；iOS 应用安装前要在本机确认。
+- **“在 Mac 上编译和安装”会突破虚拟机隔离**：构建脚本以你的用户身份在 Mac 上运行，可以读写你的文件。只对可信项目开启。
+- **这些通道不经过检查网关**：容器和设备用本机网络直接出网，容器和模拟器还能访问本机回环端口。
+
+完整说明见 [功能与使用说明](docs/功能与使用说明.md#使用本机设备与-docker)。
+
+## 网络检查
+
+放行前执行 11 项关键检查：出站约束、检测通道、DNS、时区语言（系统跟随出口）、共享目录边界、宿主与局域网隔离、代理故障关闭、UDP、IPv6、出口规则。无论出口国家如何，虚拟机浏览器都使用英文。任一失败或无法验证都会关闭整个网络。出口 IP 通过 `https://checkip.amazonaws.com` 判定。Claude、Cursor、Codex 的目标域名（`claude.ai`、`api.anthropic.com`、`authenticator.cursor.sh`、`api3.cursor.sh`、`chatgpt.com`、`auth.openai.com`）另外检查；某个工具未通过或无法验证时，只限制该工具，其他工具继续使用。放行后约每 5 秒复核出口、目标域名和系统设置，约每 30 秒复核浏览器设置；整网检查确认违规时立即断开全部连接并自动重新检查；暂时无法验证或宿主网络变化时只暂停转发（不放行数据），60 秒内验证通过则原连接继续，否则断开。不允许中国大陆出口，但 `cursor.com` 例外：它不做出口检查，按本机分流访问，可能走大陆出口。
+
+## 多账号
+
+每个账号有独立的配置目录，会话历史共享。把某个已登录账号设为当前后，该工具的会话会改用这个账号；正在运行的会话会用新账号续接。确认额度用完后结束当前 CLI，弹出确认框，默认按规则选好下一个可用账号或接手工具；人工确认后才继续。取消或没处理则停留在原会话，原账号额度恢复后自动续接。确认改到其他会话时，原会话停止并留在列表，之后不会自动继续。`off` 时不弹框，同样等待原账号恢复。
+
+## 跨工具接力
+
+同一工具的账号都用完时，确认框默认按可配置的接力顺序改用另一个工具接手（默认 Claude Code → Codex → Cursor）。也可以在界面里右键进行中的会话或历史会话，选“用 … 继续”，弹出与额度耗尽相同的确认框。确认后原会话停止并留在列表，再交接。
+
+- 接手方读到的是 [catchup](https://github.com/wilbeibi/catchup) 导出的记录：对话、工具调用和失败输出，不含成功命令的输出，超长内容会截短。不是原生会话状态。
+- 同一接力链共用一份追加写入的交接记录。切回原工具时续接它原来的会话，只补充它离开之后的新增内容。
+- 交接文件在虚拟机内的 `~/.cage/shared/handoff/`，不写进项目目录。
+- 会话记录（可能含代码和密钥）会发送给接手方的服务商。不希望切换时用 `cage config switch off`，此时会等待原账号额度恢复。
+- 原来的启动参数不带过去，只保留非交互输出（`-p`）和只读的计划模式。
+
+## 验证情况
+
+```bash
+npm run typecheck && npm test      # 单元测试
+node scripts/e2e.cjs               # 18 项，需要真实虚拟机
+```
+
+以下尚未用真实账号验证：
+
+- Claude Code、Cursor CLI 和 Codex CLI 的完整登录。Claude 只验证到打开登录页并等待输入代码。
+- 真实的限流信号、确认框选择与额度恢复后续接（目前用虚拟机内的模拟程序验证）。
+- Cursor CLI 和 Codex CLI 的实际运行与会话续接。
+- 跨工具接力读取真实会话记录（目前用虚拟机内的合成数据和假 CLI 验证）。
+- Codex 安装脚本、托管 hook、沙箱，以及 `auth.openai.com` 出口检测。
+- 系统代理设置模式。
+- 设备与 Docker 通道（目前只用模拟的 adb 服务和 Docker 接口做过单元测试），以及转到 Mac 执行的编译和真机安装。
+
+## 已知限制
+
+- Cursor 检查 `authenticator.cursor.sh` 和 `api3.cursor.sh` 的出口；它们走中国大陆出口时只限制 Cursor，其他工具仍可使用。
+- 某个工具的目标域名出口检测超时或失败时，只暂停或限制该工具，不会断开整个网络。
+- 新增共享根目录、根目录外的项目目录或依赖目录，或修改虚拟机 CPU / 内存后，要重启虚拟机才能生效，会中断正在运行的会话。共享根目录下新增项目无需重启；虚拟机可以读写根目录下的全部内容。
+- 依赖目录按宿主原路径挂载；家目录下的常见缓存会再链接到虚拟机用户目录。`~/.m2/settings.xml` 这类含密钥的配置不会随 `add-common` 一起映射。
+- Cursor 会话没有首条提示词记录，历史标题取终端标题，取不到时显示“Cursor 会话”。
+- 端口映射后，若本机服务再启动且只绑定 `127.0.0.1`，会直接报端口占用，这种情况检测不到。
+- 应用未签名。
+
+## 许可
+
+移植和参考部分的许可见 `assets/claude-cage.LICENSE`，中国大陆 IP 列表的许可见 `assets/mainland-ipv4.LICENSE`。

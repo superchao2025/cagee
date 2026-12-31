@@ -1,0 +1,11 @@
+#!/usr/bin/env node
+"use strict";
+const { main } = require("../dist/cli/index.js");
+
+main(process.argv.slice(2)).then(
+  (code) => (process.exitCode = code),
+  (err) => {
+    process.stderr.write(`[cage] ${err.message}\n`);
+    process.exitCode = 1;
+  },
+);

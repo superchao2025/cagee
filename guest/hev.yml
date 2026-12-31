@@ -1,0 +1,22 @@
+tunnel:
+  name: tun0
+  mtu: 8500
+  ipv4: 198.18.0.1
+  post-up-script: /usr/local/lib/cage/tun-up.sh
+
+socks5:
+  port: 1080
+  address: 127.0.0.1
+  udp: 'udp'
+
+# 域名映射为虚拟 IP，网关拿到的是域名，上游代理的分流规则照常生效。
+mapdns:
+  address: 198.18.0.2
+  port: 53
+  network: 100.64.0.0
+  netmask: 255.192.0.0
+  cache-size: 10000
+
+misc:
+  connect-timeout: 30000
+  log-level: warn

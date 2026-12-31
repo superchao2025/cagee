@@ -1,0 +1,52 @@
+diff -ruN vz/go.mod vz/go.mod
+--- vz/go.mod	2026-12-24 09:48:34
++++ vz/go.mod	2026-12-24 09:48:35
+@@ -8,6 +8,5 @@
+ 	github.com/Code-Hex/go-infinity-channel v1.0.0
+ 	golang.org/x/crypto v0.31.0
+ 	golang.org/x/mod v0.22.0
++	golang.org/x/sys v0.28.0
+ )
+-
+-require golang.org/x/sys v0.28.0 // indirect
+diff -ruN vz/socket.go vz/socket.go
+--- vz/socket.go	2026-12-24 09:48:34
++++ vz/socket.go	2026-12-24 09:48:35
+@@ -17,6 +17,7 @@
+ 	"unsafe"
+ 
+ 	"github.com/Code-Hex/vz/v3/internal/objc"
++	"golang.org/x/sys/unix"
+ )
+ 
+ // SocketDeviceConfiguration for a socket device configuration.
+@@ -267,9 +268,7 @@
+ 
+ func newVirtioSocketConnection(ptr unsafe.Pointer) (*VirtioSocketConnection, error) {
+ 	vzVirtioSocketConnection := C.convertVZVirtioSocketConnection2Flat(ptr)
+-	file := os.NewFile((uintptr)(vzVirtioSocketConnection.fileDescriptor), "")
+-	defer file.Close()
+-	rawConn, err := net.FileConn(file)
++	rawConn, err := socketConnFromBorrowedFD(int(vzVirtioSocketConnection.fileDescriptor))
+ 	if err != nil {
+ 		return nil, err
+ 	}
+@@ -279,6 +278,18 @@
+ 		sourcePort:      (uint32)(vzVirtioSocketConnection.sourcePort),
+ 	}
+ 	return conn, nil
++}
++
++func socketConnFromBorrowedFD(fd int) (net.Conn, error) {
++	// Virtualization closes its descriptor when VZVirtioSocketConnection is
++	// destroyed. Go must own a separate descriptor before calling os.NewFile.
++	ownedFD, err := unix.FcntlInt(uintptr(fd), unix.F_DUPFD_CLOEXEC, 0)
++	if err != nil {
++		return nil, fmt.Errorf("duplicate virtio socket descriptor: %w", err)
++	}
++	file := os.NewFile(uintptr(ownedFD), "virtio socket")
++	defer file.Close()
++	return net.FileConn(file)
+ }
+ 
+ // Read reads data from connection of the vsock protocol.

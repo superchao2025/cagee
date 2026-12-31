@@ -1,0 +1,118 @@
+#!/usr/bin/env python3
+"""浏览器至少保留一个标签；最后一个关掉后自动打开空标签。"""
+import fcntl
+import json
+import os
+import subprocess
+import time
+import urllib.error
+import urllib.request
+
+DEBUG = "http://127.0.0.1:9222"
+LOCK = "/tmp/cage-keep-tab.lock"
+ACCOUNT_FILE = "/tmp/cage-browser-account"
+HOLD_FILE = "/tmp/cage-browser-hold"
+
+
+def pages():
+    with urllib.request.urlopen(DEBUG + "/json", timeout=1) as resp:
+        targets = json.load(resp)
+    return [item for item in targets if item.get("type") == "page"]
+
+
+def open_blank():
+    request = urllib.request.Request(DEBUG + "/json/new?about:blank", method="PUT")
+    try:
+        urllib.request.urlopen(request, timeout=2).read()
+        return
+    except urllib.error.HTTPError:
+        urllib.request.urlopen(DEBUG + "/json/new?about:blank", timeout=2).read()
+
+
+def browser_running(profile):
+    result = subprocess.run(
+        ["pgrep", "-af", "--", f"--user-data-dir={profile}"],
+        capture_output=True,
+        text=True,
+    )
+    return any("--type=" not in line and "chromium" in line for line in result.stdout.splitlines())
+
+
+def stop_browser(profile):
+    subprocess.run(
+        ["pkill", "-f", "--", f"--user-data-dir={profile}"],
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    for _ in range(20):
+        if not browser_running(profile):
+            return
+        time.sleep(0.1)
+
+
+def active_account():
+    try:
+        value = open(ACCOUNT_FILE, encoding="utf-8").read().strip()
+    except OSError:
+        value = ""
+    return value or "default"
+
+
+def main():
+    account = os.environ.get("CAGE_ACCOUNT") or active_account()
+    profile = f"/home/cage/.cage/browsers/{account}"
+    lock = open(LOCK, "w")
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        return
+
+    missing_since = 0.0
+    seen_page = False
+    cdp_failures = 0
+    while True:
+        time.sleep(0.4)
+        if active_account() != account:
+            return
+        if os.path.exists(HOLD_FILE):
+            continue
+        if not browser_running(profile):
+            seen_page = False
+            cdp_failures = 0
+            if missing_since == 0:
+                missing_since = time.time()
+            elif time.time() - missing_since >= 0.6:
+                if active_account() != account:
+                    return
+                env = os.environ.copy()
+                env["CAGE_ACCOUNT"] = account
+                subprocess.run(
+                    ["/usr/local/bin/cage-open"],
+                    env=env,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    check=False,
+                )
+                missing_since = 0.0
+                time.sleep(1.0)
+            continue
+        missing_since = 0.0
+        try:
+            current = pages()
+            cdp_failures = 0
+            if current:
+                seen_page = True
+            elif seen_page:
+                open_blank()
+        except Exception:
+            if not seen_page:
+                continue
+            cdp_failures += 1
+            if cdp_failures >= 3:
+                stop_browser(profile)
+                seen_page = False
+                cdp_failures = 0
+
+
+if __name__ == "__main__":
+    main()

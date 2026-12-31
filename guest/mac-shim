@@ -1,0 +1,3 @@
+#!/bin/sh
+# 编译、打包、安装命令的垫片：按被调用的名字转给本机执行。
+exec /usr/local/lib/cage/node /usr/local/lib/cage/mac.js "${0##*/}" "$@"
