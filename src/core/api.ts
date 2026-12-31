@@ -45,8 +45,8 @@ export function createApi(daemon: Daemon, shutdown: () => Promise<void>): http.S
       return daemon.status();
     },
     "PUT /config": ({ baseRevision, ...patch }) => daemon.updateConfig(patch, typeof baseRevision === "number" ? baseRevision : undefined),
-    "POST /accounts": (body) => daemon.accounts.add(body.agent as Agent, String(body.name ?? "")),
-    "POST /accounts/remove": (body) => daemon.accounts.remove(String(body.id)),
+    "POST /accounts": (body) => daemon.addAccount(body.agent as Agent, String(body.name ?? "")),
+    "POST /accounts/remove": (body) => daemon.removeAccount(String(body.id)),
     "POST /accounts/use": (body) => daemon.useAccount(String(body.id)),
     "POST /accounts/usage": (body) => daemon.refreshUsage(String(body.id)),
     "POST /login-command": (body) =>

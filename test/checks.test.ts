@@ -185,6 +185,23 @@ describe("关键检查", () => {
     expect(failedIds(result.report)).toEqual(["exit_consistency"]);
   });
 
+  it("未列入检查的工具不采样目标域名", async () => {
+    const sampled: string[] = [];
+    const { gate, context } = setup({
+      agentsToCheck: () => ["claude"],
+      sampleTarget: async (host) => {
+        sampled.push(host);
+        return { url: `https://${host}/cdn-cgi/trace`, ip: EXIT_IP, country: "US" };
+      },
+    });
+    const result = await runFullCheck(context);
+    expect(sampled.sort()).toEqual(["api.anthropic.com", "claude.ai"]);
+    expect(result.targets.claude.state).toBe("passed");
+    expect(result.targets.cursor).toMatchObject({ skipped: true, detail: "没有账号，跳过检查" });
+    expect(result.targets.codex.skipped).toBe(true);
+    expect(gate.blockedAgents()).toEqual({});
+  });
+
   it("某个工具的目标域名走大陆出口时只限制该工具，整网仍放行", async () => {
     const { gate, context } = setup({
       sampleTarget: async (host) =>

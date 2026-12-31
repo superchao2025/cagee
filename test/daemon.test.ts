@@ -66,6 +66,40 @@ function addAccount(daemon: Daemon, name: string, identity: string, used = 10) {
 const session = () => ({ agent: "claude" as const, cwd: workspace, args: ["--model", "opus"] });
 
 describe("守护进程", () => {
+  it("没有账号的工具不检查目标域名，添加账号后再检查", async () => {
+    const sampled: string[] = [];
+    const gate = new Gate();
+    const daemon = new Daemon({
+      gate,
+      vm: new FakeVm(gate),
+      probes: {
+        sampleExit: async () => EXIT_IP,
+        locate: async (_dialer, ip) => location(ip),
+        sampleTarget: async (_dialer, host) => {
+          sampled.push(host);
+          return { url: `https://${host}/`, ip: EXIT_IP, country: "US" };
+        },
+      },
+      exec: async () => JSON.stringify({ loggedIn: false, windows: [] }),
+      ports: new NoopPortForwarder(),
+    });
+    daemons.push(daemon);
+    await daemon.up();
+    expect(daemon.phase).toBe("ready");
+    expect(sampled).toEqual([]);
+    expect(daemon.status().targets?.claude.skipped).toBe(true);
+    expect(daemon.status().targets?.cursor.skipped).toBe(true);
+    expect(daemon.status().targets?.codex.skipped).toBe(true);
+    expect(daemon.status().blocked).toEqual({});
+    await daemon.addAccount("claude", "A");
+    expect(sampled.sort()).toEqual(["api.anthropic.com", "claude.ai"]);
+    expect(daemon.status().targets?.claude.state).toBe("passed");
+    expect(daemon.status().targets?.claude.skipped).toBeFalsy();
+    expect(daemon.status().targets?.cursor.skipped).toBe(true);
+    daemon.removeAccount(daemon.accounts.list("claude")[0]!.id);
+    expect(daemon.status().targets?.claude.skipped).toBe(true);
+  });
+
   it("网关未放行时拒绝启动会话", async () => {
     const daemon = createDaemon();
     addAccount(daemon, "A", "a");

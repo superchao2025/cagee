@@ -315,10 +315,10 @@ export class Gate extends EventEmitter {
    * 按各工具的目标域名检查结果更新限制。未通过或无法验证的立即限制并断开已有连接；
    * 恢复通过后自动解除。整网门禁状态不变。
    */
-  applyTargets(targets: Partial<Record<Agent, { state: string; detail: string }>>): void {
-    for (const [agent, verdict] of Object.entries(targets) as [Agent, { state: string; detail: string }][]) {
+  applyTargets(targets: Partial<Record<Agent, { state: string; detail: string; skipped?: boolean }>>): void {
+    for (const [agent, verdict] of Object.entries(targets) as [Agent, { state: string; detail: string; skipped?: boolean }][]) {
       this.suspensions.delete(agent);
-      if (!verdict || verdict.state === "passed") this.blocked.delete(agent);
+      if (!verdict || verdict.skipped || verdict.state === "passed") this.blocked.delete(agent);
       else this.blocked.set(agent, verdict.detail);
     }
     this.dropBlocked();
@@ -326,8 +326,12 @@ export class Gate extends EventEmitter {
   }
 
   /** 放行期间的复核结果：无法验证的工具先暂停，确认违规的照常限制。 */
-  applyRecheck(targets: Partial<Record<Agent, { state: string; detail: string }>>): void {
-    for (const [agent, verdict] of Object.entries(targets) as [Agent, { state: string; detail: string }][]) {
+  applyRecheck(targets: Partial<Record<Agent, { state: string; detail: string; skipped?: boolean }>>): void {
+    for (const [agent, verdict] of Object.entries(targets) as [Agent, { state: string; detail: string; skipped?: boolean }][]) {
+      if (verdict.skipped) {
+        this.applyTargets({ [agent]: verdict });
+        continue;
+      }
       // 已经受限的工具不改为暂停，否则新连接会一直排队。
       if (verdict.state === "unknown" && !this.blocked.has(agent) && this.suspend(verdict.detail, agent)) continue;
       this.applyTargets({ [agent]: verdict });

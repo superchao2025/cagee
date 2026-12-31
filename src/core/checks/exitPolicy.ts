@@ -19,6 +19,8 @@ export interface Verdict {
   detail: string;
   /** 目标域名检查按主机拆开的结果；整网检查项不带这项。 */
   hosts?: HostVerdict[];
+  /** 该工具还没有账号，本次没有检查目标域名。 */
+  skipped?: boolean;
 }
 
 let mainland: net.BlockList | undefined;

@@ -23,8 +23,10 @@ import {
   renameProjectGroupById,
   agentInstallLabel,
   agentInstalled,
+  agentHasAccount,
   agentName,
   agentTag,
+  sessionKinds,
   toolClass,
   toolName,
   toolTag,
@@ -59,27 +61,24 @@ export function renderHome(): void {
     const newTerminal = button(
       "新建终端",
       () => {
-        const kinds: { agent: Agent; cli?: "cursor" | "grok" }[] = [
-          { agent: "claude" },
-          { agent: "cursor", cli: "cursor" },
-          { agent: "cursor", cli: "grok" },
-          { agent: "codex" },
-        ];
-        const items = status.config.workspaces.flatMap((dir) =>
-          kinds.map(({ agent, cli }) => {
-            const ready = agentInstalled(agent);
-            const suffix = ready ? "" : `（${agentInstallLabel(agent) || "未安装"}）`;
-            const tree = syncProjectTree(status.config.projectTree, status.config.workspaces);
-            const group = groupLabelOfProject(tree, dir);
-            const project = projectDisplayName(tree, dir);
-            return {
-              label: `${toolName(agent, cli)} · ${group ? `${group} / ${project}` : project}${suffix}`,
-              action: () => openSession(agent, dir, undefined, undefined, cli),
-              disabled: !ready,
-              title: ready ? "" : `${agentName[agent]} 尚未安装完成`,
-            };
-          }),
-        );
+        const kinds = sessionKinds();
+        const items = kinds.length
+          ? status.config.workspaces.flatMap((dir) =>
+              kinds.map(({ agent, cli }) => {
+                const ready = agentInstalled(agent);
+                const suffix = ready ? "" : `（${agentInstallLabel(agent) || "未安装"}）`;
+                const tree = syncProjectTree(status.config.projectTree, status.config.workspaces);
+                const group = groupLabelOfProject(tree, dir);
+                const project = projectDisplayName(tree, dir);
+                return {
+                  label: `${toolName(agent, cli)} · ${group ? `${group} / ${project}` : project}${suffix}`,
+                  action: () => openSession(agent, dir, undefined, undefined, cli),
+                  disabled: !ready,
+                  title: ready ? "" : `${agentName[agent]} 尚未安装完成`,
+                };
+              }),
+            )
+          : [{ label: "请先添加账号", action: () => show("settings"), disabled: true }];
         menu(newTerminal, items);
       },
       { class: "primary" },
@@ -118,6 +117,9 @@ function inferHostState(detail: string, fallback: State): State {
 }
 
 function hostResults(agent: Agent, verdict: NonNullable<Status["targets"]>[Agent] | undefined): HostVerdict[] {
+  if (verdict?.skipped) {
+    return agentCheckHosts[agent].map((host) => ({ host, state: "unknown", detail: "没有账号，未检查" }));
+  }
   if (verdict?.hosts?.length) return verdict.hosts;
   if (!verdict) {
     return agentCheckHosts[agent].map((host) => ({ host, state: "unknown", detail: "尚未检查" }));
@@ -140,6 +142,9 @@ function hostResults(agent: Agent, verdict: NonNullable<Status["targets"]>[Agent
 }
 
 function agentTone(status: Status, agent: Agent): { state: State; label: string } {
+  if (!status.accounts.some((account) => account.agent === agent) || status.targets?.[agent]?.skipped) {
+    return { state: "unknown", label: "无账号" };
+  }
   const install = status.vm.install?.[agent];
   if (install && install.state !== "installed") {
     if (install.state === "installing") {
@@ -315,7 +320,7 @@ export function renderNetwork(): void {
     status.config.hostBridge.docker && "Docker",
     status.config.hostBridge.hostBuild && "在 Mac 上编译和安装",
   ].filter(Boolean);
-  keyed($("network"), [phase, status.message, exit, report, targets, status.blocked, status.gate.mode, status.lastCheckAt, status.nextCheckAt, status.vm.running, status.vm.install, status.channel, bridges], () => {
+  keyed($("network"), [phase, status.message, exit, report, targets, status.blocked, status.gate.mode, status.lastCheckAt, status.nextCheckAt, status.vm.running, status.vm.install, status.channel, status.accounts, bridges], () => {
     const location = exit ? [...new Set([exit.location.countryCode, exit.location.region, exit.location.city].filter(Boolean))].join(" · ") : "";
     const time = (value: number | null | undefined) => (value ? new Date(value).toLocaleTimeString() : "—");
     const item = (stateName: string, title: string, detail: string) =>
@@ -501,7 +506,7 @@ function accountCard(account: Status["accounts"][number]): HTMLElement {
 }
 
 function openAddAccount(agent: Agent): void {
-  const usable = isOpen() && !state.status?.blocked?.[agent] && agentInstalled(agent);
+  const usable = isOpen();
   const name = h("input", { name: "name", placeholder: "账号名称，例如 work", required: true, maxLength: 40 });
   const submit = async () => {
     const value = name.value.trim();
@@ -517,8 +522,9 @@ function openAddAccount(agent: Agent): void {
     }
     close();
     await refresh();
-    if (usable) openLogin(agent, value);
-    else toast("账号已添加；网络放行后再登录");
+    const ready = isOpen() && !state.status?.blocked?.[agent] && agentInstalled(agent);
+    if (ready) openLogin(agent, value);
+    else toast(state.status?.targets?.[agent]?.detail || "账号已添加；网络放行后再登录");
   };
   const form = h(
     "form",
@@ -544,6 +550,9 @@ function accountsTab(): HTMLElement {
 
 /** 不能登录时说清原因和处理办法，否则“添加账号”看起来像没反应。 */
 function loginNotice(agent: Agent, status: Status): HTMLElement {
+  if (!agentHasAccount(agent)) {
+    return h("p", { class: "muted", textContent: "添加账号后会检查该工具的目标域名，通过后再安装并登录。" });
+  }
   const blocked = !!status.blocked?.[agent];
   const installed = agentInstalled(agent);
   if (isOpen() && !blocked && installed) {

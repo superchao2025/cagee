@@ -82,6 +82,20 @@ export function displaySessionTitle(sessionId?: string, liveTitle?: string): str
   return liveTitle || record?.title || "";
 }
 
+export function agentHasAccount(agent: Agent): boolean {
+  return !!state.status?.accounts.some((item) => item.agent === agent);
+}
+
+export function sessionKinds(): { agent: Agent; cli?: SessionCli }[] {
+  const kinds: { agent: Agent; cli?: SessionCli }[] = [
+    { agent: "claude" },
+    { agent: "cursor", cli: "cursor" },
+    { agent: "cursor", cli: "grok" },
+    { agent: "codex" },
+  ];
+  return kinds.filter((item) => agentHasAccount(item.agent));
+}
+
 export function agentInstalled(agent: Agent): boolean {
   const info = state.status?.vm.install?.[agent];
   if (info) return info.state === "installed";

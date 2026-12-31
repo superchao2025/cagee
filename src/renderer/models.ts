@@ -63,7 +63,7 @@ export function modelChoices(agent: Agent, current: string): [string, string][] 
   for (const item of modelsOf(agent)) {
     if (seen.has(item.id)) continue;
     seen.add(item.id);
-    options.push([item.id, item.name === item.id ? item.id : `${item.name}（${item.id}）`]);
+    options.push([item.id, item.name || item.id]);
   }
   if (current && !seen.has(current)) options.push([current, current]);
   return options;

@@ -131,7 +131,8 @@ function printStatus(status: Status): void {
   }
   for (const [agent, verdict] of Object.entries(status.targets ?? {})) {
     const restricted = status.blocked?.[agent as Agent] ? "（当前受限）" : "";
-    out(`  ${mark[verdict.state]} ${agent} 目标域名：${verdict.detail}${restricted}`);
+    const skipped = verdict.skipped ? "－" : mark[verdict.state];
+    out(`  ${skipped} ${agent} 目标域名：${verdict.detail}${restricted}`);
   }
   for (const agent of ["claude", "cursor", "codex"] as const) {
     const install = status.vm.install?.[agent];

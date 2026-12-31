@@ -1091,7 +1091,7 @@ pre {
 }
 .quick-task .select:last-child,
 .env-agent .select:last-child {
-  width: 220px;
+  width: 260px;
 }
 .workspace {
   display: flex;
@@ -1747,12 +1747,19 @@ button.select {
   padding: 5px 8px 5px 10px;
   text-align: left;
 }
+button.select > span:first-child {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 button.select:hover:not(:disabled) {
   background: var(--chrome);
 }
 button.select .icon {
   width: 14px;
   height: 14px;
+  flex: none;
   color: var(--muted);
 }
 .menu {
@@ -1787,6 +1794,12 @@ button.select .icon {
   text-align: left;
   padding: 6px 10px;
   outline: none;
+}
+.menu button span:last-child {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .menu button:hover,
 .menu button:focus-visible {

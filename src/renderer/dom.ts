@@ -221,7 +221,9 @@ export function dropdown(value: string, options: [string, string][], onchange?: 
   const node = h("button", { type: "button", class: "select" }, text, icon("chevron"));
   const pick = (next: string) => {
     node.value = next;
-    text.textContent = options.find(([item]) => item === next)?.[1] ?? next;
+    const label = options.find(([item]) => item === next)?.[1] ?? next;
+    text.textContent = label;
+    node.title = next && next !== label ? `${label}（${next}）` : label;
   };
   pick(value);
   node.onclick = () =>

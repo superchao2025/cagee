@@ -16,6 +16,7 @@ import {
   checkTargets,
   runFullCheck,
   runRecheck,
+  skippedTarget,
   type CheckContext,
   type ExitInfo,
   type Guest,
@@ -421,10 +422,19 @@ export class Daemon extends EventEmitter {
     }
   }
 
-  /** 目标域名未通过或无法验证时，只限制该工具。 */
+  private hasAccount(agent: Agent): boolean {
+    return this.accounts.list(agent).length > 0;
+  }
+
+  private agentsWithAccounts(): Agent[] {
+    return AGENTS.filter((agent) => this.hasAccount(agent));
+  }
+
+  /** 目标域名未通过或无法验证时，只限制该工具。没有账号的工具不检查，也不因此受限。 */
   private agentBlocked(agent: Agent): boolean {
+    if (!this.hasAccount(agent)) return false;
     const verdict = this.targets?.[agent];
-    return !verdict || verdict.state !== "passed";
+    return !verdict || !!verdict.skipped || verdict.state !== "passed";
   }
 
   async listen(): Promise<void> {
@@ -796,6 +806,7 @@ export class Daemon extends EventEmitter {
       locate: (ip) => this.probes.locate(dialer, ip),
       sampleTarget: (host) => this.probes.sampleTarget(dialer, host),
       cancelled: () => generation !== this.generation,
+      agentsToCheck: () => this.agentsWithAccounts(),
     };
   }
 
@@ -909,7 +920,12 @@ export class Daemon extends EventEmitter {
     for (const name of missing) {
       if (name === "base") continue;
       if (token !== this.installToken || this.gate.mode !== "open" || !this.vm.running) return;
-      if (this.targets?.[name]?.state !== "passed") {
+      if (!this.hasAccount(name)) {
+        this.setInstall(name, { state: "skipped", message: "没有账号，暂不安装", progress: null });
+        this.log(`跳过安装 ${name}：没有账号`);
+        continue;
+      }
+      if (this.targets?.[name]?.state !== "passed" || this.targets[name]?.skipped) {
         this.setInstall(name, {
           state: "skipped",
           message: `目标域名未通过，暂不安装（${this.targets?.[name]?.detail ?? "尚未检查"}）`,
@@ -953,6 +969,7 @@ export class Daemon extends EventEmitter {
         this.failureCount = 0;
         this.rechecks = 0;
         this.gate.applyTargets(result.targets);
+        await this.catchUpAccountTargets();
         this.setPhase("ready", this.readyMessage());
         this.schedule(this.nextRecheckDelay(), "recheck");
         void this.restoreClaudeIfReplaced();
@@ -991,6 +1008,7 @@ export class Daemon extends EventEmitter {
       });
       if (generation !== this.generation) return;
       if (outcome.targets) this.targets = outcome.targets;
+      if (this.gate.mode === "open") await this.catchUpAccountTargets();
       if (outcome.renewed) {
         this.expectedIp = undefined;
         this.verifiedIp = outcome.ip;
@@ -1207,6 +1225,81 @@ export class Daemon extends EventEmitter {
     }
   }
 
+  /** 检查进行中新加了账号时，补上该工具的目标域名检查。 */
+  private async catchUpAccountTargets(): Promise<void> {
+    for (const agent of this.agentsWithAccounts()) {
+      if (this.targets?.[agent]?.skipped || !this.targets?.[agent]) await this.checkOneAgent(agent);
+    }
+  }
+
+  private async checkOneAgent(agent: Agent): Promise<void> {
+    if (!this.vm.running) return;
+    const generation = this.generation;
+    const result = await checkTargets({ ...this.context(generation), agentsToCheck: () => [agent] }, this.exit?.location);
+    if (generation !== this.generation) return;
+    this.targets = { ...(this.targets ?? result), [agent]: result[agent] };
+    if (this.gate.mode === "open") this.gate.applyTargets({ [agent]: result[agent] });
+    this.emit("status");
+  }
+
+  private async installOne(agent: Agent): Promise<void> {
+    await this.refreshInstalled().catch(() => undefined);
+    if (this.installed[agent] !== false) return;
+    if (this.targets?.[agent]?.state !== "passed" || this.targets[agent]?.skipped) return;
+    this.setInstall(agent, { state: "installing", message: `正在安装 ${agent}`, progress: 0 });
+    try {
+      await this.vm.installComponent(agent, (update) => this.onInstallProgress(agent, update));
+      await this.refreshInstalled();
+      if (this.installed[agent]) this.setInstall(agent, installedNow());
+      else this.setInstall(agent, { state: "failed", message: "安装结束但未检测到组件", progress: null });
+    } catch (err) {
+      this.setInstall(agent, { state: "failed", message: (err as Error).message, progress: null });
+      this.log(`安装 ${agent} 失败，稍后重试：${(err as Error).message}`);
+    }
+  }
+
+  /** 有账号的工具补做目标域名检查。安装仍走后台，避免堵住开会话。 */
+  private async syncAccountTargets(): Promise<void> {
+    if (!this.vm.running || this.gate.mode !== "open") return;
+    await this.catchUpAccountTargets();
+  }
+
+  /** 有账号后才检查该工具网络。网络未放行时留给后续完整检查。 */
+  private async prepareAgent(agent: Agent): Promise<void> {
+    if (!this.hasAccount(agent) || this.gate.mode !== "open" || !this.vm.running) return;
+    if (this.targets?.[agent]?.skipped || !this.targets?.[agent] || this.targets[agent]?.state !== "passed") {
+      await this.checkOneAgent(agent);
+    }
+  }
+
+  async addAccount(agent: Agent, name: string): Promise<Account> {
+    if (!isAgent(agent)) throw new Error("账号类型必须是 claude、cursor 或 codex");
+    const first = !this.hasAccount(agent);
+    const account = this.accounts.add(agent, name);
+    this.emit("status");
+    if (first) {
+      await this.serial(async () => {
+        await this.prepareAgent(agent);
+        if (this.targets?.[agent]?.state === "passed" && !this.targets[agent]?.skipped) {
+          this.installTools();
+          await this.installOne(agent);
+        }
+      });
+    }
+    return account;
+  }
+
+  removeAccount(id: string): void {
+    const account = this.accounts.get(id);
+    this.accounts.remove(id);
+    if (!this.hasAccount(account.agent) && this.targets) {
+      const skipped = skippedTarget(account.agent);
+      this.targets = { ...this.targets, [account.agent]: skipped };
+      this.gate.applyTargets({ [account.agent]: skipped });
+    }
+    this.emit("status");
+  }
+
   private remote(cwd: string, agent: Agent, account: Account, extra: string[], env: string[] = []): string {
     const args = ["--agent", agent, "--account", account.id, "--account-name", account.name, ...extra];
     const prefix = env.length ? `env ${env.map(quote).join(" ")} ` : "";
@@ -1407,6 +1500,7 @@ export class Daemon extends EventEmitter {
     if (request.cli === "grok" && request.agent !== "cursor") throw new Error("Grok 会话使用 Cursor 账号");
     if (request.action && !isQuickAction(request.action)) throw new Error("快捷操作无效");
     if (isDeployAction(request.action) && !this.config.hostBridge.hostBuild) throw new Error("部署需要先开启“在 Mac 上编译和安装”");
+    await this.serial(() => this.syncAccountTargets());
     this.requireOpen(request.agent);
     if (request.agent === "claude") await this.restoreClaudeIfReplaced();
     if (request.agent === "cursor") await this.ensureCliCoexist();
@@ -1752,6 +1846,7 @@ export class Daemon extends EventEmitter {
     const record = this.sessions.get(sessionId);
     if (!record) throw new Error("找不到这个会话");
     if (record.agent === agent) throw new Error("同一工具的会话请直接续接，接力只用于换工具");
+    await this.serial(() => this.syncAccountTargets());
     const agents = await this.limitAgents(undefined, false);
     const group = agents.find((item) => item.agent === agent);
     const current = this.accounts.current(agent);
@@ -1980,6 +2075,7 @@ export class Daemon extends EventEmitter {
   }
 
   private async buildProposal(sessionId: string, report: LimitReport, resetAt: number | null): Promise<LimitProposal> {
+    await this.serial(() => this.syncAccountTargets());
     const record = this.sessions.get(sessionId);
     if (record?.agent === "codex") await this.ensureCodexNative(record);
     const latest = record ? this.sessions.get(record.id) ?? record : undefined;
@@ -2154,6 +2250,7 @@ export class Daemon extends EventEmitter {
   async listModels(agent: Agent): Promise<{ agent: Agent; models: { id: string; name: string }[] }> {
     if (!isAgent(agent)) throw new Error("工具类型无效");
     if (!this.vm.running) throw new Error("虚拟机未运行");
+    await this.serial(() => this.syncAccountTargets());
     this.requireOpen(agent);
     const account = this.loggedInAccount(agent);
     if (!account) throw new Error(`还没有已登录的 ${AGENT_LABEL[agent]} 账号`);
@@ -2292,18 +2389,26 @@ export class Daemon extends EventEmitter {
   }
 
   /** 登录流程在调用方的终端里运行，登录页在虚拟机浏览器里完成。 */
-  loginCommand(agent: Agent, name: string, cli?: SessionCli): { account: Account; remoteCommand: string } {
+  async loginCommand(agent: Agent, name: string, cli?: SessionCli): Promise<{ account: Account; remoteCommand: string }> {
     if (cli === "grok") {
-      this.requireOpen("cursor");
       const account =
         (name ? this.accounts.find("cursor", name) : undefined) ??
         this.accounts.current("cursor") ??
         this.accounts.list("cursor")[0] ??
         this.accounts.add("cursor", name || "账号1");
+      await this.serial(async () => {
+        await this.prepareAgent("cursor");
+        if (this.targets?.cursor?.state === "passed" && !this.targets.cursor.skipped) await this.installOne("cursor");
+      });
+      this.requireOpen("cursor");
       return { account, remoteCommand: this.remote("/home/cage", "cursor", account, ["--login", "--cli", "grok"]) };
     }
-    this.requireOpen(agent);
     const account = this.accounts.find(agent, name) ?? this.accounts.add(agent, name);
+    await this.serial(async () => {
+      await this.prepareAgent(agent);
+      if (this.targets?.[agent]?.state === "passed" && !this.targets[agent]?.skipped) await this.installOne(agent);
+    });
+    this.requireOpen(agent);
     return { account, remoteCommand: this.remote("/home/cage", agent, account, ["--login"]) };
   }
 

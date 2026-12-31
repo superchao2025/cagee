@@ -17,6 +17,7 @@ import {
   agentInstallLabel,
   agentInstalled,
   agentName,
+  sessionKinds,
   agentTag,
   assignProjectGroup,
   createProjectGroup,
@@ -95,11 +96,12 @@ function projectMenu(event: MouseEvent, dir: string): void {
     event.currentTarget as HTMLElement,
     [
       { label: "打开文件", action: () => openProjectFiles(dir) },
+      ...sessionCreateItems(dir),
       { label: "修改别名", action: () => void renameProjectAlias(dir) },
       { label: "移到分组", action: () => moveProjectMenu(event.currentTarget as HTMLElement, dir, { x: event.clientX, y: event.clientY }) },
       grouped && { label: "移出分组", action: () => assignProjectGroup(dir) },
       { label: "移除项目", action: () => removeProject(dir) },
-    ].filter((item): item is { label: string; action: () => void } => !!item),
+    ].filter((item): item is { label: string; action: () => void; disabled?: boolean; title?: string } => !!item),
     false,
     false,
     { x: event.clientX, y: event.clientY },
@@ -309,26 +311,22 @@ async function finishContinue(
   openContinue(choice, session.cwd, session.id);
 }
 
+function sessionCreateItems(cwd: string): { label: string; action: () => void; disabled?: boolean; title?: string }[] {
+  return sessionKinds().map(({ agent, cli }) => {
+    const ready = agentInstalled(agent);
+    const name = toolName(agent, cli);
+    return {
+      label: ready ? `新建 ${name} 会话` : `新建 ${name} 会话（${agentInstallLabel(agent) || "未安装"}）`,
+      action: () => openSession(agent, cwd, undefined, undefined, cli),
+      disabled: !ready,
+      title: ready ? "" : `${agentName[agent]} 尚未安装完成`,
+    };
+  });
+}
+
 function newSessionMenu(anchor: HTMLElement, cwd: string): void {
-  const items: { agent: Agent; cli?: SessionCli }[] = [
-    { agent: "claude" },
-    { agent: "cursor", cli: "cursor" },
-    { agent: "cursor", cli: "grok" },
-    { agent: "codex" },
-  ];
-  menu(
-    anchor,
-    items.map(({ agent, cli }) => {
-      const ready = agentInstalled(agent);
-      const name = toolName(agent, cli);
-      return {
-        label: ready ? `新建 ${name} 会话` : `新建 ${name} 会话（${agentInstallLabel(agent) || "未安装"}）`,
-        action: () => openSession(agent, cwd, undefined, undefined, cli),
-        disabled: !ready,
-        title: ready ? "" : `${agentName[agent]} 尚未安装完成`,
-      };
-    }),
-  );
+  const items = sessionCreateItems(cwd);
+  menu(anchor, items.length ? items : [{ label: "请先添加账号", action: () => show("settings", { settingsTab: "claude" }), disabled: true }]);
 }
 
 function deployMenu(anchor: HTMLElement, cwd: string): void {

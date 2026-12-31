@@ -43,6 +43,8 @@ export interface CheckContext {
   sampleTarget: (host: string) => Promise<TargetSample>;
   /** 本次检查是否已被暂停或网络变化作废；作废后不得再改动门禁。 */
   cancelled?: () => boolean;
+  /** 需要检查目标域名的工具。缺省检查全部工具。 */
+  agentsToCheck?: () => readonly Agent[];
 }
 
 export const targetHosts: Record<Agent, readonly string[]> = agentCheckHosts;
@@ -67,10 +69,26 @@ const unknownTargets = (): Record<Agent, Verdict> => ({
   codex: { state: "unknown", detail: "尚未检查", hosts: targetHosts.codex.map(unknownHost) },
 });
 
+export const skippedTargetDetail = "没有账号，跳过检查";
+
+export function skippedTarget(agent: Agent): Verdict {
+  return {
+    state: "unknown",
+    detail: skippedTargetDetail,
+    skipped: true,
+    hosts: targetHosts[agent].map((host) => ({ host, state: "unknown", detail: skippedTargetDetail })),
+  };
+}
+
 export async function checkTargets(context: CheckContext, baseline?: Location): Promise<Record<Agent, Verdict>> {
+  const wanted = new Set(context.agentsToCheck?.() ?? (Object.keys(targetHosts) as Agent[]));
   const out = unknownTargets();
   await Promise.all(
     (Object.keys(targetHosts) as Agent[]).map(async (agent) => {
+      if (!wanted.has(agent)) {
+        out[agent] = skippedTarget(agent);
+        return;
+      }
       const samples = await Promise.all(targetHosts[agent].map((host) => context.sampleTarget(host)));
       const rule = context.config().exitRule;
       const hosts: HostVerdict[] = samples.map((sample) => {
