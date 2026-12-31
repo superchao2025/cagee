@@ -10,7 +10,7 @@
   --success: #27835c;
   --warning: #af7a22;
   --danger: #c43d3d;
-  --sidebar-width: 272px;
+  --sidebar-width: 292px;
   color-scheme: light;
   font: 13px/1.5 -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif;
   color: var(--ink);
@@ -230,14 +230,67 @@ nav {
   white-space: nowrap;
   text-overflow: ellipsis;
 }
-.row.project {
+.row.project,
+.row.folder {
   font-weight: 600;
 }
-.row.project .tree-twist {
+.row.folder {
+  font-weight: 550;
+}
+.row.project .tree-twist,
+.row.folder .tree-twist {
   cursor: pointer;
 }
 .row.session {
   padding-left: 22px;
+}
+.row.builtin,
+.row.trash {
+  padding-left: 22px;
+  color: var(--muted);
+  font-size: 12px;
+}
+.builtin-list .row.session,
+.trash-list .row.session {
+  padding-left: 38px;
+}
+.folder-block.depth-2 > .row.folder,
+.project-group.depth-1 > .row.project {
+  padding-left: 22px;
+}
+.project-group.depth-1 > .row.session,
+.project-group.depth-1 > .row.builtin,
+.project-group.depth-1 > .row.trash,
+.project-group.depth-1 > .empty {
+  padding-left: 34px;
+}
+.project-group.depth-1 .builtin-list .row.session,
+.project-group.depth-1 .trash-list .row.session {
+  padding-left: 50px;
+}
+.project-group.depth-2 > .row.project {
+  padding-left: 34px;
+}
+.project-group.depth-2 > .row.session,
+.project-group.depth-2 > .row.builtin,
+.project-group.depth-2 > .row.trash,
+.project-group.depth-2 > .empty {
+  padding-left: 46px;
+}
+.project-group.depth-2 .builtin-list .row.session,
+.project-group.depth-2 .trash-list .row.session {
+  padding-left: 62px;
+}
+.workspace.nested-1 {
+  padding-left: 16px;
+}
+.workspace.nested-2 {
+  padding-left: 32px;
+}
+.workspace .workspace-actions {
+  display: flex;
+  gap: 8px;
+  flex: none;
 }
 .row .actions {
   display: none;
@@ -284,46 +337,6 @@ nav {
   padding: 2px 0 2px 37px;
   font-size: 12px;
   color: #a0a0a0;
-}
-.history-group {
-  display: flex;
-  align-items: baseline;
-  gap: 8px;
-  margin: 18px 0 4px;
-  font-weight: 600;
-}
-.history-group:first-child {
-  margin-top: 0;
-}
-.history-group .muted {
-  font-weight: 400;
-  font-size: 12px;
-  overflow: hidden;
-  white-space: nowrap;
-  text-overflow: ellipsis;
-}
-.history-item {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  padding: 12px 4px;
-  border-bottom: 1px solid var(--line);
-}
-.history-item:hover {
-  background: var(--hover);
-}
-.history-main {
-  flex: 1;
-  min-width: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-}
-.history-main strong {
-  overflow: hidden;
-  white-space: nowrap;
-  text-overflow: ellipsis;
-  font-weight: 600;
 }
 .show-more {
   border: 0;
@@ -402,7 +415,6 @@ main {
 #content[data-view="network"] > #layer-network,
 #content[data-view="vm"] > #layer-vm,
 #content[data-view="settings"] > #layer-settings,
-#content[data-view="history"] > #layer-history,
 #content[data-view="files"] > #layer-files,
 #content[data-view="browser"] > #layer-browser,
 #content[data-view="terminal"] > #layer-terminal,
@@ -1068,6 +1080,19 @@ pre {
 .field .select {
   width: 280px;
 }
+.quick-task > span:last-child,
+.env-agent > span:last-child {
+  display: flex;
+  gap: 8px;
+}
+.quick-task .select,
+.env-agent .select {
+  width: 140px;
+}
+.quick-task .select:last-child,
+.env-agent .select:last-child {
+  width: 220px;
+}
 .workspace {
   display: flex;
   align-items: center;
@@ -1087,6 +1112,9 @@ pre {
 }
 .device-row.container {
   grid-template-columns: minmax(0, 1.5fr) 5.5em minmax(0, 1fr) 7.5em;
+}
+.device-row.env {
+  grid-template-columns: minmax(0, 1fr) minmax(0, 2fr) 5.5em;
 }
 .device-row > span:not(.device-row-status) {
   min-width: 0;
@@ -1862,6 +1890,22 @@ button.select .icon {
   margin-top: auto;
   padding-top: 10px;
   color: #5b5b5b;
+}
+.vm-traffic {
+  margin: 0 0 12px;
+}
+.vm-traffic-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12px;
+}
+.vm-traffic-grid {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 24px;
+  margin-top: 10px;
 }
 .vm-procs {
   padding: 12px;

@@ -11,6 +11,10 @@ export const paths = {
   get home() {
     return homeDir();
   },
+  get database() {
+    return path.join(homeDir(), "cagee.db");
+  },
+  // 下面几个 JSON 文件是旧版本的数据，只在首次启动时导入数据库。
   get config() {
     return path.join(homeDir(), "config.json");
   },
@@ -43,6 +47,13 @@ export const paths = {
   },
   get probe() {
     return path.join(homeDir(), "probe");
+  },
+  /** 按原路径挂进虚拟机的临时目录，两端用同一路径交换文件。 */
+  get tmp() {
+    return path.join(homeDir(), "tmp");
+  },
+  get toolchains() {
+    return path.join(homeDir(), "toolchains.json");
   },
   get controlSocket() {
     return path.join(homeDir(), "run", "control.sock");
@@ -88,10 +99,30 @@ export const paths = {
 };
 
 export function ensureDirs(): void {
-  for (const dir of [paths.home, paths.bin, paths.images, paths.vm, paths.run, paths.logs, paths.private, paths.probe]) {
+  for (const dir of [paths.home, paths.bin, paths.images, paths.vm, paths.run, paths.logs, paths.private, paths.probe, paths.tmp]) {
     fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
   }
   fs.chmodSync(paths.home, 0o700);
+}
+
+const TMP_KEEP_MS = 7 * 24 * 60 * 60_000;
+
+/** 清掉临时目录里超过 7 天的内容。虚拟机能在里面建软链，只删链接本身，不跟随。 */
+export function cleanTmp(dir = paths.tmp, now = Date.now()): void {
+  let names: string[] = [];
+  try {
+    names = fs.readdirSync(dir);
+  } catch {
+    return;
+  }
+  for (const name of names) {
+    const file = path.join(dir, name);
+    try {
+      if (now - fs.lstatSync(file).mtimeMs > TMP_KEEP_MS) fs.rmSync(file, { recursive: true, force: true });
+    } catch {
+      // 正被占用或已经删除。
+    }
+  }
 }
 
 /** 随程序分发的 guest/ 与 assets/ 目录；打包后位于 resources。 */
@@ -117,8 +148,4 @@ export function readJson<T>(file: string, fallback: T): T {
     throw err;
   }
   return JSON.parse(text) as T;
-}
-
-export function writeJson(file: string, value: unknown): void {
-  writeFileAtomic(file, `${JSON.stringify(value, null, 2)}\n`);
 }

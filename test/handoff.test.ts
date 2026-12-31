@@ -148,7 +148,7 @@ describe("会话配对", () => {
     expect(sessions.get("c")?.handoffFromId).toBeUndefined();
   });
 
-  it("只有关闭后才进入历史，缺省记录视为进行中", () => {
+  it("只有关闭后才进入回收站，缺省记录视为进行中", () => {
     const file = path.join(tempDir(), "sessions.json");
     const sessions = new SessionStore(file);
     sessions.add({ id: "live", agent: "claude", cwd: "/w", title: "进行中", accountId: "x" });
@@ -158,9 +158,8 @@ describe("会话配对", () => {
     sessions.update("live", { open: true });
     expect(new SessionStore(file).get("live")?.open).toBe(true);
 
-    const legacy = path.join(tempDir(), "legacy.json");
-    fs.writeFileSync(legacy, JSON.stringify([{ id: "old", agent: "cursor", cwd: "/w", title: "", accountId: "x", createdAt: 1, updatedAt: 1 }]));
-    expect(new SessionStore(legacy).get("old")?.open).toBe(true);
+    sessions.restore([{ id: "old", agent: "cursor", cwd: "/w", title: "", accountId: "x", createdAt: 1, updatedAt: 1 }]);
+    expect(sessions.get("old")?.open).toBe(true);
   });
 });
 

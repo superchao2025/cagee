@@ -352,7 +352,7 @@ function choiceForm(
       [
         ["current", agent === proposal.agent ? "接续当前会话" : "用该工具接手当前会话"],
         ["new", "新建会话"],
-        ...sessions.map((item): [string, string] => [item.id, `${item.title || "未命名会话"}${item.open ? "" : "（历史）"}`]),
+        ...sessions.map((item): [string, string] => [item.id, `${item.title || "未命名会话"}${item.open ? "" : "（回收站）"}`]),
       ],
       () => {
         target = targetPick.value;
@@ -444,7 +444,7 @@ export function openContinueDialog(
   const form = choiceForm(
     proposal,
     history
-      ? `${projectName(session.cwd)} · ${title}。确认后接手，原会话仍留在历史中。`
+      ? `${projectName(session.cwd)} · ${title}。确认后接手，原会话仍留在回收站中。`
       : `${projectName(session.cwd)} · ${title}。确认后原会话停止，仍保留在列表中。`,
   );
   const close = dialog(`用 ${agentName[proposal.suggested?.agent ?? proposal.agent]} 继续`, form.body, [

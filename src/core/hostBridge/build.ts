@@ -6,6 +6,8 @@ import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { paths } from "../paths";
+import { customTools, loadRegistry, toolchainEnv, type ToolEntry } from "../toolchain/registry";
+import type { EnvReply, Note } from "../toolchain/service";
 import { resolveShared } from "./common";
 import { findDeveloperDir } from "./ios";
 
@@ -18,7 +20,10 @@ export const SHIM_TOOLS = [
 ] as const;
 
 /** 虚拟机里可能另有用途，只能用 `mac <命令>` 明确转发。 */
-export const EXPLICIT_TOOLS = ["node", "npm", "npx", "pnpm", "yarn", "bun", "go", "cargo", "make", "cmake", "ninja", "bundle"] as const;
+export const EXPLICIT_TOOLS = [
+  "node", "npm", "npx", "pnpm", "yarn", "bun", "go", "cargo", "rustc", "rustup", "make", "cmake", "ninja", "clang",
+  "python3", "pip3", "uv", "poetry", "ruby", "bundle", "dotnet", "git",
+] as const;
 
 const ALLOWED = new Set<string>([...SHIM_TOOLS.filter((name) => name !== "mac"), ...EXPLICIT_TOOLS]);
 
@@ -41,6 +46,8 @@ export interface BuildContext {
   blocked(): string | undefined;
   shared(): string[];
   log(message: string): void;
+  /** 处理 mac env …：本机编译环境的查询、查找和安装。 */
+  toolchain?(args: string[], note: Note): Promise<EnvReply>;
   /** 供测试替换。 */
   env?(): Promise<NodeJS.ProcessEnv>;
 }
@@ -78,7 +85,7 @@ const executable = (file: string): boolean => {
   }
 };
 
-function which(name: string, searchPath: string): string | undefined {
+export function which(name: string, searchPath: string): string | undefined {
   return searchPath
     .split(":")
     .filter((dir) => path.isAbsolute(dir))
@@ -104,8 +111,8 @@ export function adbCommand(args: readonly string[]): string | undefined {
   return undefined;
 }
 
-/** 确定本机实际执行的程序。工作目录和项目脚本必须在已添加的项目内。 */
-export function planBuild(request: BuildRequest, shared: readonly string[], env: NodeJS.ProcessEnv): BuildPlan {
+/** 确定本机实际执行的程序。工作目录和项目脚本必须在已添加的项目内。extra 是登记表里清单外的工具。 */
+export function planBuild(request: BuildRequest, shared: readonly string[], env: NodeJS.ProcessEnv, extra: readonly string[] = []): BuildPlan {
   const cwd = resolveShared(request.cwd, shared);
   const guestOnly = request.args.find((arg) => arg.startsWith("/home/cage/"));
   if (guestOnly) throw new Error(`本机看不到虚拟机内的路径，请改用项目目录：${guestOnly}`);
@@ -119,11 +126,13 @@ export function planBuild(request: BuildRequest, shared: readonly string[], env:
       : { file: "/bin/sh", args: [script, ...request.args], cwd, env };
   }
 
-  if (!ALLOWED.has(request.tool)) {
-    throw new Error(`不支持转到本机执行 ${request.tool}。可用：${[...ALLOWED].join("、")}，或项目内的脚本（如 ./build.sh）`);
+  if (!ALLOWED.has(request.tool) && !extra.includes(request.tool)) {
+    throw new Error(
+      `不支持转到本机执行 ${request.tool}。可用：${[...ALLOWED].join("、")}，或项目内的脚本（如 ./build.sh）。需要其他编译工具时执行 mac env need ${request.tool}`,
+    );
   }
   const file = which(request.tool, env.PATH ?? "");
-  if (!file) throw new Error(`本机没有找到 ${request.tool}，请先在 Mac 上安装`);
+  if (!file) throw new Error(`本机没有找到 ${request.tool}。执行 mac env need ${request.tool}，由 cagee 查找或经用户确认后安装`);
   const filtered = request.tool === "adb" && !ADB_SERVER_COMMANDS.has(adbCommand(request.args) ?? "");
   return { file, args: request.args, cwd, env: filtered ? { ...env, ADB_SERVER_SOCKET: `localfilesystem:${paths.adbSocket}` } : env };
 }
@@ -177,9 +186,9 @@ const subdirs = (dir: string): string[] => {
   }
 };
 
-/** 补上常见工具目录；用户自己的设置始终优先。 */
-export function completeBuildEnv(source: NodeJS.ProcessEnv, home = os.homedir()): NodeJS.ProcessEnv {
-  const env = { ...source };
+/** 补上登记过的编译环境和常见工具目录；用户自己的设置始终优先。 */
+export function completeBuildEnv(source: NodeJS.ProcessEnv, home = os.homedir(), tools: readonly ToolEntry[] = []): NodeJS.ProcessEnv {
+  const env = toolchainEnv(source, tools);
   const sdk = env.ANDROID_HOME || env.ANDROID_SDK_ROOT || path.join(home, "Library", "Android", "sdk");
   const extra = ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin", "/usr/sbin", "/sbin"];
   if (fs.existsSync(sdk)) {
@@ -217,9 +226,16 @@ export function completeBuildEnv(source: NodeJS.ProcessEnv, home = os.homedir())
 
 let cached: { at: number; value: Promise<NodeJS.ProcessEnv> } | undefined;
 
-function hostEnv(): Promise<NodeJS.ProcessEnv> {
-  if (!cached || Date.now() - cached.at > ENV_TTL_MS) cached = { at: Date.now(), value: readShellEnv().then((env) => completeBuildEnv(env)) };
+export function hostEnv(): Promise<NodeJS.ProcessEnv> {
+  if (!cached || Date.now() - cached.at > ENV_TTL_MS) {
+    cached = { at: Date.now(), value: readShellEnv().then((env) => completeBuildEnv(env, os.homedir(), loadRegistry().tools)) };
+  }
   return cached.value;
+}
+
+/** 安装了新环境或登记表变化后，下次重新读取。 */
+export function resetHostEnv(): void {
+  cached = undefined;
 }
 
 function killGroup(child: ChildProcess, signal: NodeJS.Signals): void {
@@ -272,7 +288,15 @@ export function handleBuild(socket: net.Socket, context: BuildContext): void {
     const blocked = context.blocked();
     if (blocked) throw new Error(blocked);
     const request = parseBuildRequest(line);
-    const plan = planBuild(request, context.shared(), await (context.env ?? hostEnv)());
+    if (request.tool === "env") {
+      if (!context.toolchain) throw new Error("编译环境管理尚未就绪");
+      context.log(`本机编译环境：${request.args.slice(0, 2).join(" ")}`);
+      // 连接断开后任务继续执行，重跑同一命令即可接上。
+      const reply = await context.toolchain(request.args, (text) => void send({ err: Buffer.from(text).toString("base64") }));
+      if (reply.out) send({ out: Buffer.from(reply.out).toString("base64") });
+      return finish(reply.code);
+    }
+    const plan = planBuild(request, context.shared(), await (context.env ?? hostEnv)(), customTools(loadRegistry().tools));
     // 读取环境期间开关可能已关闭，或虚拟机端已经退出。
     if (socket.destroyed || context.blocked()) return socket.destroy();
     context.log(`本机构建：${request.tool}（${plan.cwd}）`);

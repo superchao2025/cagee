@@ -2,7 +2,7 @@
 import { renderBrowser } from "./browserView";
 import { $, dialog, h, icon, toast } from "./dom";
 import { filesTitle, renderFiles } from "./filesView";
-import { renderHistory, renderHome, renderNetwork, renderSettings } from "./pages";
+import { renderHome, renderNetwork, renderSettings } from "./pages";
 import { renderSidebar } from "./sidebar";
 import { renderStatusBar } from "./statusBar";
 import { act, displaySessionTitle, onChange, phaseName, post, refresh, show, state, toolName, type View } from "./store";
@@ -18,7 +18,6 @@ function title(): string {
     network: "网络检查",
     vm: "虚拟机",
     settings: "设置",
-    history: "历史会话",
     terminal: "终端",
   };
   if (state.view === "files") return filesTitle();
@@ -157,7 +156,6 @@ function render(): void {
   if (view === "home") renderHome();
   if (view === "network") renderNetwork();
   if (view === "settings") renderSettings();
-  if (view === "history") renderHistory();
   if (view === "files") renderFiles();
   renderVm();
   renderTerminals();
@@ -185,7 +183,7 @@ window.cage.terminals.subscribe((event) => {
     return;
   }
   render();
-  // 会话结束后历史列表会变化。
+  // 会话结束后回收站列表会变化。
   void refresh();
 });
 

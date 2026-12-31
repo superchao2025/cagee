@@ -4,16 +4,32 @@ import fs from "node:fs";
 import path from "node:path";
 import readline from "node:readline/promises";
 import { daemonAlive, request, startDaemonServer } from "../core/api";
+import { CONFIG_CONFLICT, CONFIG_RETRIES } from "../core/configRevision";
+import { transaction } from "../core/db";
+import { importLegacy } from "../core/legacyImport";
 import {
   loadConfig,
   saveConfig,
   checkWorkspace,
   checkDependency,
   resolveShareList,
+  normalizeProjectTree,
   suggestedDependencies,
   type Config,
   type HostBridgeConfig,
 } from "../core/config";
+import {
+  addProjectGroup,
+  moveProjectToGroup,
+  projectAliasOf,
+  projectDisplayName,
+  removeProjectGroup,
+  renameProjectGroup,
+  resolveProjectGroup,
+  setProjectAlias,
+  syncProjectTree,
+  type ProjectTreeNode,
+} from "../core/projectGroups";
 import { Daemon, type LimitChoice, type LimitProposal, type Status } from "../core/daemon";
 import { runSessionLoop, type LimitDecision } from "../core/sessionLoop";
 import type { BridgeInfo } from "../core/hostBridge";
@@ -21,6 +37,9 @@ import { AGENT_LABEL } from "../guest/common";
 import { isAgent, type Agent } from "../core/gateway/policy";
 import { ensureDirs, paths } from "../core/paths";
 import { sessionContext } from "../core/sessionContext";
+import { LOW_MODEL, MODEL_NAME, QUICK_TASKS, type QuickTask } from "../core/quickActions";
+import { loadRegistry } from "../core/toolchain/registry";
+import { formatEnv, type EnvInfo } from "../core/toolchain/service";
 import { sshArgs } from "../core/vm/ssh";
 
 const HELP = `用法：cage <命令>
@@ -36,13 +55,17 @@ const HELP = `用法：cage <命令>
   codex [参数...]           在虚拟机内运行 Codex CLI（--cage-account 指定账号）
   login <claude|cursor|grok|codex> [--name 名称]
   accounts [list | usage | use <类型> <名称> | remove <类型> <名称>]
-  workspace [list | add [目录] | remove <目录> | root [list | add [目录] | remove <目录>]]
+  workspace [list | add [目录] | remove <目录> | alias <目录> [别名|--clear]
+            | root [list | add [目录] | remove <目录>]
+            | group [list | add <名称> [--in 分组] | rename <分组> <新名称> | remove <分组> | move <目录> [分组]]]
   dep [list | add [目录] | add-common | remove <目录>]
   config [show | upstream system [绑定IP] | upstream proxy <URL> | upstream system-proxy
           | exit <static|dynamic> [any|country|region|city] | exit rebind | switch <ask|off>
           | handoff claude,codex,cursor | ports on|off | vm cpus <核数> | vm memory <G>
           | vm disk <G> | vm swap <G>
-          | bridge adb|emulators|ios|docker|host-build on|off]
+          | bridge adb|emulators|ios|docker|host-build on|off | env-agent <claude|cursor|codex> [模型]
+          | quick <commit|start|deploy> <claude|cursor|codex> [模型]]
+  env [list | scan]        查看本机编译环境，或让环境 agent 重新扫描
   devices                  查看虚拟机可用的本机设备与容器
   context                  查看发给每个会话的通用说明
   ports                    查看虚拟机服务映射到本机的端口
@@ -191,7 +214,7 @@ function choiceLines(proposal: LimitProposal): { label: string; choice: LimitCho
       });
       for (const session of proposal.sessions.filter((item) => item.agent === group.agent)) {
         lines.push({
-          label: `${AGENT_LABEL[group.agent]} · ${account.name} · ${session.title || session.id}${session.open ? "" : "（历史）"}`,
+          label: `${AGENT_LABEL[group.agent]} · ${account.name} · ${session.title || session.id}${session.open ? "" : "（回收站）"}`,
           choice: { agent: group.agent, accountId: account.id, target: session.id, carry: true },
         });
       }
@@ -337,23 +360,48 @@ async function accounts(argv: string[]): Promise<number> {
   return 0;
 }
 
-async function applyConfig(patch: Partial<Config>): Promise<Config> {
-  if (await daemonAlive()) return request<Config>("PUT", "/config", patch);
+/** 直接读写数据库的命令：没有守护进程时先把旧版本的数据导入。 */
+async function prepareData(): Promise<void> {
   ensureDirs();
-  const current = loadConfig();
-  const next = {
-    ...current,
-    ...patch,
-    vm: { ...current.vm, ...patch.vm },
-    exitRule: { ...current.exitRule, ...patch.exitRule },
-    hostBridge: { ...current.hostBridge, ...patch.hostBridge },
-  };
-  next.workspaces = resolveShareList(next.workspaces, current.workspaces, checkWorkspace);
-  next.shareRoots = resolveShareList(next.shareRoots ?? [], current.shareRoots ?? [], checkWorkspace);
-  next.dependencies = resolveShareList(next.dependencies ?? [], current.dependencies ?? [], checkDependency);
-  saveConfig(next);
-  return next;
+  if (!(await daemonAlive())) importLegacy();
 }
+
+/** build 按当前配置算出要改的部分；别处同时改动时按最新值重算。 */
+async function applyConfig(build: (current: Config) => Partial<Config>): Promise<Config> {
+  if (await daemonAlive()) {
+    for (let attempt = 1; ; attempt++) {
+      const status = await request<Status>("GET", "/status");
+      const body = { ...build(status.config), baseRevision: status.configRevision };
+      try {
+        return await request<Config>("PUT", "/config", body);
+      } catch (err) {
+        if (attempt >= CONFIG_RETRIES || !(err as Error).message.includes(CONFIG_CONFLICT)) throw err;
+      }
+    }
+  }
+  ensureDirs();
+  return transaction(() => {
+    const current = loadConfig();
+    const patch = build(current);
+    const next = {
+      ...current,
+      ...patch,
+      vm: { ...current.vm, ...patch.vm },
+      exitRule: { ...current.exitRule, ...patch.exitRule },
+      hostBridge: { ...current.hostBridge, ...patch.hostBridge },
+      quickTasks: { ...current.quickTasks, ...patch.quickTasks },
+    };
+    if (patch.envAgent && patch.envAgent !== current.envAgent && patch.envModel === undefined) next.envModel = "";
+    next.workspaces = resolveShareList(next.workspaces, current.workspaces, checkWorkspace);
+    next.shareRoots = resolveShareList(next.shareRoots ?? [], current.shareRoots ?? [], checkWorkspace);
+    next.dependencies = resolveShareList(next.dependencies ?? [], current.dependencies ?? [], checkDependency);
+    next.projectTree = normalizeProjectTree(next.projectTree, next.workspaces);
+    saveConfig(next);
+    return next;
+  });
+}
+
+const projectsOf = (config: Config) => syncProjectTree(config.projectTree, config.workspaces);
 
 async function shareChangeNote(message: string): Promise<void> {
   out(message);
@@ -364,24 +412,127 @@ async function shareChangeNote(message: string): Promise<void> {
 
 async function workspace(argv: string[]): Promise<number> {
   const [action = "list", dir] = argv;
-  ensureDirs();
+  await prepareData();
   const config = loadConfig();
   if (action === "root") return workspaceRoot(argv.slice(1), config);
+  if (action === "group") return workspaceGroup(argv.slice(1), config);
+  if (action === "alias") return workspaceAlias(argv.slice(1), config);
   if (action === "add") {
     const real = checkWorkspace(dir ?? process.cwd());
-    await applyConfig({ workspaces: [...new Set([...config.workspaces, real])] });
+    await applyConfig((current) => ({ workspaces: [...new Set([...current.workspaces, real])] }));
     await shareChangeNote(`已添加 ${real}。`);
   } else if (action === "remove") {
     const target = path.resolve(dir ?? process.cwd());
     const real = fs.existsSync(target) ? fs.realpathSync(target) : target;
-    await applyConfig({ workspaces: config.workspaces.filter((item) => item !== real) });
+    await applyConfig((current) => ({ workspaces: current.workspaces.filter((item) => item !== real) }));
     await shareChangeNote(`已移除 ${real}。`);
   } else if (action === "list") {
     for (const item of config.workspaces) out(item);
     if (config.workspaces.length === 0) out("还没有共享目录，使用 cage workspace add <目录> 添加。");
   } else {
-    throw new Error("用法：cage workspace [list | add [目录] | remove <目录> | root [list | add [目录] | remove <目录>]]");
+    throw new Error("用法：cage workspace [list | add [目录] | remove <目录> | alias <目录> [别名|--clear] | root [list | add [目录] | remove <目录>] | group ...]");
   }
+  return 0;
+}
+
+function printProjectTree(nodes: ProjectTreeNode[], indent = ""): void {
+  for (const node of nodes) {
+    if (node.type === "project") out(`${indent}${node.alias ? `${node.alias}  ${node.path}` : node.path}`);
+    else {
+      out(`${indent}${node.name}`);
+      printProjectTree(node.children, `${indent}  `);
+    }
+  }
+}
+
+async function workspaceGroup(argv: string[], config: Config): Promise<number> {
+  const [action = "list", ...rest] = argv;
+  if (action === "list") {
+    const tree = projectsOf(config);
+    if (!tree.length) out("还没有项目。使用 cage workspace add <目录> 添加。");
+    else printProjectTree(tree);
+    return 0;
+  }
+  if (action === "add") {
+    const inFlag = rest.indexOf("--in");
+    const parentQuery = inFlag >= 0 ? rest[inFlag + 1] : undefined;
+    const name = rest.filter((_, index) => inFlag < 0 || (index !== inFlag && index !== inFlag + 1)).join(" ").trim();
+    if (!name) throw new Error("用法：cage workspace group add <名称> [--in 分组]");
+    await applyConfig((current) => {
+      const tree = projectsOf(current);
+      const parentId = parentQuery ? resolveProjectGroup(tree, parentQuery).id : undefined;
+      return { projectTree: addProjectGroup(tree, name, parentId) };
+    });
+    out(`已添加分组 ${name}。`);
+    return 0;
+  }
+  if (action === "rename") {
+    const [query, ...nameParts] = rest;
+    const name = nameParts.join(" ").trim();
+    if (!query || !name) throw new Error("用法：cage workspace group rename <分组> <新名称>");
+    let label = "";
+    await applyConfig((current) => {
+      const tree = projectsOf(current);
+      const group = resolveProjectGroup(tree, query);
+      label = group.label;
+      return { projectTree: renameProjectGroup(tree, group.id, name) };
+    });
+    out(`已将分组 ${label} 重命名为 ${name}。`);
+    return 0;
+  }
+  if (action === "remove") {
+    const query = rest.join(" ").trim();
+    if (!query) throw new Error("用法：cage workspace group remove <分组>");
+    let label = "";
+    await applyConfig((current) => {
+      const tree = projectsOf(current);
+      const group = resolveProjectGroup(tree, query);
+      label = group.label;
+      return { projectTree: removeProjectGroup(tree, group.id) };
+    });
+    out(`已解散分组 ${label}。`);
+    return 0;
+  }
+  if (action === "move") {
+    const dir = rest[0];
+    const query = rest.slice(1).join(" ").trim();
+    if (!dir) throw new Error("用法：cage workspace group move <目录> [分组]");
+    let project = "";
+    await applyConfig((current) => {
+      project = resolveWorkspacePath(dir, current);
+      const tree = projectsOf(current);
+      const groupId = query ? resolveProjectGroup(tree, query).id : undefined;
+      return { projectTree: moveProjectToGroup(tree, project, groupId) };
+    });
+    out(query ? `已将 ${project} 移到 ${query}。` : `已将 ${project} 移出分组。`);
+    return 0;
+  }
+  throw new Error("用法：cage workspace group [list | add <名称> [--in 分组] | rename <分组> <新名称> | remove <分组> | move <目录> [分组]]");
+}
+
+function resolveWorkspacePath(dir: string, config: Config): string {
+  const target = path.resolve(dir);
+  const real = fs.existsSync(target) ? fs.realpathSync(target) : target;
+  if (config.workspaces.includes(real)) return real;
+  if (config.workspaces.includes(target)) return target;
+  throw new Error(`${dir} 还不是项目目录`);
+}
+
+async function workspaceAlias(argv: string[], config: Config): Promise<number> {
+  const [dir, ...rest] = argv;
+  if (!dir) throw new Error("用法：cage workspace alias <目录> [别名|--clear]");
+  const project = resolveWorkspacePath(dir, config);
+  if (!rest.length) {
+    const tree = projectsOf(config);
+    const alias = projectAliasOf(tree, project);
+    out(alias ? `${alias}  ${project}` : projectDisplayName(tree, project));
+    return 0;
+  }
+  const clear = rest.length === 1 && rest[0] === "--clear";
+  const alias = clear ? "" : rest.join(" ").trim();
+  if (!clear && !alias) throw new Error("用法：cage workspace alias <目录> [别名|--clear]");
+  await applyConfig((current) => ({ projectTree: setProjectAlias(projectsOf(current), project, alias) }));
+  out(alias ? `已将 ${project} 的别名设为 ${alias}。` : `已清除 ${project} 的别名。`);
   return 0;
 }
 
@@ -390,12 +541,12 @@ async function workspaceRoot(argv: string[], config: Config): Promise<number> {
   const roots = config.shareRoots ?? [];
   if (action === "add") {
     const real = checkWorkspace(dir ?? process.cwd());
-    await applyConfig({ shareRoots: [...new Set([...roots, real])] });
+    await applyConfig((current) => ({ shareRoots: [...new Set([...(current.shareRoots ?? []), real])] }));
     await shareChangeNote(`已添加共享根目录 ${real}。`);
   } else if (action === "remove") {
     const target = path.resolve(dir ?? process.cwd());
     const real = fs.existsSync(target) ? fs.realpathSync(target) : target;
-    await applyConfig({ shareRoots: roots.filter((item) => item !== real) });
+    await applyConfig((current) => ({ shareRoots: (current.shareRoots ?? []).filter((item) => item !== real) }));
     await shareChangeNote(`已移除共享根目录 ${real}。`);
   } else if (action === "list") {
     for (const item of roots) out(item);
@@ -408,22 +559,21 @@ async function workspaceRoot(argv: string[], config: Config): Promise<number> {
 
 async function dependency(argv: string[]): Promise<number> {
   const [action = "list", dir] = argv;
-  ensureDirs();
-  const config = loadConfig();
-  const current = config.dependencies ?? [];
+  await prepareData();
+  const current = loadConfig().dependencies ?? [];
   if (action === "add") {
     const real = checkDependency(dir ?? process.cwd());
-    await applyConfig({ dependencies: [...new Set([...current, real])] });
+    await applyConfig((latest) => ({ dependencies: [...new Set([...(latest.dependencies ?? []), real])] }));
     out(`已添加依赖目录 ${real}。`);
   } else if (action === "add-common") {
     const extra = suggestedDependencies().filter((item) => !current.includes(item));
-    await applyConfig({ dependencies: [...new Set([...current, ...extra])] });
+    await applyConfig((latest) => ({ dependencies: [...new Set([...(latest.dependencies ?? []), ...extra])] }));
     if (extra.length === 0) out("常见依赖目录都已添加，或本机还没有这些缓存。");
     else out(`已添加：\n${extra.join("\n")}`);
   } else if (action === "remove") {
     const target = path.resolve(dir ?? process.cwd());
     const real = fs.existsSync(target) ? fs.realpathSync(target) : target;
-    await applyConfig({ dependencies: current.filter((item) => item !== real) });
+    await applyConfig((latest) => ({ dependencies: (latest.dependencies ?? []).filter((item) => item !== real) }));
     out(`已移除 ${real}。`);
   } else if (action === "list") {
     for (const item of current) out(item);
@@ -444,6 +594,16 @@ export function configPatch(argv: string[]): Partial<Config> {
   }
   if (key === "handoff" && value) return { handoffOrder: value.split(",").map((item) => item.trim()) as Config["handoffOrder"] };
   if (key === "ports" && (value === "on" || value === "off")) return { forwardPorts: value === "on" };
+  if (key === "env-agent" && value && isAgent(value)) {
+    const model = extra ?? "";
+    if (!MODEL_NAME.test(model)) throw new Error("模型名无效");
+    return extra === undefined ? { envAgent: value } : { envAgent: value, envModel: model };
+  }
+  // 守护进程按任务合并，这里只带要改的那一项。
+  if (key === "quick" && QUICK_TASKS.some(([task]) => task === value) && extra && isAgent(extra)) {
+    const setting = { agent: extra, model: argv[3] ?? LOW_MODEL[extra] };
+    return { quickTasks: { [value as QuickTask]: setting } as Config["quickTasks"] };
+  }
   if (key === "vm" && value === "cpus" && extra) return { vm: { cpus: Number(extra) } as Config["vm"] };
   if (key === "vm" && value === "memory" && extra) {
     const memoryGiB = Number(extra);
@@ -484,7 +644,7 @@ export function bridgePatch(argv: string[], current: HostBridgeConfig): Partial<
 }
 
 async function devices(): Promise<number> {
-  ensureDirs();
+  await prepareData();
   const bridge = loadConfig().hostBridge;
   const flag = (value: boolean) => (value ? "开启" : "关闭");
   out(
@@ -512,11 +672,35 @@ async function devices(): Promise<number> {
   return 0;
 }
 
+async function toolchains(argv: string[]): Promise<number> {
+  const [action = "list"] = argv;
+  await prepareData();
+  if (action === "list") {
+    out(formatEnv(loadRegistry()));
+    return 0;
+  }
+  if (action !== "scan") throw new Error("用法：cage env [list | scan]");
+  await requireDaemon();
+  let info = await request<EnvInfo>("POST", "/env/scan");
+  let last = "";
+  while (info.running) {
+    if (info.message && info.message !== last) note((last = info.message));
+    await new Promise((resolve) => setTimeout(resolve, 1_000));
+    info = await request<EnvInfo>("GET", "/env");
+  }
+  if (info.error) {
+    note(info.error);
+    return 1;
+  }
+  out(formatEnv(loadRegistry()));
+  return 0;
+}
+
 async function config(argv: string[]): Promise<number> {
-  ensureDirs();
+  await prepareData();
   if (argv.length === 0 || argv[0] === "show") out(JSON.stringify(loadConfig(), null, 2));
   else {
-    await applyConfig(argv[0] === "bridge" ? bridgePatch(argv, loadConfig().hostBridge) : configPatch(argv));
+    await applyConfig((current) => (argv[0] === "bridge" ? bridgePatch(argv, current.hostBridge) : configPatch(argv)));
     out("已保存");
     if ((argv[0] === "vm" || argv[0] === "bridge" || argv[0] === "workspace" || argv[0] === "dep") && (await daemonAlive())) {
       const status = await request<Status>("GET", "/status");
@@ -561,6 +745,8 @@ export async function main(argv: string[]): Promise<number> {
       return config(rest);
     case "devices":
       return devices();
+    case "env":
+      return toolchains(rest);
     case "ports": {
       await requireDaemon();
       printPorts(await request("GET", "/status"));
@@ -607,7 +793,7 @@ export async function main(argv: string[]): Promise<number> {
     case "daemon":
       return daemon();
     case "context":
-      ensureDirs();
+      await prepareData();
       out(sessionContext(loadConfig()));
       return 0;
     case "help":

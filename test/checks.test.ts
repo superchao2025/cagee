@@ -1,4 +1,3 @@
-import fs from "node:fs";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { evaluate, evaluateTarget, isMainland } from "../src/core/checks/exitPolicy";
@@ -6,7 +5,8 @@ import { exitServices } from "../src/core/checks/exitProbe";
 import { followExit } from "../src/core/checks/region";
 import { authorizes, failures } from "../src/core/checks/report";
 import { judgeBrowser, runFullCheck, runRecheck, type CheckContext } from "../src/core/checks/runner";
-import { BROWSER_LANGUAGE, clampVmMemoryMiB, defaultConfig, loadConfig, validateConfig, vmLimits, type Config } from "../src/core/config";
+import { BROWSER_LANGUAGE, clampVmMemoryMiB, CONFIG_DOCUMENT, defaultConfig, loadConfig, validateConfig, vmLimits, type Config } from "../src/core/config";
+import { writeDocument } from "../src/core/db";
 import { parseCountry } from "../src/renderer/countries";
 import { Gate, LEASE_MS, SUSPEND_MS } from "../src/core/gateway/gate";
 import { ensureDirs, paths } from "../src/core/paths";
@@ -106,7 +106,7 @@ describe("出口规则", () => {
 
   it("旧配置里的 40G 磁盘会提升到 50G，缺省交换区为 16G", () => {
     const saved = defaultConfig();
-    fs.writeFileSync(paths.config, JSON.stringify({ ...saved, vm: { cpus: saved.vm.cpus, memoryMiB: saved.vm.memoryMiB, diskGiB: 40 } }));
+    writeDocument(CONFIG_DOCUMENT, { ...saved, vm: { cpus: saved.vm.cpus, memoryMiB: saved.vm.memoryMiB, diskGiB: 40 } });
     const loaded = loadConfig();
     expect(loaded.vm.diskGiB).toBe(50);
     expect(loaded.vm.swapGiB).toBe(16);
@@ -128,7 +128,7 @@ describe("出口规则", () => {
     const config = defaultConfig();
     config.language = "ja-JP";
     expect(() => validateConfig(config)).toThrow(/en-US/);
-    fs.writeFileSync(paths.config, JSON.stringify({ ...defaultConfig(), language: "ja-JP" }));
+    writeDocument(CONFIG_DOCUMENT, { ...defaultConfig(), language: "ja-JP" });
     expect(loadConfig().language).toBe(BROWSER_LANGUAGE);
   });
 });

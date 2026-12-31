@@ -41,7 +41,10 @@ const cleanup = () => {
       const sessions = ((await request("GET", "/status").catch(() => ({ sessions: [] }))).sessions ?? []).filter(
         (item) => item.cwd === restore.workspace,
       );
-      for (const item of sessions) await request("POST", "/sessions/forget", { id: item.id }).catch(() => undefined);
+      for (const item of sessions) {
+        await request("POST", "/sessions/close", { id: item.id }).catch(() => undefined);
+        await request("POST", "/sessions/purge", { ids: [item.id] }).catch(() => undefined);
+      }
       await cage(["workspace", "remove", restore.workspace]).catch(() => undefined);
       fs.rmSync(restore.workspace, { recursive: true, force: true });
       restore.workspace = "";

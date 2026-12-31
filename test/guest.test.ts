@@ -449,6 +449,9 @@ describe("命令行", () => {
     });
     expect(configPatch(["exit", "static"]).exitRule).toMatchObject({ mode: "static", scope: "any" });
     expect(configPatch(["ports", "off"])).toEqual({ forwardPorts: false });
+    expect(configPatch(["env-agent", "cursor"])).toEqual({ envAgent: "cursor" });
+    expect(configPatch(["env-agent", "claude", "haiku"])).toEqual({ envAgent: "claude", envModel: "haiku" });
+    expect(() => configPatch(["env-agent", "claude", "--yolo"])).toThrow(/模型名无效/);
     expect(configPatch(["handoff", "cursor,claude,codex"])).toEqual({ handoffOrder: ["cursor", "claude", "codex"] });
     expect(configPatch(["switch", "auto"])).toEqual({ switchMode: "ask" });
     expect(configPatch(["switch", "off"])).toEqual({ switchMode: "off" });

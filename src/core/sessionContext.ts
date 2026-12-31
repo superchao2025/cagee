@@ -1,7 +1,9 @@
-// 给虚拟机里每个会话的通用说明：接入了哪些目录、各项目怎么编译安装，以及用户自己补充的内容。
+// 给虚拟机里每个会话的通用说明：接入了哪些目录、各项目怎么编译安装、本机有哪些编译环境，以及用户自己补充的内容。
 import fs from "node:fs";
 import path from "node:path";
 import type { Config } from "./config";
+import { paths } from "./paths";
+import { available, hostDirs, loadRegistry, readyEntries, type Registry } from "./toolchain/registry";
 
 /** 项目根目录往下找几层构建文件。 */
 const MAX_DEPTH = 2;
@@ -103,7 +105,33 @@ function buildLines(config: Config): string[] {
   ];
 }
 
-export function sessionContext(config: Config): string {
+/** 登记过的本机编译环境和两端共用的临时目录。 */
+function toolchainLines(registry: Registry): string[] {
+  const ready = registry.tools.filter(available);
+  const missing = registry.tools.filter((item) => item.status === "missing").map((item) => item.name);
+  const tmp = fs.existsSync(paths.tmp) ? fs.realpathSync(paths.tmp) : paths.tmp;
+  const caches = hostDirs().filter((item) => item.path !== paths.tmp);
+  return [
+    "## 本机可用的编译环境",
+    "",
+    ...(ready.length
+      ? [
+          "下面是已经在 Mac 上复核过的环境，默认直接按用法使用：",
+          ...ready.map((item) => {
+            const several = readyEntries(ready, item.name).length > 1;
+            return `- ${[item.name, item.version].filter(Boolean).join(" ")}${several && item.default ? "（默认）" : ""}：${item.usage}（${item.path}）`;
+          }),
+        ]
+      : ["还没有登记过环境。"]),
+    ...(missing.length ? [`Mac 上没有找到：${missing.join("、")}。`] : []),
+    "",
+    "- 清单里没有需要的环境或版本不对时，执行 mac env need <名称> [版本] [用途]。cagee 会在 Mac 上查找，确实没有则经用户确认后安装。命令超时就原样重跑。",
+    `- 临时文件放 ${tmp}，虚拟机和 Mac 上是同一个目录。`,
+    ...(caches.length ? [`- Mac 上的缓存目录：${caches.map((item) => `${item.label} ${item.path}`).join("；")}。`] : []),
+  ];
+}
+
+export function sessionContext(config: Config, registry: Registry = loadRegistry()): string {
   const { docker } = config.hostBridge;
   const services = [
     ...(config.forwardPorts
@@ -126,6 +154,7 @@ export function sessionContext(config: Config): string {
     ...(config.dependencies.length ? ["", "## 映射进来的依赖缓存目录", "", "来自 Mac，用于查阅依赖源码：", ...config.dependencies.map((dir) => `- ${dir}`)] : []),
     "",
     ...buildLines(config),
+    ...(config.hostBridge.hostBuild ? ["", ...toolchainLines(registry)] : []),
     ...(services.length ? ["", "## 服务与容器", "", ...services] : []),
     ...(custom ? ["", "## 用户的补充说明", "", custom] : []),
   ].join("\n");

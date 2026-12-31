@@ -21,6 +21,7 @@ import { controlMaster } from "./sshMaster";
 import { countNics, killStale, VfkitProcess } from "./vfkit";
 
 export const PROBE_SHARE = { tag: "cageprobe", guest: "/mnt/cage-probe" };
+export const TMP_SHARE_TAG = "cagetmp";
 export const components = ["base", "claude", "cursor", "codex"] as const;
 export type Component = (typeof components)[number];
 
@@ -156,7 +157,14 @@ export class VmManager {
     const disk = await this.prepareDisk(config, progress);
     const workspaces = workspaceShares(outermostDirs([...(config.shareRoots ?? []), ...config.workspaces]));
     const dependencies = dependencyShares(config.dependencies ?? []);
-    this.shares = [...workspaces, ...dependencies, { tag: PROBE_SHARE.tag, path: fs.realpathSync(paths.probe) }];
+    fs.mkdirSync(paths.tmp, { recursive: true, mode: 0o700 });
+    this.shares = [
+      ...workspaces,
+      ...dependencies,
+      // ~/.cagee 里只有这个子目录可见，按原路径挂载，两端用同一路径交换文件。
+      { tag: TMP_SHARE_TAG, path: fs.realpathSync(paths.tmp) },
+      { tag: PROBE_SHARE.tag, path: fs.realpathSync(paths.probe) },
+    ];
     const publicKey = await ensureKey();
     writeSshConfig();
 

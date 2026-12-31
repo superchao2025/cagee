@@ -2,6 +2,7 @@
 import type { Status } from "../core/daemon";
 import type { BridgeInfo } from "../core/hostBridge";
 import { dropdown, h, heading, infoButton, toast } from "./dom";
+import { envCard } from "./envCard";
 import { act, changed, putConfig } from "./store";
 
 const RELOAD_MS = 5_000;
@@ -160,6 +161,7 @@ export function devicesTab(status: Status): HTMLElement {
       ),
       ...toggle("Docker", bridge.docker, (docker) => save({ docker }), "虚拟机能构建、运行容器，只能挂载项目目录；现有容器只能查看状态和日志。运行中容器的端口会自动接入。"),
     ),
+    bridge.hostBuild && envCard(status),
     installRows(status),
     (bridge.adb || bridge.hostBuild) && androidCard(),
     bridge.docker && dockerCard(),

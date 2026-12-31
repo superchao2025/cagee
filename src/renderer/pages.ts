@@ -3,15 +3,24 @@ import type { Status } from "../core/daemon";
 import { AGENTS, agentCheckHosts, type Agent } from "../core/gateway/agents";
 import type { HostVerdict, State } from "../core/checks/exitPolicy";
 import { formatLogLine } from "../core/logTime";
+import { groupIdOfProject, groupLabelOfProject, listProjectGroups, projectDisplayName, syncProjectTree, type ProjectTreeNode } from "../core/projectGroups";
 import { countries } from "./countries";
 import { bridgeInfo, devicesTab, loadBridgeInfo } from "./devicesTab";
 import { $, dialog, dismissDialog, dropdown, h, heading, icon, iconButton, infoButton, keyed, menu, toast } from "./dom";
+import { envInfo, envModelsStamp, loadEnvInfo } from "./envCard";
+import { loadModels } from "./models";
 import {
   act,
   addCommonDependencies,
   addDependency,
   addProject,
   addShareRoot,
+  assignProjectGroup,
+  createProjectGroup,
+  dissolveProjectGroup,
+  projectGroupChoices,
+  renameProjectAlias,
+  renameProjectGroupById,
   agentInstallLabel,
   agentInstalled,
   agentName,
@@ -35,14 +44,14 @@ import {
   state,
   type SettingsTab,
 } from "./store";
-import { ago, basename, historySessions, inside, sessionMenu } from "./sidebar";
+import { quickModelsStamp, quickTab } from "./quickTab";
 
 const button = (textContent: string, onclick: () => void, options: { class?: string; disabled?: boolean; title?: string } = {}) =>
   h("button", { type: "button", textContent, onclick, ...options });
 
 export function renderHome(): void {
   const { status } = state;
-  keyed($("home"), [status?.phase, status?.message, status?.config.workspaces], () => {
+  keyed($("home"), [status?.phase, status?.message, status?.config.workspaces, status?.config.projectTree], () => {
     if (!status) return [h("p", { textContent: "守护进程未连接" })];
     const { phase } = status;
     const ready = phase === "ready";
@@ -60,8 +69,11 @@ export function renderHome(): void {
           kinds.map(({ agent, cli }) => {
             const ready = agentInstalled(agent);
             const suffix = ready ? "" : `（${agentInstallLabel(agent) || "未安装"}）`;
+            const tree = syncProjectTree(status.config.projectTree, status.config.workspaces);
+            const group = groupLabelOfProject(tree, dir);
+            const project = projectDisplayName(tree, dir);
             return {
-              label: `${toolName(agent, cli)} · ${dir.split("/").pop()}${suffix}`,
+              label: `${toolName(agent, cli)} · ${group ? `${group} / ${project}` : project}${suffix}`,
               action: () => openSession(agent, dir, undefined, undefined, cli),
               disabled: !ready,
               title: ready ? "" : `${agentName[agent]} 尚未安装完成`,
@@ -92,58 +104,6 @@ export function renderHome(): void {
       ),
       !ready && h("p", { class: "muted", textContent: status.message }),
     ];
-  });
-}
-
-export function renderHistory(): void {
-  const { status } = state;
-  const sessions = status ? historySessions(status) : [];
-  const minute = Math.floor(Date.now() / 60_000);
-  keyed($("history"), [sessions, state.terminals, minute], () => {
-    if (!status) return [h("p", { textContent: "守护进程未连接" })];
-    if (!sessions.length) return [h("p", { class: "muted", textContent: "还没有历史会话。删除当前会话后，会出现在这里。" })];
-    const groups = new Map<string, typeof sessions>();
-    for (const dir of status.config.workspaces) groups.set(dir, []);
-    for (const session of sessions) {
-      const dir = status.config.workspaces.find((item) => inside(session.cwd, item)) ?? session.cwd;
-      const list = groups.get(dir) ?? [];
-      list.push(session);
-      groups.set(dir, list);
-    }
-    return [...groups].flatMap(([dir, items]) => {
-      if (!items.length) return [];
-      return [
-        h("div", { class: "history-group" }, h("span", { textContent: basename(dir) }), h("span", { class: "muted", textContent: dir })),
-        ...items.map((session) =>
-          h(
-            "div",
-            {
-              class: "history-item",
-              title: session.title || "未命名会话",
-              oncontextmenu: (event) => {
-                event.preventDefault();
-                sessionMenu(event, session);
-              },
-            },
-            h("span", { class: `tag ${toolClass(session.agent, session.cli)}`, textContent: toolTag(session.agent, session.cli), title: toolName(session.agent, session.cli) }),
-            h(
-              "div",
-              { class: "history-main" },
-              h("strong", { textContent: session.title || `${toolName(session.agent, session.cli)} 会话` }),
-              h("span", { class: "muted", textContent: ago(session.updatedAt) }),
-            ),
-            h("button", {
-              type: "button",
-              textContent: "续接",
-              disabled: !agentInstalled(session.agent),
-              title: agentInstalled(session.agent) ? "" : `${agentName[session.agent]} 尚未安装完成`,
-              onclick: () => openSession(session.agent, session.cwd, session.id, undefined, session.cli),
-            }),
-            iconButton("trash", "从历史中移除", () => void act(() => post("/sessions/forget", { id: session.id }))),
-          ),
-        ),
-      ];
-    });
   });
 }
 
@@ -399,6 +359,7 @@ const tabs: [SettingsTab, string][] = [
   ["codex", "Codex 账号"],
   ["network", "网络与出口"],
   ["session", "会话"],
+  ["quick", "快捷任务"],
   ["projects", "项目"],
   ["dependencies", "依赖"],
   ["devices", "设备与 Docker"],
@@ -882,8 +843,63 @@ function sessionTab(status: Status): HTMLElement {
   );
 }
 
+function moveProjectButton(dir: string): HTMLButtonElement {
+  const node = button("移到分组", () => {
+    const current = groupIdOfProject(syncProjectTree(state.status!.config.projectTree, state.status!.config.workspaces), dir);
+    menu(
+      node,
+      projectGroupChoices().map((item) => ({
+        label: item.label,
+        checked: (item.id ?? "") === (current ?? ""),
+        action: () => assignProjectGroup(dir, item.id),
+      })),
+      false,
+      projectGroupChoices().length > 8,
+    );
+  });
+  return node;
+}
+
+function projectTreeRows(nodes: ProjectTreeNode[], depth = 0): HTMLElement[] {
+  return nodes.flatMap((node) => {
+    if (node.type === "project") {
+      return [
+        h(
+          "div",
+          { class: depth ? `workspace nested-${depth}` : "workspace" },
+          h("span", { textContent: node.alias ? `${node.alias}  ${node.path}` : node.path }),
+          h(
+            "div",
+            { class: "workspace-actions" },
+            button("修改别名", () => void renameProjectAlias(node.path)),
+            moveProjectButton(node.path),
+            button("移除", () => removeProject(node.path)),
+          ),
+        ),
+      ];
+    }
+    return [
+      h(
+        "div",
+        { class: depth ? `workspace nested-${depth}` : "workspace" },
+        h("span", { textContent: node.name }),
+        h(
+          "div",
+          { class: "workspace-actions" },
+          depth < 2 && button("新建子分组", () => void createProjectGroup(node.id)),
+          button("添加项目", () => void addProject(node.id)),
+          button("重命名", () => void renameProjectGroupById(node.id, node.name)),
+          button("解散", () => dissolveProjectGroup(node.id, node.name)),
+        ),
+      ),
+      ...projectTreeRows(node.children, depth + 1),
+    ];
+  });
+}
+
 function projectsTab(status: Status): HTMLElement {
   const shareRoots = status.config.shareRoots ?? [];
+  const tree = syncProjectTree(status.config.projectTree, status.config.workspaces);
   return h(
     "div",
     {},
@@ -900,9 +916,12 @@ function projectsTab(status: Status): HTMLElement {
     h(
       "div",
       { class: "card" },
-      heading("项目目录（与虚拟机共享）", "共享根目录下的项目添加后即可使用。根目录外的项目新增或移除后会自动重启虚拟机，正在运行的会话会中断。"),
-      ...status.config.workspaces.map((dir) => h("div", { class: "workspace" }, h("span", { textContent: dir }), button("移除", () => removeProject(dir)))),
-      status.config.workspaces.length === 0 && h("p", { class: "muted", textContent: "还没有项目目录。" }),
+      heading(
+        "项目目录（与虚拟机共享）",
+        "共享根目录下的项目添加后即可使用。根目录外的项目新增或移除后会自动重启虚拟机，正在运行的会话会中断。分组只整理左侧列表，最多嵌套两层，不会改变共享范围。项目可设置别名，只改显示名称，不改目录。",
+      ),
+      ...projectTreeRows(tree),
+      status.config.workspaces.length === 0 && listProjectGroups(tree).length === 0 && h("p", { class: "muted", textContent: "还没有项目目录。" }),
     ),
   );
 }
@@ -951,13 +970,25 @@ function settingsActions(tab: SettingsTab): HTMLElement[] {
   if (tab === "claude" || tab === "cursor" || tab === "codex") actions.push(button("添加账号", () => openAddAccount(tab), { class: "primary" }));
   if (tab === "projects") {
     actions.push(button("添加共享根目录", () => void addShareRoot()));
+    actions.push(button("新建分组", () => void createProjectGroup()));
     actions.push(button("添加项目目录", () => void addProject(), { class: "primary" }));
   }
   if (tab === "dependencies") {
     actions.push(button("添加依赖目录", () => void addDependency()));
     actions.push(button("添加本机常见缓存", () => void addCommonDependencies(), { class: "primary" }));
   }
-  if (tab === "devices") actions.push(button("刷新设备列表", () => loadBridgeInfo(true), { class: "primary" }));
+  if (tab === "devices") {
+    actions.push(
+      button(
+        "刷新设备列表",
+        () => {
+          loadBridgeInfo(true);
+          loadEnvInfo(true);
+        },
+        { class: "primary" },
+      ),
+    );
+  }
   actions.push(button("打开日志目录", () => void window.cage.showLogs()));
   return actions;
 }
@@ -1009,13 +1040,22 @@ export function renderSettings(): void {
     keyed(body, [tab, status.config.upstream, status.config.exitRule], () => [networkTab(status)]);
   } else if (tab === "session") {
     keyed(body, [tab, status.config.switchMode, status.config.handoffOrder, status.config.sessionContext], () => [sessionTab(status)]);
+  } else if (tab === "quick") {
+    for (const task of Object.values(status.config.quickTasks)) loadModels(task.agent);
+    keyed(body, [tab, status.config.quickTasks, quickModelsStamp(status)], () => [quickTab(status)]);
   } else if (tab === "projects") {
-    keyed(body, [tab, status.config.workspaces, status.config.shareRoots], () => [projectsTab(status)]);
+    keyed(body, [tab, status.config.workspaces, status.config.shareRoots, status.config.projectTree], () => [projectsTab(status)]);
   } else if (tab === "dependencies") {
     keyed(body, [tab, status.config.dependencies], () => [dependenciesTab(status)]);
   } else if (tab === "devices") {
     loadBridgeInfo();
-    keyed(body, [tab, status.config.hostBridge, status.vm.extras, bridgeInfo()], () => [devicesTab(status)]);
+    if (status.config.hostBridge.hostBuild) {
+      loadEnvInfo();
+      loadModels(status.config.envAgent);
+    }
+    keyed(body, [tab, status.config.hostBridge, status.config.envAgent, status.config.envModel, status.vm.extras, bridgeInfo(), envInfo(), envModelsStamp(status.config.envAgent)], () => [
+      devicesTab(status),
+    ]);
   } else {
     keyed(body, [tab, status.config.forwardPorts, status.config.vm], () => [vmTab(status)]);
   }

@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import * as pty from "node-pty";
 import type { ContinueRequest, LimitProposal, Run } from "../core/daemon";
 import type { Agent } from "../core/gateway/policy";
+import type { QuickAction } from "../core/quickActions";
 import type { SessionCli } from "../core/sessions";
 import { runSessionLoop, type Api, type LimitDecision } from "../core/sessionLoop";
 import { AUTO_RESUME_PROMPT } from "../guest/common";
@@ -17,10 +18,12 @@ export interface TerminalRequest {
   cli?: SessionCli;
   /** 会话的项目目录；登录时不用。 */
   cwd?: string;
-  /** 续接的历史会话。 */
+  /** 续接的回收站会话。 */
   resume?: string;
-  /** 从另一个工具的这个历史会话接力。 */
+  /** 从另一个工具的这个回收站会话接力。 */
   from?: string;
+  /** 项目快捷按钮开的会话。 */
+  action?: QuickAction;
   /** 按确认框的选择接手，作为本次启动。 */
   continue?: ContinueRequest;
   /** 重启后接着等额度恢复，不重新启动 CLI。 */
@@ -37,6 +40,7 @@ export interface TerminalInfo {
   agent: Agent;
   cli?: SessionCli;
   cwd: string;
+  action?: QuickAction;
   sessionId: string;
   account: string;
   accountId: string;
@@ -146,6 +150,7 @@ export class Terminals {
       agent: request.agent,
       cli: request.cli,
       cwd: request.cwd ?? "",
+      action: request.action,
       sessionId: request.resume ?? request.continue?.sessionId ?? request.from ?? "",
       account: request.account ?? "",
       accountId: "",
@@ -255,7 +260,7 @@ export class Terminals {
     }
   }
 
-  /** 停止 CLI，记录仍留在列表，不进入历史。 */
+  /** 停止 CLI，记录仍留在列表，不进入回收站。 */
   stop(id: string): void {
     const item = this.items.get(id);
     if (!item) return;
@@ -266,11 +271,13 @@ export class Terminals {
     this.items.delete(id);
     this.changed();
     if (item.info.kind === "session" && item.info.sessionId) {
+      // 停止请求写进记录之前，恢复逻辑不能又把它打开。
+      this.closedSessions.add(item.info.sessionId);
       void this.api("POST", "/sessions/stop", { id: item.info.sessionId }).catch(() => undefined);
     }
   }
 
-  /** 把会话交给另一个终端继续，不把记录标成历史。 */
+  /** 把会话交给另一个终端继续，不把记录放进回收站。 */
   release(id: string): void {
     const item = this.items.get(id);
     if (!item) return;
@@ -553,7 +560,7 @@ export class Terminals {
     }
     return runSessionLoop(
       this.api,
-      { agent: request.agent, cli: request.cli, cwd: request.cwd ?? "", args: [], resume: request.resume, from: request.from },
+      { agent: request.agent, cli: request.cli, cwd: request.cwd ?? "", args: [], resume: request.resume, from: request.from, action: request.action },
       {
         owner: "desktop",
         exec: (run: Run) => {
@@ -561,6 +568,8 @@ export class Terminals {
           item.info.cli = run.cli;
           item.runId = run.runId;
           item.info.sessionId = run.sessionId;
+          // 换到之前停止过的会话继续时，它重新算作进行中。
+          if (!item.closed) this.closedSessions.delete(run.sessionId);
           item.info.account = run.accountName;
           item.info.accountId = run.accountId;
           item.rebinding = false;

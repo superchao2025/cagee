@@ -2,8 +2,16 @@ import fs from "node:fs";
 import net from "node:net";
 import os from "node:os";
 import path from "node:path";
+import { readDocument, writeDocument } from "./db";
 import { AGENTS, type Agent } from "./gateway/policy";
-import { paths, readJson, writeJson } from "./paths";
+import { paths } from "./paths";
+import { defaultQuickTasks, MODEL_NAME, QUICK_TASKS, type QuickTaskSettings } from "./quickActions";
+import { syncProjectTree, validateProjectTree, type ProjectTreeNode } from "./projectGroups";
+
+/** 配置在数据库里的文档名；版本号用来发现别处的修改。 */
+export const CONFIG_DOCUMENT = "config";
+/** 启动意图：用户上次是否要求虚拟机保持运行。 */
+export const INTENT_DOCUMENT = "intent";
 
 export type UpstreamConfig =
   | { mode: "system"; bindAddress?: string }
@@ -33,6 +41,8 @@ export interface Config {
   locale: string;
   language: string;
   workspaces: string[];
+  /** 侧栏项目分组，最多两层。只影响展示，不改变共享范围。 */
+  projectTree: ProjectTreeNode[];
   /** 共享根目录：启动时挂进虚拟机，其下新增项目无需重启。 */
   shareRoots: string[];
   /** 本机依赖缓存目录，挂进虚拟机供编译和类型检查，不作为项目。 */
@@ -47,6 +57,12 @@ export interface Config {
   vm: { cpus: number; memoryMiB: number; diskGiB: number; swapGiB: number };
   /** 虚拟机使用本机设备与 Docker。走专用通道，不经过检查网关，默认全部关闭。 */
   hostBridge: HostBridgeConfig;
+  /** 查找和配置本机编译环境用哪个工具，在虚拟机里运行。 */
+  envAgent: Agent;
+  /** 环境 agent 使用的模型；空字符串表示用工具自己的默认模型。 */
+  envModel: string;
+  /** 项目行快捷按钮用哪个工具和模型。 */
+  quickTasks: QuickTaskSettings;
 }
 
 export interface HostBridgeConfig {
@@ -181,6 +197,7 @@ export function defaultConfig(): Config {
     locale: "en_US.UTF-8",
     language: BROWSER_LANGUAGE,
     workspaces: [],
+    projectTree: [],
     shareRoots: [],
     dependencies: [],
     switchMode: "ask",
@@ -194,12 +211,15 @@ export function defaultConfig(): Config {
       swapGiB: DEFAULT_SWAP_GIB,
     },
     hostBridge: defaultHostBridge(),
+    envAgent: "claude",
+    envModel: "",
+    quickTasks: defaultQuickTasks(),
   };
 }
 
 export function loadConfig(): Config {
   const base = defaultConfig();
-  const saved = readJson<Partial<Config>>(paths.config, {});
+  const saved = readDocument<Partial<Config>>(CONFIG_DOCUMENT, {});
   const savedMode = (saved as { switchMode?: string }).switchMode;
   const config: Config = {
     ...base,
@@ -219,6 +239,8 @@ export function loadConfig(): Config {
     dependencies: saved.dependencies ?? base.dependencies,
     forwardPorts: saved.forwardPorts ?? base.forwardPorts,
     hostBridge: { ...base.hostBridge, ...saved.hostBridge },
+    envModel: saved.envModel ?? base.envModel,
+    quickTasks: { ...base.quickTasks, ...saved.quickTasks },
     handoffOrder: saved.handoffOrder ?? base.handoffOrder,
     // 旧配置的 auto 改为弹框确认。
     switchMode: savedMode === "off" ? "off" : "ask",
@@ -227,13 +249,15 @@ export function loadConfig(): Config {
   delete (config as { maxSwitchesPerHour?: number }).maxSwitchesPerHour;
   // 旧的“虚拟机内编译 Android”已移除。本机构建权限更大，不随旧开关自动开启。
   delete (config.hostBridge as { androidBuild?: boolean }).androidBuild;
+  config.projectTree = normalizeProjectTree(saved.projectTree ?? config.projectTree, config.workspaces);
   validateConfig(config);
   return config;
 }
 
 export function saveConfig(config: Config): void {
+  config.projectTree = normalizeProjectTree(config.projectTree, config.workspaces);
   validateConfig(config);
-  writeJson(paths.config, config);
+  writeDocument(CONFIG_DOCUMENT, config);
 }
 
 export function parseProxyUrl(raw: string): { protocol: "socks5" | "http"; host: string; port: number; username?: string; password?: string } {
@@ -289,8 +313,17 @@ export function validateConfig(config: Config): void {
   if (config.language !== BROWSER_LANGUAGE) throw new Error("浏览器语言必须是 en-US");
   if (typeof config.forwardPorts !== "boolean") throw new Error("端口映射开关无效");
   if (!Array.isArray(config.shareRoots)) throw new Error("共享根目录列表无效");
+  if (!Array.isArray(config.workspaces)) throw new Error("项目目录列表无效");
+  config.projectTree = validateProjectTree(config.projectTree, config.workspaces);
   if (typeof config.sessionContext !== "string" || config.sessionContext.length > 20_000) throw new Error("会话通用说明最多 20000 个字符");
   validateHostBridge(config.hostBridge);
+  if (!AGENTS.includes(config.envAgent)) throw new Error("编译环境工具必须是 claude、codex 或 cursor");
+  if (typeof config.envModel !== "string" || !MODEL_NAME.test(config.envModel)) throw new Error("编译环境模型名无效");
+  for (const [task, label] of QUICK_TASKS) {
+    const setting = config.quickTasks?.[task];
+    if (!setting || !AGENTS.includes(setting.agent)) throw new Error(`快捷任务“${label}”的工具必须是 claude、codex 或 cursor`);
+    if (typeof setting.model !== "string" || !MODEL_NAME.test(setting.model)) throw new Error(`快捷任务“${label}”的模型名无效`);
+  }
   const limits = vmLimits();
   if (!Number.isInteger(config.vm.cpus) || config.vm.cpus < limits.minCpus || config.vm.cpus > limits.maxCpus) {
     throw new Error(`虚拟机 CPU 应为 ${limits.minCpus} 到 ${limits.maxCpus} 的整数`);
@@ -426,4 +459,32 @@ export function outermostDirs(dirs: string[]): string[] {
 /** 目录是否已被某个已挂载路径覆盖。 */
 export function coveredBy(dir: string, mounts: string[]): boolean {
   return mounts.some((mount) => contains(mount, dir));
+}
+
+/** 把分组里的路径对齐到已解析的项目目录，再补上尚未入组的项目。 */
+export function normalizeProjectTree(tree: unknown, workspaces: string[]): ProjectTreeNode[] {
+  return syncProjectTree(remapProjectTreePaths(tree, workspaces), workspaces);
+}
+
+function remapProjectTreePaths(tree: unknown, workspaces: string[]): unknown {
+  if (!Array.isArray(tree)) return tree;
+  const match = (value: string): string => {
+    if (workspaces.includes(value)) return value;
+    try {
+      if (!fs.existsSync(value)) return value;
+      const real = fs.realpathSync(value);
+      return workspaces.find((dir) => dir === real || (fs.existsSync(dir) && fs.realpathSync(dir) === real)) ?? value;
+    } catch {
+      return value;
+    }
+  };
+  const walk = (nodes: unknown[]): unknown[] =>
+    nodes.map((item) => {
+      if (!item || typeof item !== "object") return item;
+      const node = item as Record<string, unknown>;
+      if (node.type === "project" && typeof node.path === "string") return { ...node, path: match(node.path) };
+      if (node.type === "group") return { ...node, children: Array.isArray(node.children) ? walk(node.children) : node.children };
+      return item;
+    });
+  return walk(tree);
 }

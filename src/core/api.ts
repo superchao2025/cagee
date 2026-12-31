@@ -3,7 +3,9 @@ import fs from "node:fs";
 import http from "node:http";
 import type { Daemon, Status } from "./daemon";
 import { isAgent, type Agent } from "./gateway/policy";
+import { importLegacy } from "./legacyImport";
 import { paths } from "./paths";
+import { isQuickAction } from "./quickActions";
 
 type Body = Record<string, any>;
 
@@ -13,6 +15,12 @@ export function createApi(daemon: Daemon, shutdown: () => Promise<void>): http.S
   const routes: Record<string, (body: Body) => unknown> = {
     "GET /status": () => daemon.status(),
     "GET /bridge/info": () => daemon.bridgeInfo(),
+    "GET /env": () => daemon.envInfo(),
+    "POST /env/scan": () => daemon.scanToolchains(),
+    "POST /models": (body) => {
+      if (!isAgent(body.agent)) throw new Error("工具类型无效");
+      return daemon.listModels(body.agent);
+    },
     "GET /vm/stats": () => daemon.vmStats(),
     "POST /vm/kill": (body) => daemon.killVmProcess(Number(body.pid), Number(body.startTime), body.force === true),
     "POST /vm/restart": async () => {
@@ -36,7 +44,7 @@ export function createApi(daemon: Daemon, shutdown: () => Promise<void>): http.S
       daemon.pause();
       return daemon.status();
     },
-    "PUT /config": (body) => daemon.updateConfig(body),
+    "PUT /config": ({ baseRevision, ...patch }) => daemon.updateConfig(patch, typeof baseRevision === "number" ? baseRevision : undefined),
     "POST /accounts": (body) => daemon.accounts.add(body.agent as Agent, String(body.name ?? "")),
     "POST /accounts/remove": (body) => daemon.accounts.remove(String(body.id)),
     "POST /accounts/use": (body) => daemon.useAccount(String(body.id)),
@@ -53,6 +61,7 @@ export function createApi(daemon: Daemon, shutdown: () => Promise<void>): http.S
         from: body.from,
         owner: body.owner === "cli" ? "cli" : "desktop",
         cli: body.cli === "grok" ? "grok" : body.cli === "cursor" ? "cursor" : undefined,
+        action: isQuickAction(body.action) ? body.action : undefined,
       }),
     "POST /sessions/discard": (body) => daemon.discardSession(String(body.sessionId)),
     "POST /sessions/result": (body) => daemon.runResult(String(body.runId), String(body.sessionId)),
@@ -71,7 +80,7 @@ export function createApi(daemon: Daemon, shutdown: () => Promise<void>): http.S
     "POST /sessions/abandon-wait": (body) => daemon.abandonWait(String(body.sessionId)),
     "POST /sessions/end": (body) => daemon.endSession(body as Parameters<Daemon["endSession"]>[0]),
     "POST /sessions/close": (body) => daemon.closeSession(String(body.id)),
-    "POST /sessions/forget": (body) => daemon.sessions.remove(String(body.id)),
+    "POST /sessions/purge": (body) => daemon.purgeSessions(Array.isArray(body.ids) ? body.ids.map(String) : [String(body.id ?? "")]),
     // 关闭完成后才回复，调用方返回时可以放心启动新实例。
     "POST /shutdown": async () => {
       closing = true;
@@ -150,6 +159,8 @@ export async function daemonAlive(socketPath = paths.controlSocket): Promise<boo
 /** 在当前进程内启动守护服务；已有实例时返回 null。 */
 export async function startDaemonServer(create: () => Daemon, onShutdown: () => void) {
   if (await daemonAlive()) return null;
+  // 没有其他实例在写旧文件时，才把它们导入数据库。
+  importLegacy();
   const daemon = create();
   let server: http.Server;
   let closing: Promise<void> | undefined;

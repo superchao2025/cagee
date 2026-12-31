@@ -11,6 +11,9 @@ const USAGE = `用法：mac <命令> [参数...]
   mac ./gradlew assembleDebug
   mac npm run build
 adb、xcodebuild、xcrun、flutter、pod、gradle、mvn 等命令以及 ./gradlew、./mvnw 可以直接执行，会自动转到 Mac。
+查看和申请本机编译环境：
+  mac env list
+  mac env need <名称> [版本] [用途]
 `;
 
 export interface MacCall {
@@ -105,6 +108,12 @@ function main(name: string, args: string[]): void {
     if (!tool || tool === "-h" || tool === "--help") {
       process.stdout.write(USAGE);
       process.exitCode = tool ? 0 : 2;
+      return;
+    }
+    // 环境 agent 再申请环境会排在自己后面，永远等不到。
+    if (tool === "env" && rest[0] === "need" && process.env.CAGEE_ENV_AGENT) {
+      process.stderr.write("[cagee] 环境配置员不能执行 mac env need，请用 mac env probe 和 mac env install\n");
+      process.exitCode = 1;
       return;
     }
     return runOnMac({ tool, args: rest });

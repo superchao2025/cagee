@@ -1,5 +1,6 @@
 // 文件页：中间多标签查看，右侧为可展开的项目文件树。
 import type { FileContent, FileEntry, FileListing } from "../core/files";
+import { projectDisplayName, syncProjectTree } from "../core/projectGroups";
 import { $, h, icon, iconButton, keyed, menu, toast } from "./dom";
 import {
   clearDomHits,
@@ -69,6 +70,12 @@ function errorText(err: unknown): string {
 
 function workspaces(): string[] {
   return state.status?.config.workspaces ?? [];
+}
+
+function projectName(dir: string): string {
+  const config = state.status?.config;
+  if (!config) return dir.split("/").filter(Boolean).pop() ?? dir;
+  return projectDisplayName(syncProjectTree(config.projectTree, config.workspaces), dir);
 }
 
 function insideWorkspace(target: string): boolean {
@@ -799,8 +806,8 @@ function renderTree(): void {
   const roots = workspaces();
   const list = $("files-list");
   const top = list.scrollTop;
-  keyed($("files-side-head"), [roots, files.listingAt, files.scope], () => [
-    h("span", { textContent: files.scope ? files.scope.split("/").filter(Boolean).pop() ?? "文件" : "文件" }),
+  keyed($("files-side-head"), [roots, files.listingAt, files.scope, state.status?.config.projectTree], () => [
+    h("span", { textContent: files.scope ? projectName(files.scope) : "文件" }),
     iconButton("pulse", "刷新", () => void loadTree(true)),
   ]);
   keyed(
@@ -900,6 +907,6 @@ export function renderFiles(): void {
 export function filesTitle(): string {
   const tab = files.tabs.find((item) => item.path === files.active);
   if (tab) return tab.name;
-  if (files.scope) return files.scope.split("/").filter(Boolean).pop() ?? "文件";
+  if (files.scope) return projectName(files.scope);
   return "文件";
 }

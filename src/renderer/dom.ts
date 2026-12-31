@@ -26,6 +26,9 @@ const paths = {
   file: '<path d="M7 3h7l5 5v13a1 1 0 01-1 1H7a1 1 0 01-1-1V4a1 1 0 011-1z"/><path d="M14 3v5h5"/>',
   terminal: '<rect x="3" y="4" width="18" height="16" rx="3"/><path d="M7 9l3 3-3 3M13 15h4"/>',
   plus: '<path d="M12 5v14M5 12h14"/>',
+  commit: '<circle cx="12" cy="12" r="3.500"/><path d="M5 12h3.500M15.500 12H19"/>',
+  play: '<path d="M7 5.500l11 6.500-11 6.500z"/>',
+  deploy: '<path d="M12 15V4M7.500 8.500L12 4l4.500 4.500M5 15v3a2 2 0 002 2h10a2 2 0 002-2v-3"/>',
   more: '<circle cx="5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/>',
   close: '<path d="M6 6l12 12M18 6L6 18"/>',
   trash: '<path d="M5 7h14M10 7V5h4v2M8 7l1 12h6l1-12"/>',
@@ -52,15 +55,22 @@ export function icon(name: IconName): HTMLElement {
   return node;
 }
 
-export function iconButton(name: IconName, title: string, onclick: (event: MouseEvent) => void): HTMLButtonElement {
+export function iconButton(
+  name: IconName,
+  title: string,
+  onclick: (event: MouseEvent) => void,
+  disabled = false,
+): HTMLButtonElement {
   return h(
     "button",
     {
       class: "icon-button",
       type: "button",
       title,
+      disabled,
       onclick: (event) => {
         event.stopPropagation();
+        if (disabled) return;
         onclick(event);
       },
     },
@@ -272,6 +282,43 @@ export function dialog(title: string, body: HTMLElement, actions: HTMLElement[],
   document.body.append(mask);
   closeDialog = close;
   return close;
+}
+
+/** 弹出输入框，取消时返回 undefined。allowEmpty 时确定且留空返回空字符串。 */
+export function askText(title: string, placeholder: string, value = "", maxLength = 40, allowEmpty = false): Promise<string | undefined> {
+  return new Promise((resolve) => {
+    const input = h("input", { value, placeholder, maxLength });
+    let settled = false;
+    const finish = (ok: boolean) => {
+      if (settled) return;
+      settled = true;
+      close();
+      const text = input.value.trim();
+      resolve(ok ? text || (allowEmpty ? "" : undefined) : undefined);
+    };
+    const form = h(
+      "form",
+      {
+        class: "add-account",
+        onsubmit: (event: Event) => {
+          event.preventDefault();
+          finish(true);
+        },
+      },
+      input,
+    );
+    const close = dialog(
+      title,
+      form,
+      [
+        h("button", { type: "button", textContent: "取消", onclick: () => finish(false) }),
+        h("button", { type: "button", class: "primary", textContent: "确定", onclick: () => finish(true) }),
+      ],
+      () => finish(false),
+    );
+    input.focus();
+    input.select();
+  });
 }
 
 const keys = new WeakMap<HTMLElement, string>();

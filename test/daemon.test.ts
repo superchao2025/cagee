@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AccountStore, DEFAULT_COOLDOWN_MS } from "../src/core/accounts";
 import { createApi, listenApi, request } from "../src/core/api";
 import { saveConfig, defaultConfig, checkWorkspace, checkDependency, resolveShareList, suggestedDependencies, outermostDirs } from "../src/core/config";
+import { addProjectGroup, moveProjectToGroup } from "../src/core/projectGroups";
 import { dependencyLinkScript, dependencyShares, parseInstallOutput, workspaceShares } from "../src/core/vm/manager";
 import { Daemon } from "../src/core/daemon";
 import { Gate, SUSPEND_MS } from "../src/core/gateway/gate";
@@ -38,6 +39,14 @@ function createDaemon(): Daemon {
       sampleTarget: async (_dialer, host) => ({ url: `https://${host}/`, ip: EXIT_IP, country: "US" }),
     },
     exec: async (command) => {
+      const purge = /purge\.js '([^']+)'/.exec(command)?.[1];
+      if (purge) {
+        const payload = JSON.parse(Buffer.from(purge, "base64").toString("utf8")) as { sessions: { id: string }[] };
+        return JSON.stringify({ results: payload.sessions.map((item) => ({ id: item.id, ok: true })) });
+      }
+      if (/models\.js (?:claude|cursor|codex) /.test(command)) {
+        return JSON.stringify({ models: [{ id: "haiku", name: "Haiku" }] });
+      }
       const id = /usage\.js (?:claude|cursor|codex) (\S+)/.exec(command)?.[1];
       return JSON.stringify(usage[id!] ?? { loggedIn: false, windows: [] });
     },
@@ -71,6 +80,19 @@ describe("守护进程", () => {
     expect(daemon.sessions.get(run.sessionId)?.open).toBe(true);
     daemon.pause();
     await expect(daemon.startSession(session())).rejects.toThrow(/网络未放行/);
+  });
+
+  it("彻底删除只处理回收站会话，并在文件删成功后去掉记录", async () => {
+    const daemon = createDaemon();
+    addAccount(daemon, "A", "a");
+    await expect(daemon.purgeSessions(["missing"])).rejects.toThrow(/虚拟机未运行/);
+    await daemon.up();
+    const run = await daemon.startSession(session());
+    await expect(daemon.purgeSessions([run.sessionId])).rejects.toThrow(/回收站/);
+    daemon.closeSession(run.sessionId);
+    const purged = await daemon.purgeSessions([run.sessionId]);
+    expect(purged.purged).toEqual([run.sessionId]);
+    expect(daemon.sessions.get(run.sessionId)).toBeUndefined();
   });
 
   it("切换当前账号时同步该工具会话的账号", async () => {
@@ -543,6 +565,22 @@ describe("依赖目录", () => {
     expect(daemon.status().vm.needsRestart).toBe(false);
   });
 
+  it("调整项目分组不会重启虚拟机，新增项目会补进分组树", async () => {
+    const daemon = createDaemon();
+    await daemon.up();
+    const grouped = moveProjectToGroup(addProjectGroup(daemon.status().config.projectTree, "工作", undefined, "g1"), workspace, "g1");
+    await daemon.updateConfig({ projectTree: grouped });
+    expect(daemon.status().vm.needsRestart).toBe(false);
+    expect(daemon.status().config.projectTree).toEqual([{ type: "group", id: "g1", name: "工作", children: [{ type: "project", path: workspace }] }]);
+
+    const extra = tempDir("proj-");
+    await daemon.updateConfig({ workspaces: [...daemon.status().config.workspaces, extra] });
+    expect(daemon.status().config.projectTree).toEqual([
+      { type: "group", id: "g1", name: "工作", children: [{ type: "project", path: workspace }] },
+      { type: "project", path: fs.realpathSync(extra) },
+    ]);
+  });
+
   it("依赖目录变化后需要重启虚拟机，且不会当成项目目录", async () => {
     const daemon = createDaemon();
     await daemon.up();
@@ -664,6 +702,17 @@ describe("依赖目录", () => {
     expect(resumed.remoteCommand).toContain("'--resume'");
     expect(resumed.remoteCommand).toContain(`'--native' '${original}'`);
     expect(resumed.remoteCommand).not.toContain(restarted);
+  });
+
+  it("通过对应 CLI 列出模型，换环境工具时清空旧模型", async () => {
+    const daemon = createDaemon();
+    addAccount(daemon, "A", "a");
+    await daemon.up();
+    await expect(daemon.listModels("claude")).resolves.toEqual({ agent: "claude", models: [{ id: "haiku", name: "Haiku" }] });
+    await daemon.updateConfig({ envAgent: "claude", envModel: "haiku" });
+    expect(daemon.config.envModel).toBe("haiku");
+    await daemon.updateConfig({ envAgent: "cursor" });
+    expect(daemon.config).toMatchObject({ envAgent: "cursor", envModel: "" });
   });
 
   it("按 dep 标签挂载，并把家目录缓存链到虚拟机用户目录", () => {

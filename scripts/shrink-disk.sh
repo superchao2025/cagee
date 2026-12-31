@@ -8,7 +8,8 @@ size_gb="${1:-}"
 home="${CAGEE_HOME:-$HOME/.cagee}"
 live="$home/vm/disk.raw"
 disk="${2:-$live}"
-config="$home/config.json"
+database="$home/cagee.db"
+legacy_config="$home/config.json"
 backup="$disk.bak"
 dev=""
 
@@ -96,11 +97,17 @@ attach
 "$e2fsck" -f -n "${dev}s1" || die "缩小后的文件系统校验失败"
 detach
 
-if [ "$disk" -ef "$live" ] && [ -f "$config" ]; then
-  # 配置里的大小不改，下次启动会把硬盘扩回去。
-  jq --argjson size "$size_gb" '.vm.diskGiB = $size' "$config" >"$config.tmp"
-  chmod 600 "$config.tmp"
-  mv "$config.tmp" "$config"
+# 配置里的大小不改，下次启动会把硬盘扩回去。
+if [ "$disk" -ef "$live" ]; then
+  if [ -f "$database" ] && [ -n "$(/usr/bin/sqlite3 "$database" "SELECT 1 FROM documents WHERE key = 'config'" 2>/dev/null)" ]; then
+    /usr/bin/sqlite3 -cmd ".timeout 5000" "$database" \
+      "UPDATE documents SET value = json_set(value, '\$.vm.diskGiB', $size_gb), revision = revision + 1 WHERE key = 'config'"
+  elif [ -f "$legacy_config" ]; then
+    # 旧版本的数据还没导入数据库。
+    jq --argjson size "$size_gb" '.vm.diskGiB = $size' "$legacy_config" >"$legacy_config.tmp"
+    chmod 600 "$legacy_config.tmp"
+    mv "$legacy_config.tmp" "$legacy_config"
+  fi
 fi
 
 echo "硬盘已缩小到 ${size_gb}G。启动 cagee 确认正常后删除备份：rm '$backup'"

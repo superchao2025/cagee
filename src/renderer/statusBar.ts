@@ -4,7 +4,7 @@ import { act, phaseName, post, show, start, state } from "./store";
 
 const regions = new Intl.DisplayNames(["en"], { type: "region" });
 
-function speed(bytes: number): string {
+export function speed(bytes: number): string {
   if (bytes >= 1024 * 1024) return `${(bytes / 1024 / 1024).toFixed(1)} MB/s`;
   if (bytes >= 1024) return `${Math.round(bytes / 1024)} KB/s`;
   return `${Math.round(bytes)} B/s`;

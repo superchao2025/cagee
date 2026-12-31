@@ -1,8 +1,10 @@
 // 设备与 Docker 通道的启停。各条通道独立于检查网关，各自由配置开关控制。
+import fs from "node:fs";
 import net from "node:net";
 import type { HostBridgeConfig } from "../config";
 import { paths } from "../paths";
 import type { PortForwarderLike } from "../ports";
+import type { EnvReply, Note } from "../toolchain/service";
 import { AdbForwards, ADB_SERVER_PORT, ensureAdbServer, handleAdb, listDevices, type AdbContext, type AdbDevice } from "./adb";
 import { handleBuild } from "./build";
 import { Connections, listenUnix } from "./common";
@@ -18,6 +20,8 @@ export interface HostBridgeHost {
   ports: PortForwarderLike;
   log(message: string): void;
   confirm(title: string, detail: string): Promise<boolean>;
+  /** 本机编译环境管理（mac env …）。 */
+  toolchain?(args: string[], note: Note): Promise<EnvReply>;
   /** 以下供测试替换。 */
   adbPort?: number;
   dockerSocket?(): string | undefined;
@@ -109,7 +113,13 @@ export class HostBridge {
     );
     const build = net.createServer((client) => {
       this.connections.hostBuild.track(client);
-      handleBuild(client, { blocked: () => this.blocked("hostBuild"), shared: () => this.host.shared(), log: (message) => this.host.log(message) });
+      handleBuild(client, {
+        blocked: () => this.blocked("hostBuild"),
+        // 共享临时目录里的脚本和工作目录同样可以在本机执行。
+        shared: () => [...this.host.shared(), ...(fs.existsSync(paths.tmp) ? [fs.realpathSync(paths.tmp)] : [])],
+        log: (message) => this.host.log(message),
+        toolchain: this.host.toolchain?.bind(this.host),
+      });
     });
     for (const [server, socket] of [
       [adb, sockets.adb],

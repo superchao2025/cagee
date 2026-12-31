@@ -1,6 +1,10 @@
-// 会话记录：只记元数据，对话内容留在虚拟机内。进行中的会话会在重启后恢复；只有删除才进入历史。
+// 会话记录：只记元数据，对话内容留在虚拟机内。进行中的会话会在重启后恢复；只有删除才进入回收站。
+// 每次都从数据库读取：拿到的是快照，跨 await 后要重新读。
+import type { DatabaseSync } from "node:sqlite";
+import { database, transaction } from "./db";
 import type { Agent } from "./gateway/policy";
-import { paths, readJson, writeJson } from "./paths";
+import { paths } from "./paths";
+import type { QuickAction } from "./quickActions";
 
 export type SessionCli = "cursor" | "grok";
 
@@ -17,6 +21,8 @@ export interface SessionRecord {
   title: string;
   /** 用户改过名称后不再被 CLI 标题覆盖。 */
   titleLocked?: boolean;
+  /** 由项目快捷按钮开的会话，续接时要带回同样的模型和权限参数。 */
+  action?: QuickAction;
   accountId: string;
   /** 跨工具接力的另一方会话，切回时续接它。三个工具时改用 chainId。 */
   peerId?: string;
@@ -36,7 +42,7 @@ export interface SessionRecord {
   limitWait?: LimitWait;
   /** 已停止但仍留在列表。重启不会自动拉起；用户续接或重新启动后清除。 */
   stopped?: boolean;
-  /** 进行中。缺省视为进行中；只有用户删除后才为 false，进入历史。 */
+  /** 进行中。缺省视为进行中；只有用户删除后才为 false，进入回收站。 */
   open: boolean;
   createdAt: number;
   updatedAt: number;
@@ -50,100 +56,133 @@ export interface LimitWait {
 }
 
 const LIMIT = 200;
+const ORDER = "ORDER BY updated_at DESC, rowid ASC";
 
-type StoredSession = Omit<SessionRecord, "open"> & { open?: boolean };
+export type StoredSession = Omit<SessionRecord, "open"> & { open?: boolean };
 
-function normalize(record: StoredSession): SessionRecord {
+function parse(data: string): SessionRecord {
+  const record = JSON.parse(data) as StoredSession;
   return { ...record, open: record.open !== false };
 }
 
+function insert(db: DatabaseSync, record: SessionRecord): void {
+  db.prepare("INSERT OR REPLACE INTO sessions (id, updated_at, data) VALUES (?, ?, ?)").run(record.id, record.updatedAt, JSON.stringify(record));
+}
+
+/** 原地改写，不改变同一时间戳记录之间的先后顺序。 */
+function rewrite(db: DatabaseSync, id: string, record: SessionRecord): void {
+  db.prepare("UPDATE sessions SET id = ?, updated_at = ?, data = ? WHERE id = ?").run(record.id, record.updatedAt, JSON.stringify(record), id);
+}
+
+/** 进行中的记录只留最近的一批；回收站不裁剪。 */
+function prune(db: DatabaseSync): void {
+  db.prepare(
+    `DELETE FROM sessions WHERE id IN (SELECT id FROM sessions WHERE json_extract(data, '$.open') IS NOT 0 ${ORDER} LIMIT -1 OFFSET ?)`,
+  ).run(LIMIT);
+}
+
 export class SessionStore {
-  private records: SessionRecord[];
+  constructor(private file = paths.database) {}
 
-  constructor(private file = paths.sessions) {
-    const loaded = readJson<StoredSession[]>(file, []);
-    this.records = loaded.map(normalize);
-    if (loaded.some((item) => item.open === undefined)) this.save();
-  }
-
-  private save(): void {
-    this.records.sort((a, b) => b.updatedAt - a.updatedAt);
-    this.records.length = Math.min(this.records.length, LIMIT);
-    writeJson(this.file, this.records);
+  private change<T>(task: (db: DatabaseSync) => T): T {
+    return transaction(task, this.file);
   }
 
   list(): SessionRecord[] {
-    return this.records;
+    const rows = database(this.file).prepare(`SELECT data FROM sessions ${ORDER}`).all() as { data: string }[];
+    return rows.map((row) => parse(row.data));
   }
 
   get(id: string): SessionRecord | undefined {
-    return this.records.find((item) => item.id === id);
+    const row = database(this.file).prepare("SELECT data FROM sessions WHERE id = ?").get(id) as { data: string } | undefined;
+    return row ? parse(row.data) : undefined;
   }
 
   findNative(agent: Agent, nativeId: string): SessionRecord | undefined {
-    return this.records.find((item) => item.agent === agent && (item.nativeId === nativeId || item.id === nativeId));
+    return this.list().find((item) => item.agent === agent && (item.nativeId === nativeId || item.id === nativeId));
   }
 
   add(record: Omit<SessionRecord, "createdAt" | "updatedAt" | "open">, now = Date.now()): void {
-    this.records = this.records.filter((item) => item.id !== record.id);
-    this.records.push({ ...record, open: true, createdAt: now, updatedAt: now });
-    this.save();
+    this.change((db) => {
+      db.prepare("DELETE FROM sessions WHERE id = ?").run(record.id);
+      insert(db, { ...record, open: true, createdAt: now, updatedAt: now });
+      prune(db);
+    });
   }
 
-  /** 用户删除进行中的会话：记录保留，进入历史。 */
+  /** 导入旧数据，保留原来的时间。 */
+  restore(records: StoredSession[]): void {
+    this.change((db) => {
+      for (const record of records) {
+        insert(db, { ...record, open: record.open !== false, updatedAt: record.updatedAt ?? record.createdAt ?? 0 });
+      }
+      prune(db);
+    });
+  }
+
+  /** 用户删除进行中的会话：记录保留，进入回收站。 */
   close(id: string, now = Date.now()): void {
     this.update(id, { open: false }, now);
   }
 
   update(id: string, patch: Partial<Omit<SessionRecord, "createdAt">>, now = Date.now()): void {
-    const record = this.get(id);
-    if (!record) return;
-    Object.assign(record, patch, { updatedAt: now });
-    if ("limitWait" in patch && patch.limitWait === undefined) delete record.limitWait;
-    if ("stopped" in patch && patch.stopped !== true) delete record.stopped;
-    this.save();
+    this.change((db) => {
+      const current = this.get(id);
+      if (!current) return;
+      const record: SessionRecord = { ...current, ...patch, id, updatedAt: now };
+      if ("limitWait" in patch && patch.limitWait === undefined) delete record.limitWait;
+      if ("stopped" in patch && patch.stopped !== true) delete record.stopped;
+      rewrite(db, id, record);
+      prune(db);
+    });
   }
 
   /** 同一接力链上指定工具、同一项目的会话；多个时取最近更新的。 */
   chainPeer(chainId: string, agent: Agent, cwd: string, except: string): SessionRecord | undefined {
-    return this.records
-      .filter((item) => (item.chainId || item.id) === chainId && item.agent === agent && item.cwd === cwd && item.id !== except)
-      .sort((a, b) => b.updatedAt - a.updatedAt)[0];
+    return this.list().find((item) => (item.chainId || item.id) === chainId && item.agent === agent && item.cwd === cwd && item.id !== except);
   }
 
   /** 两个不同工具的会话互为接力对象；各自原来的关联解除。 */
   link(a: string, b: string): void {
-    const first = this.get(a);
-    const second = this.get(b);
-    if (!first || !second) return;
-    for (const item of this.records) {
-      if (item.peerId === a || item.peerId === b) delete item.peerId;
-    }
-    first.peerId = b;
-    second.peerId = a;
-    this.save();
+    this.change((db) => {
+      if (!this.get(a) || !this.get(b)) return;
+      for (const item of this.list()) {
+        const peerId = item.id === a ? b : item.id === b ? a : item.peerId === a || item.peerId === b ? undefined : item.peerId;
+        if (peerId !== item.peerId) rewrite(db, item.id, { ...item, peerId });
+      }
+    });
   }
 
   /** CLI 实际使用的会话 ID 与分配的不一致时改名。 */
   rename(from: string, to: string): void {
-    const record = this.get(from);
-    if (!record || from === to) return;
-    if (this.get(to)) this.records = this.records.filter((item) => item.id !== from);
-    else record.id = to;
-    for (const item of this.records) {
-      if (item.peerId === from) item.peerId = to;
-      if (item.handoffFromId === from) item.handoffFromId = to;
-      if (item.chainId === from) item.chainId = to;
-    }
-    this.save();
+    this.change((db) => {
+      const record = this.get(from);
+      if (!record || from === to) return;
+      if (this.get(to)) db.prepare("DELETE FROM sessions WHERE id = ?").run(from);
+      else rewrite(db, from, { ...record, id: to });
+      for (const item of this.list()) {
+        if (item.peerId !== from && item.handoffFromId !== from && item.chainId !== from) continue;
+        rewrite(db, item.id, {
+          ...item,
+          ...(item.peerId === from ? { peerId: to } : {}),
+          ...(item.handoffFromId === from ? { handoffFromId: to } : {}),
+          ...(item.chainId === from ? { chainId: to } : {}),
+        });
+      }
+    });
   }
 
   remove(id: string): void {
-    this.records = this.records.filter((item) => item.id !== id);
-    for (const item of this.records) {
-      if (item.peerId === id) delete item.peerId;
-      if (item.handoffFromId === id) delete item.handoffFromId;
-    }
-    this.save();
+    this.change((db) => {
+      db.prepare("DELETE FROM sessions WHERE id = ?").run(id);
+      for (const item of this.list()) {
+        if (item.peerId !== id && item.handoffFromId !== id) continue;
+        rewrite(db, item.id, {
+          ...item,
+          peerId: item.peerId === id ? undefined : item.peerId,
+          handoffFromId: item.handoffFromId === id ? undefined : item.handoffFromId,
+        });
+      }
+    });
   }
 }

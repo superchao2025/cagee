@@ -9,6 +9,7 @@ import path from "node:path";
 import { promisify } from "node:util";
 import { paths } from "../paths";
 import { Connections, contains, resolveShared } from "./common";
+import { approve, isApproved } from "./iosApproved";
 
 const run = promisify(execFile);
 
@@ -181,15 +182,6 @@ export function hashApp(root: string): string {
   return hash.digest("hex");
 }
 
-function approvedList(): string[] {
-  try {
-    const saved = JSON.parse(fs.readFileSync(paths.iosApproved, "utf8")) as unknown;
-    return Array.isArray(saved) ? saved.filter((item): item is string => typeof item === "string") : [];
-  } catch {
-    return [];
-  }
-}
-
 async function bundleId(app: string): Promise<string> {
   try {
     const { stdout } = await run("/usr/bin/plutil", ["-extract", "CFBundleIdentifier", "raw", path.join(app, "Info.plist")]);
@@ -209,14 +201,13 @@ async function stageApp(source: string, context: IosContext): Promise<string> {
     const copy = path.join(temp, path.basename(real));
     fs.cpSync(real, copy, { recursive: true, verbatimSymlinks: true });
     const digest = hashApp(copy);
-    const approved = approvedList();
-    if (!approved.includes(digest)) {
+    if (!isApproved(digest)) {
       const ok = await context.confirm(
         "允许虚拟机在 iOS 模拟器安装应用？",
         `应用：${path.basename(real)}\n标识：${await bundleId(copy)}\n来源：${real}\n\n模拟器里的应用以本机进程运行，可以读取你账户下的文件。只在确认来源可信时允许。内容不变时不会再次询问。`,
       );
       if (!ok) fail("本机拒绝了安装（命令行守护进程没有确认框，请使用 cagee 应用）");
-      fs.writeFileSync(paths.iosApproved, JSON.stringify([...approvedList(), digest].slice(-200)), { mode: 0o600 });
+      approve([digest]);
     }
     const target = path.join(paths.iosApps, digest, path.basename(real));
     fs.rmSync(path.dirname(target), { recursive: true, force: true });

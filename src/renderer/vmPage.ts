@@ -1,6 +1,7 @@
-// 虚拟机页：实时查看 CPU、内存、磁盘和进程，并可结束 cage 用户的进程。
+// 虚拟机页：实时查看 CPU、内存、磁盘、网络流量和进程，并可结束 cage 用户的进程。
 import type { HostVmStats, VmProcess } from "../core/daemon";
-import { $, h, icon, menu, toast } from "./dom";
+import { $, h, heading, icon, menu, toast } from "./dom";
+import { speed } from "./statusBar";
 import { agentName, agentTag, displaySessionTitle, openSession, resumeEndedSession, show, start, state } from "./store";
 import {
   buildProcForest,
@@ -185,6 +186,18 @@ function ensurePage(): HTMLElement {
       h("p", { class: "vm-summary muted", id: "vm-summary" }),
       h("div", { class: "vm-banner", id: "vm-banner", hidden: true }),
       h("div", { class: "vm-metrics", id: "vm-metrics" }),
+      // 标题只建一次：卡片内容每 1.5 秒刷新，重建说明按钮会吞掉点击。
+      h(
+        "div",
+        { class: "card vm-traffic" },
+        h(
+          "div",
+          { class: "vm-traffic-head" },
+          heading("网络流量", "只统计虚拟机经过检查网关的流量，累计值从守护进程启动时算起。设备与 Docker 通道、在 Mac 上执行的命令走本机网络，不计在内。"),
+          h("span", { class: "muted", id: "vm-latency" }),
+        ),
+        h("div", { class: "vm-traffic-grid", id: "vm-traffic" }),
+      ),
       h(
         "div",
         { class: "card vm-procs" },
@@ -368,6 +381,29 @@ function paintMetrics(): void {
       diskPct,
       [h("div", { class: "vm-spark-slot" })],
     ),
+  );
+}
+
+function trafficColumn(label: string, rate: number, total: number, history: number[]): HTMLElement {
+  return h(
+    "div",
+    { class: "vm-metric" },
+    h("div", { class: "vm-metric-title", textContent: label }),
+    h("div", { class: "vm-metric-value", textContent: speed(rate) }),
+    h("div", { class: "muted", textContent: `累计 ${bytes(total)} · 近期峰值 ${speed(Math.max(0, ...history))}` }),
+    // 纵轴最低按 10 KB/s，空闲时的零星流量不会画成高峰。
+    sparkline(history, 10 * 1024),
+  );
+}
+
+function paintTraffic(): void {
+  const status = state.status;
+  if (!status || ui.paused) return;
+  const { rate, rateHistory } = state;
+  $("vm-latency").textContent = status.latency == null ? "延迟 —" : `延迟 ${status.latency} ms`;
+  $("vm-traffic").replaceChildren(
+    trafficColumn("↓ 下载", rate.down, status.traffic.down, rateHistory.map((item) => item.down)),
+    trafficColumn("↑ 上传", rate.up, status.traffic.up, rateHistory.map((item) => item.up)),
   );
 }
 
@@ -670,7 +706,7 @@ function paint(): void {
     return;
   }
   if (!running) {
-    paintEmpty("虚拟机未启动，启动后可查看 CPU、内存、磁盘和进程。", h("button", { type: "button", class: "primary", textContent: "启动环境", onclick: () => start("/up") }));
+    paintEmpty("虚拟机未启动，启动后可查看 CPU、内存、磁盘、网络流量和进程。", h("button", { type: "button", class: "primary", textContent: "启动环境", onclick: () => start("/up") }));
     return;
   }
   if (state.status.channel?.state === "lost") {
@@ -689,6 +725,7 @@ function paint(): void {
   $("vm-live").hidden = false;
   paintBanner();
   paintMetrics();
+  paintTraffic();
   paintTable();
 }
 

@@ -1,12 +1,29 @@
 // 界面状态与操作：侧栏和各页面都经由这里读写。
+import { CONFIG_CONFLICT, CONFIG_RETRIES } from "../core/configRevision";
 import type { LimitChoice, Status } from "../core/daemon";
 import type { Agent } from "../core/gateway/agents";
+import {
+  addProjectGroup,
+  insertProject,
+  listProjectGroups,
+  moveGroupToParent,
+  moveProjectToGroup,
+  PROJECT_ALIAS_MAX,
+  PROJECT_GROUP_NAME_MAX,
+  projectAliasOf,
+  removeProjectGroup,
+  renameProjectGroup,
+  setProjectAlias,
+  syncProjectTree,
+  type ProjectTreeNode,
+} from "../core/projectGroups";
+import { ACTION_AGAIN, ACTION_TITLE, isDeployAction, quickTaskOf, type QuickAction } from "../core/quickActions";
 import type { SessionCli } from "../core/sessions";
 import type { TerminalInfo } from "../main/terminals";
-import { toast } from "./dom";
+import { askText, dialog, h, toast } from "./dom";
 
-export type View = "home" | "terminal" | "browser" | "files" | "network" | "vm" | "settings" | "history";
-export type SettingsTab = "claude" | "cursor" | "codex" | "network" | "session" | "projects" | "dependencies" | "devices" | "vm";
+export type View = "home" | "terminal" | "browser" | "files" | "network" | "vm" | "settings";
+export type SettingsTab = "claude" | "cursor" | "codex" | "network" | "session" | "quick" | "projects" | "dependencies" | "devices" | "vm";
 
 export const state = {
   status: undefined as Status | undefined,
@@ -16,7 +33,11 @@ export const state = {
   split: false,
   settingsTab: "claude" as SettingsTab,
   rate: { up: 0, down: 0 },
+  /** 最近一段时间的网速采样，约 1.5 秒一个。在这里积累，切到虚拟机页就能看到之前的曲线。 */
+  rateHistory: [] as { up: number; down: number }[],
 };
+
+const RATE_SAMPLES = 60;
 
 export const agentName: Record<Agent, string> = { claude: "Claude Code", cursor: "Cursor", codex: "Codex" };
 export const agentTag: Record<Agent, string> = { claude: "CC", cursor: "CS", codex: "CX" };
@@ -79,12 +100,17 @@ export function agentInstallLabel(agent: Agent): string {
 }
 
 let traffic: { up: number; down: number; at: number } | undefined;
+let requested = 0;
+let applied = 0;
 
 export async function refresh(): Promise<void> {
-  try {
-    state.status = await window.cage.api<Status>("GET", "/status");
-  } catch {
-    state.status = undefined;
+  const order = ++requested;
+  const status = await window.cage.api<Status>("GET", "/status").catch(() => undefined);
+  // 更晚发出的请求已经返回过，旧结果不能盖掉它。
+  if (order < applied) return;
+  applied = order;
+  state.status = status;
+  if (!state.status) {
     changed();
     return;
   }
@@ -93,6 +119,7 @@ export async function refresh(): Promise<void> {
   if (traffic && now - traffic.at >= 500) {
     const seconds = (now - traffic.at) / 1000;
     state.rate = { up: Math.max(0, up - traffic.up) / seconds, down: Math.max(0, down - traffic.down) / seconds };
+    state.rateHistory = [...state.rateHistory, state.rate].slice(-RATE_SAMPLES);
   }
   if (!traffic || now - traffic.at >= 500) traffic = { up, down, at: now };
   changed();
@@ -110,6 +137,19 @@ export async function act(action: () => unknown): Promise<void> {
 
 export const post = <T = unknown>(route: string, body?: unknown) => window.cage.api<T>("POST", route, body);
 export const putConfig = (patch: unknown) => window.cage.api("PUT", "/config", patch);
+
+/** 列表类配置要在最新值上改写；别处抢先改过时重新读取再改。 */
+export async function editConfig(build: (config: Status["config"]) => Partial<Status["config"]>): Promise<void> {
+  for (let attempt = 1; ; attempt++) {
+    const status = await window.cage.api<Status>("GET", "/status");
+    try {
+      await putConfig({ ...build(status.config), baseRevision: status.configRevision });
+      return;
+    } catch (err) {
+      if (attempt >= CONFIG_RETRIES || !(err as Error).message.includes(CONFIG_CONFLICT)) throw err;
+    }
+  }
+}
 
 /** 耗时操作不等待返回，进度靠轮询显示。 */
 export function start(route: string): void {
@@ -187,6 +227,96 @@ export function openSession(agent: Agent, cwd: string, resume?: string, from?: s
   void openTerminal({ kind: "session", agent, cli: launch, cwd, resume, from });
 }
 
+const launching = new Set<string>();
+/** 上次把指令发给某个快捷会话的时间；CLI 启动中还不显示忙碌，短时间内不重复发。 */
+const actionSentAt = new Map<string, number>();
+const RESEND_AFTER_MS = 20_000;
+
+const ACTION_CONFIRM: Record<QuickAction, string> = {
+  commit: "会提交项目里的改动，提交后再问你是否推送。",
+  start: "会在后台启动项目的服务。",
+  "deploy-mac": "会构建并部署到这台 Mac。",
+  "deploy-android": "会构建并安装到 Android 真机。",
+  "deploy-android-emulator": "会构建并安装到 Android 模拟器。",
+  "deploy-ios": "会构建并安装到 iOS 真机。",
+  "deploy-ios-simulator": "会构建并安装到 iOS 模拟器。",
+};
+
+/** 快捷操作会立即开始执行，先确认。 */
+function confirmAction(action: QuickAction, cwd: string, again: boolean): Promise<boolean> {
+  const task = state.status?.config.quickTasks[quickTaskOf(action)];
+  const tool = task ? `${agentName[task.agent]}${task.model ? `（${task.model}）` : ""}` : "";
+  return new Promise((resolve) => {
+    const close = dialog(
+      ACTION_TITLE[action],
+      h(
+        "div",
+        { class: "info-text" },
+        h("p", { textContent: `项目：${cwd}` }),
+        h("p", { textContent: `${again ? "再次执行：" : ""}${ACTION_CONFIRM[action]}` }),
+        h("p", { class: "muted", textContent: `由 ${tool} 执行，过程中的命令免确认。` }),
+      ),
+      [
+        h("button", { type: "button", textContent: "取消", onclick: () => (close(), resolve(false)) }),
+        h("button", { type: "button", class: "primary", textContent: "开始", onclick: () => (close(), resolve(true)) }),
+      ],
+      () => resolve(false),
+    );
+  });
+}
+
+/** 项目快捷按钮：已有运行中的同类会话就切过去，空闲的提交、部署会话确认后再发一次指令；否则确认后新开一个。 */
+export async function runAction(action: QuickAction, cwd: string): Promise<void> {
+  if (isDeployAction(action) && state.status && !state.status.config.hostBridge.hostBuild) {
+    toast("部署需要先开启“在 Mac 上编译和安装”");
+    show("settings", { settingsTab: "devices" });
+    return;
+  }
+  const key = `${action}\n${cwd}`;
+  const agent = state.status?.config.quickTasks[quickTaskOf(action)].agent;
+  // 设置里换过工具后，空闲的旧会话不再复用。
+  const running = state.terminals.find(
+    (t) =>
+      t.kind === "session" &&
+      t.running &&
+      (t.busy || t.agent === agent) &&
+      t.cwd === cwd &&
+      (t.action ?? state.status?.sessions.find((item) => item.id === t.sessionId)?.action) === action,
+  );
+  if (running) {
+    show("terminal", { terminalId: running.id, split: false });
+    const idle = !running.busy && !running.limit && !running.limitWait;
+    const again = ACTION_AGAIN[action];
+    if (!again || !idle || Date.now() - (actionSentAt.get(key) ?? 0) < RESEND_AFTER_MS) return;
+    if (!(await confirmAction(action, cwd, true))) return;
+    actionSentAt.set(key, Date.now());
+    window.cage.terminals.input(running.id, again);
+    // 文本和回车分开发送，避免被当成粘贴。
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    window.cage.terminals.input(running.id, "\r");
+    return;
+  }
+  if (launching.has(key)) return;
+  if (!agent) {
+    toast("守护进程未连接");
+    return;
+  }
+  if (!requireOpen(agent)) return;
+  if (!state.status?.accounts.some((item) => item.agent === agent && item.loggedIn)) {
+    toast(`快捷任务配置的是 ${agentName[agent]}，还没有已登录的账号。请登录，或在“设置 → 快捷任务”里换一个工具`);
+    show("settings", { settingsTab: agent });
+    return;
+  }
+  launching.add(key);
+  try {
+    if (!(await confirmAction(action, cwd, false))) return;
+    actionSentAt.set(key, Date.now());
+    await openTerminal({ kind: "session", agent, cli: agent === "cursor" ? "cursor" : undefined, cwd, action });
+  } finally {
+    launching.delete(key);
+  }
+}
+
 export function openContinue(choice: LimitChoice, cwd: string, sessionId: string): void {
   if (!requireOpen(choice.agent)) return;
   if (!state.status?.accounts.some((a) => a.agent === choice.agent && a.loggedIn)) {
@@ -212,7 +342,7 @@ export function openLogin(agent: Agent, account: string, cli?: SessionCli): void
 }
 
 export function closeTerminal(info: TerminalInfo): void {
-  if (info.running && !confirm(info.kind === "login" ? "结束登录流程？" : "删除这个会话？之后可以从历史里续接。")) return;
+  if (info.running && !confirm(info.kind === "login" ? "结束登录流程？" : "删除这个会话？之后可以从项目回收站续接。")) return;
   window.cage.terminals.close(info.id);
   if (state.terminalId === info.id) show("home", { terminalId: "", split: false });
 }
@@ -223,20 +353,85 @@ export function closeOpenSession(session: { id: string; agent: Agent; cwd: strin
     closeTerminal(live);
     return;
   }
-  if (!confirm("删除这个会话？之后可以从历史里续接。")) return;
+  if (!confirm("删除这个会话？之后可以从项目回收站续接。")) return;
   window.cage.terminals.closeSession(session.id);
   void refresh();
 }
 
-export async function addProject(): Promise<void> {
+/** 彻底删除回收站里的会话，连虚拟机内的对话一起去掉。 */
+export async function purgeSessions(ids: string[], confirmText: string): Promise<void> {
+  if (!ids.length) return;
+  if (!confirm(confirmText)) return;
+  await act(async () => {
+    const result = await post<{ purged: string[]; warnings: string[] }>("/sessions/purge", { ids });
+    if (result.warnings.length) toast(result.warnings[0]!);
+  });
+}
+
+const treeOf = (config: Status["config"]): ProjectTreeNode[] => syncProjectTree(config.projectTree, config.workspaces);
+
+function currentProjectTree(): ProjectTreeNode[] {
+  return treeOf(state.status!.config);
+}
+
+/** 按最新配置改写项目分组；改写抛出的错误同样弹提示。 */
+async function saveProjectTree(change: (tree: ProjectTreeNode[]) => ProjectTreeNode[]): Promise<void> {
+  await act(() => editConfig((config) => ({ workspaces: config.workspaces, projectTree: change(treeOf(config)) })));
+}
+
+export async function addProject(groupId?: string): Promise<void> {
   const dir = await window.cage.pickDirectory();
   if (!dir || !state.status) return;
-  await act(() => putConfig({ workspaces: [...state.status!.config.workspaces, dir] }));
+  await act(() =>
+    editConfig((config) => ({ workspaces: [...config.workspaces, dir], projectTree: insertProject(treeOf(config), dir, groupId) })),
+  );
+}
+
+export async function createProjectGroup(parentId?: string): Promise<void> {
+  if (!state.status) return;
+  const name = await askText(parentId ? "新建子分组" : "新建分组", "分组名称", "", PROJECT_GROUP_NAME_MAX);
+  if (!name) return;
+  await saveProjectTree((tree) => addProjectGroup(tree, name, parentId));
+}
+
+export async function renameProjectGroupById(id: string, current: string): Promise<void> {
+  if (!state.status) return;
+  const name = await askText("重命名分组", "分组名称", current, PROJECT_GROUP_NAME_MAX);
+  if (!name || name === current) return;
+  await saveProjectTree((tree) => renameProjectGroup(tree, id, name));
+}
+
+export async function renameProjectAlias(path: string): Promise<void> {
+  if (!state.status) return;
+  const current = projectAliasOf(currentProjectTree(), path);
+  const name = await askText("修改项目别名", "留空则使用目录名", current, PROJECT_ALIAS_MAX, true);
+  if (name === undefined || name === current) return;
+  await saveProjectTree((tree) => setProjectAlias(tree, path, name));
+}
+
+export function dissolveProjectGroup(id: string, name: string): void {
+  if (!state.status || !confirm(`解散分组「${name}」？里面的项目和子分组会回到上一层，不会删除任何文件。`)) return;
+  void saveProjectTree((tree) => removeProjectGroup(tree, id));
+}
+
+export function assignProjectGroup(path: string, groupId?: string): void {
+  if (!state.status) return;
+  void saveProjectTree((tree) => moveProjectToGroup(tree, path, groupId));
+}
+
+export function moveProjectFolder(id: string, parentId?: string): void {
+  if (!state.status) return;
+  void saveProjectTree((tree) => moveGroupToParent(tree, id, parentId));
+}
+
+export function projectGroupChoices(): { id?: string; label: string }[] {
+  if (!state.status) return [{ label: "未分组" }];
+  return [{ label: "未分组" }, ...listProjectGroups(currentProjectTree()).map((item) => ({ id: item.id, label: item.label }))];
 }
 
 export function removeProject(dir: string): void {
   if (!state.status || !confirm(`从项目列表移除 ${dir}？不会删除任何文件。`)) return;
-  void act(() => putConfig({ workspaces: state.status!.config.workspaces.filter((other) => other !== dir) }));
+  void act(() => editConfig((config) => ({ workspaces: config.workspaces.filter((other) => other !== dir) })));
 }
 
 export async function addShareRoot(): Promise<void> {
@@ -249,18 +444,18 @@ export async function addShareRoot(): Promise<void> {
   ) {
     return;
   }
-  await act(() => putConfig({ shareRoots: [...(state.status!.config.shareRoots ?? []), dir] }));
+  await act(() => editConfig((config) => ({ shareRoots: [...(config.shareRoots ?? []), dir] })));
 }
 
 export function removeShareRoot(dir: string): void {
   if (!state.status || !confirm(`不再把 ${dir} 作为共享根目录？不会删除任何文件。移除后会自动重启虚拟机以收回访问。`)) return;
-  void act(() => putConfig({ shareRoots: (state.status!.config.shareRoots ?? []).filter((other) => other !== dir) }));
+  void act(() => editConfig((config) => ({ shareRoots: (config.shareRoots ?? []).filter((other) => other !== dir) })));
 }
 
 export async function addDependency(): Promise<void> {
   const dir = await window.cage.pickDirectory();
   if (!dir || !state.status) return;
-  await act(() => putConfig({ dependencies: [...(state.status!.config.dependencies ?? []), dir] }));
+  await act(() => editConfig((config) => ({ dependencies: [...(config.dependencies ?? []), dir] })));
 }
 
 export async function addCommonDependencies(): Promise<void> {
@@ -271,10 +466,10 @@ export async function addCommonDependencies(): Promise<void> {
     toast("常见依赖目录都已添加，或本机还没有这些缓存");
     return;
   }
-  await act(() => putConfig({ dependencies: [...current, ...extra] }));
+  await act(() => editConfig((config) => ({ dependencies: [...new Set([...(config.dependencies ?? []), ...extra])] })));
 }
 
 export function removeDependency(dir: string): void {
   if (!state.status || !confirm(`不再把 ${dir} 映射进虚拟机？不会删除任何文件。`)) return;
-  void act(() => putConfig({ dependencies: (state.status!.config.dependencies ?? []).filter((other) => other !== dir) }));
+  void act(() => editConfig((config) => ({ dependencies: (config.dependencies ?? []).filter((other) => other !== dir) })));
 }

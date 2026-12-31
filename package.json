@@ -10,7 +10,7 @@
     "cage": "bin/cage.js"
   },
   "engines": {
-    "node": ">=22"
+    "node": ">=22.13"
   },
   "scripts": {
     "postinstall": "node scripts/fix-pty.cjs && node scripts/set-dev-app-name.cjs",

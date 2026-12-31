@@ -1,7 +1,10 @@
 // 账号清单与切换策略。凭据只存在虚拟机内的账号目录里，这里只记元数据。
+// 每次都从数据库读取：拿到的是快照，跨 await 后要重新读。
 import { randomBytes } from "node:crypto";
+import type { DatabaseSync } from "node:sqlite";
+import { database, transaction } from "./db";
 import { isAgent, type Agent } from "./gateway/policy";
-import { paths, readJson, writeJson } from "./paths";
+import { paths } from "./paths";
 
 export interface UsageWindow {
   name: string;
@@ -24,39 +27,55 @@ export interface Account {
   usageError?: string;
 }
 
-interface Data {
-  accounts: Account[];
-  current: Partial<Record<Agent, string>>;
-}
-
 export const DEFAULT_COOLDOWN_MS = 60 * 60_000;
 
+function insert(db: DatabaseSync, account: Account): void {
+  db.prepare("INSERT INTO accounts (id, agent, name, data) VALUES (?, ?, ?, ?)").run(account.id, account.agent, account.name, JSON.stringify(account));
+}
+
+function setCurrent(db: DatabaseSync, agent: Agent, id: string): void {
+  db.prepare("INSERT INTO current_accounts (agent, account_id) VALUES (?, ?) ON CONFLICT (agent) DO UPDATE SET account_id = excluded.account_id").run(
+    agent,
+    id,
+  );
+}
+
 export class AccountStore {
-  private data: Data;
-
   constructor(
-    private file = paths.accounts,
+    private file = paths.database,
     private now: () => number = Date.now,
-  ) {
-    this.data = readJson<Data>(file, { accounts: [], current: {} });
-  }
+  ) {}
 
-  private save(): void {
-    writeJson(this.file, this.data);
+  private change<T>(task: (db: DatabaseSync) => T): T {
+    return transaction(task, this.file);
   }
 
   list(agent?: Agent): Account[] {
-    return this.data.accounts.filter((account) => !agent || account.agent === agent);
+    const db = database(this.file);
+    const rows = (
+      agent
+        ? db.prepare("SELECT data FROM accounts WHERE agent = ? ORDER BY rowid").all(agent)
+        : db.prepare("SELECT data FROM accounts ORDER BY rowid").all()
+    ) as { data: string }[];
+    return rows.map((row) => JSON.parse(row.data) as Account);
+  }
+
+  private currentId(agent: Agent): string | undefined {
+    const row = database(this.file).prepare("SELECT account_id FROM current_accounts WHERE agent = ?").get(agent) as
+      | { account_id: string }
+      | undefined;
+    return row?.account_id;
   }
 
   current(agent: Agent): Account | undefined {
-    return this.list(agent).find((account) => account.id === this.data.current[agent]);
+    const id = this.currentId(agent);
+    return this.list(agent).find((account) => account.id === id);
   }
 
   get(id: string): Account {
-    const account = this.data.accounts.find((item) => item.id === id);
-    if (!account) throw new Error("账号不存在");
-    return account;
+    const row = database(this.file).prepare("SELECT data FROM accounts WHERE id = ?").get(id) as { data: string } | undefined;
+    if (!row) throw new Error("账号不存在");
+    return JSON.parse(row.data) as Account;
   }
 
   find(agent: Agent, nameOrId: string): Account | undefined {
@@ -67,31 +86,44 @@ export class AccountStore {
     if (!isAgent(agent)) throw new Error("账号类型必须是 claude、cursor 或 codex");
     const trimmed = name.trim();
     if (!trimmed || trimmed.length > 40) throw new Error("账号名称应为 1-40 个字符");
-    if (this.find(agent, trimmed)) throw new Error(`账号 ${trimmed} 已存在`);
-    const account: Account = { id: `a${randomBytes(6).toString("hex")}`, agent, name: trimmed, createdAt: this.now(), loggedIn: false };
-    this.data.accounts.push(account);
-    this.data.current[agent] ??= account.id;
-    this.save();
-    return account;
+    return this.change((db) => {
+      if (this.find(agent, trimmed)) throw new Error(`账号 ${trimmed} 已存在`);
+      const account: Account = { id: `a${randomBytes(6).toString("hex")}`, agent, name: trimmed, createdAt: this.now(), loggedIn: false };
+      insert(db, account);
+      if (!this.currentId(agent)) setCurrent(db, agent, account.id);
+      return account;
+    });
+  }
+
+  /** 导入旧数据。 */
+  restore(accounts: Account[], current: Partial<Record<Agent, string>>): void {
+    this.change((db) => {
+      for (const account of accounts) insert(db, account);
+      for (const [agent, id] of Object.entries(current)) if (id) setCurrent(db, agent as Agent, id);
+    });
   }
 
   remove(id: string): void {
-    const account = this.get(id);
-    this.data.accounts = this.data.accounts.filter((item) => item.id !== id);
-    if (this.data.current[account.agent] === id) this.data.current[account.agent] = this.list(account.agent)[0]?.id;
-    this.save();
+    this.change((db) => {
+      const account = this.get(id);
+      db.prepare("DELETE FROM accounts WHERE id = ?").run(id);
+      if (this.currentId(account.agent) !== id) return;
+      const next = this.list(account.agent)[0]?.id;
+      if (next) setCurrent(db, account.agent, next);
+      else db.prepare("DELETE FROM current_accounts WHERE agent = ?").run(account.agent);
+    });
   }
 
   use(id: string): void {
-    const account = this.get(id);
-    this.data.current[account.agent] = id;
-    this.save();
+    this.change((db) => setCurrent(db, this.get(id).agent, id));
   }
 
   update(id: string, patch: Partial<Omit<Account, "id" | "agent">>): Account {
-    const account = Object.assign(this.get(id), patch);
-    this.save();
-    return account;
+    return this.change((db) => {
+      const account: Account = { ...this.get(id), ...patch };
+      db.prepare("UPDATE accounts SET name = ?, data = ? WHERE id = ?").run(account.name, JSON.stringify(account), id);
+      return account;
+    });
   }
 
   markLimited(id: string, resetAt: number | null): void {
@@ -111,12 +143,14 @@ export class AccountStore {
 
   /** 可尝试的账号：当前账号优先，其余按添加顺序；跳过未登录、冷却中和同身份的账号。 */
   candidates(agent: Agent, exclude: string[] = []): Account[] {
-    const excluded = exclude.map((id) => this.data.accounts.find((item) => item.id === id)).filter((item) => !!item);
+    const all = this.list();
+    const excluded = exclude.map((id) => all.find((item) => item.id === id)).filter((item) => !!item);
     const identities = new Set(excluded.map((item) => item.identity).filter(Boolean));
-    const usable = this.list(agent).filter(
-      (item) => item.loggedIn && !this.cooling(item) && !exclude.includes(item.id) && !(item.identity && identities.has(item.identity)),
+    const usable = all.filter(
+      (item) =>
+        item.agent === agent && item.loggedIn && !this.cooling(item) && !exclude.includes(item.id) && !(item.identity && identities.has(item.identity)),
     );
-    const current = this.data.current[agent];
+    const current = this.currentId(agent);
     return usable.sort((a, b) => Number(b.id === current) - Number(a.id === current));
   }
 
