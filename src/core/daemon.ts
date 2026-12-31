@@ -53,7 +53,7 @@ import { KeyedLock } from "./keyedLock";
 import { formatLogTime } from "./logTime";
 import { cleanTmp, ensureDirs, paths } from "./paths";
 import { PortForwarder, type PortForwarderLike } from "./ports";
-import { ACTION_TITLE, actionFlags, actionPrompt, isDeployAction, isQuickAction, type QuickAction } from "./quickActions";
+import { actionFlags, actionPrompt, isDeployAction, isQuickAction, sessionTitle, type QuickAction } from "./quickActions";
 import { isSessionCli, SessionStore, type LimitWait, type SessionCli, type SessionRecord } from "./sessions";
 import type { PurgeResult } from "../guest/purge";
 import { envAgentArgs } from "./toolchain/prompt";
@@ -1561,9 +1561,14 @@ export class Daemon extends EventEmitter {
       chain = record.chainId || record.id;
       const previousAccount = this.accountSwitchFrom.get(record.id) || record.accountId;
       this.accountSwitchFrom.delete(record.id);
+      // 各部署目标共用一个会话：续接时带上这次的部署指令。
+      const followUp = isDeployAction(request.action) ? [actionPrompt(request.action, this.config.hostBridge.hostBuild)] : [];
       // Codex 不能预先指定 ID，续接靠真实 nativeId；拿不到就开新会话。
-      if (record.agent === "codex") resume = !!record.nativeId;
-      else args = ["--resume", record.id, ...args];
+      if (record.agent === "codex") {
+        resume = !!record.nativeId && !followUp.length;
+        // 虚拟机端的续接模式会去掉提示词，带指令时直接给出 resume 子命令。
+        if (followUp.length) args = [...(record.nativeId ? ["resume", record.nativeId] : []), ...args, ...followUp];
+      } else args = ["--resume", record.id, ...args, ...followUp];
       transaction(() => {
         this.accounts.use(account.id);
         this.sessions.update(sessionId, { accountId: account.id, open: true, chainId: chain, limitWait: undefined });
@@ -1581,7 +1586,7 @@ export class Daemon extends EventEmitter {
         agent: request.agent,
         cli: this.sessionCli(request),
         cwd,
-        title: action ? ACTION_TITLE[action] : "",
+        title: action ? sessionTitle(action) : "",
         ...(action ? { action, titleLocked: true } : {}),
         accountId: account.id,
         chainId: chain,

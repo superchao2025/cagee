@@ -2,7 +2,7 @@
 import type { Status } from "../core/daemon";
 import { AGENTS, type Agent } from "../core/gateway/agents";
 import type { EnvInfo } from "../core/toolchain/service";
-import { dropdown, h, heading, toast } from "./dom";
+import { askConfirm, dropdown, h, heading, toast } from "./dom";
 import { loadModels, modelChoices, modelsError, modelsLoading, modelsStamp } from "./models";
 import { act, agentName, changed, post, putConfig } from "./store";
 
@@ -37,10 +37,13 @@ const muted = (textContent: string) => h("p", { class: "muted", textContent });
 
 const label = (item: { name: string; version: string }) => [item.name, item.version].filter(Boolean).join(" ");
 
-const scan = () =>
-  void act(async () => {
-    await post("/env/scan");
-    loadEnvInfo(true);
+const scan = (agent: Agent) =>
+  void askConfirm("重新扫描本机环境", [`会启动 ${agentName[agent]} 在虚拟机里扫描这台 Mac 的编译环境。`], "开始扫描").then((ok) => {
+    if (!ok) return;
+    void act(async () => {
+      await post("/env/scan");
+      loadEnvInfo(true);
+    });
   });
 
 function toolRow(item: EnvInfo["tools"][number]): HTMLElement {
@@ -106,7 +109,7 @@ export function envCard(status: Status): HTMLElement {
       h("span", {
         textContent: info?.scannedAt ? `最近一次扫描：${new Date(info.scannedAt).toLocaleString()}` : "还没有完整扫描过本机环境",
       }),
-      h("button", { type: "button", textContent: info?.running ? "扫描中" : "重新扫描", disabled: !!info?.running, onclick: scan }),
+      h("button", { type: "button", textContent: info?.running ? "扫描中" : "重新扫描", disabled: !!info?.running, onclick: () => scan(currentAgent) }),
     ),
     info?.running && info.message ? muted(info.message) : false,
     info?.error ? h("div", { class: "error", textContent: info.error }) : false,

@@ -1,7 +1,7 @@
 // 界面状态与操作：侧栏和各页面都经由这里读写。
 import { CONFIG_CONFLICT, CONFIG_RETRIES } from "../core/configRevision";
 import type { LimitChoice, Status } from "../core/daemon";
-import type { Agent } from "../core/gateway/agents";
+import { AGENTS, type Agent } from "../core/gateway/agents";
 import {
   addProjectGroup,
   insertProject,
@@ -17,10 +17,10 @@ import {
   syncProjectTree,
   type ProjectTreeNode,
 } from "../core/projectGroups";
-import { ACTION_AGAIN, ACTION_TITLE, isDeployAction, quickTaskOf, type QuickAction } from "../core/quickActions";
+import { ACTION_TITLE, followUpInput, isDeployAction, LOW_MODEL, quickTaskOf, resolveQuickAgent, type DeployAction, type QuickAction } from "../core/quickActions";
 import type { SessionCli } from "../core/sessions";
 import type { TerminalInfo } from "../main/terminals";
-import { askText, dialog, h, toast } from "./dom";
+import { askConfirm, askText, toast } from "./dom";
 
 export type View = "home" | "terminal" | "browser" | "files" | "network" | "vm" | "settings";
 export type SettingsTab = "claude" | "cursor" | "codex" | "network" | "session" | "quick" | "projects" | "dependencies" | "devices" | "vm";
@@ -218,9 +218,13 @@ export function resumeEndedSession(info: TerminalInfo): void {
     return;
   }
   show("terminal", { terminalId: info.id, split: false });
-  void window.cage.terminals.reconnect(info.id).then((ok) => {
-    if (!ok) toast("这个会话当前不能续接");
-  }).catch((err: Error) => toast(err.message));
+  // 先切过去让用户看到之前的输出，确认后才重新启动 CLI。
+  const title = displaySessionTitle(info.sessionId, info.title);
+  void askConfirm("续接会话", [...(title ? [`会话：${title}`] : []), `项目：${info.cwd}`, `会启动 ${toolName(info.agent, info.cli)} 续接这个会话。`], "续接")
+    .then(async (ok) => {
+      if (ok && !(await window.cage.terminals.reconnect(info.id))) toast("这个会话当前不能续接");
+    })
+    .catch((err: Error) => toast(err.message));
 }
 
 export function openSession(agent: Agent, cwd: string, resume?: string, from?: string, cli?: SessionCli): void {
@@ -238,7 +242,13 @@ export function openSession(agent: Agent, cwd: string, resume?: string, from?: s
     show("settings", { settingsTab: agent });
     return;
   }
-  void openTerminal({ kind: "session", agent, cli: launch, cwd, resume, from });
+  const open = () => void openTerminal({ kind: "session", agent, cli: launch, cwd, resume, from });
+  // 新建会话要先在下拉菜单里选工具，不再另外确认；续接是单击即启动。
+  if (!resume) return open();
+  const lines = [...(record?.title ? [`会话：${record.title}`] : []), `项目：${cwd}`, `会启动 ${toolName(agent, launch)} 续接这个会话。`];
+  void askConfirm("续接会话", lines, "续接").then((ok) => {
+    if (ok) open();
+  });
 }
 
 const launching = new Set<string>();
@@ -246,65 +256,91 @@ const launching = new Set<string>();
 const actionSentAt = new Map<string, number>();
 const RESEND_AFTER_MS = 20_000;
 
-const ACTION_CONFIRM: Record<QuickAction, string> = {
+const ACTION_CONFIRM: Record<Exclude<QuickAction, DeployAction>, string> = {
   commit: "会提交项目里的改动，提交后再问你是否推送。",
   start: "会在后台启动项目的服务。",
-  "deploy-mac": "会构建并部署到这台 Mac。",
-  "deploy-android": "会构建并安装到 Android 真机。",
-  "deploy-android-emulator": "会构建并安装到 Android 模拟器。",
-  "deploy-ios": "会构建并安装到 iOS 真机。",
-  "deploy-ios-simulator": "会构建并安装到 iOS 模拟器。",
 };
 
-/** 快捷操作会立即开始执行，先确认。 */
-function confirmAction(action: QuickAction, cwd: string, again: boolean): Promise<boolean> {
-  const task = state.status?.config.quickTasks[quickTaskOf(action)];
-  const tool = task ? `${agentName[task.agent]}${task.model ? `（${task.model}）` : ""}` : "";
-  return new Promise((resolve) => {
-    const close = dialog(
-      ACTION_TITLE[action],
-      h(
-        "div",
-        { class: "info-text" },
-        h("p", { textContent: `项目：${cwd}` }),
-        h("p", { textContent: `${again ? "再次执行：" : ""}${ACTION_CONFIRM[action]}` }),
-        h("p", { class: "muted", textContent: `由 ${tool} 执行，过程中的命令免确认。` }),
-      ),
-      [
-        h("button", { type: "button", textContent: "取消", onclick: () => (close(), resolve(false)) }),
-        h("button", { type: "button", class: "primary", textContent: "开始", onclick: () => (close(), resolve(true)) }),
-      ],
-      () => resolve(false),
-    );
-  });
+const hasLogin = (agent: Agent): boolean => !!state.status?.accounts.some((item) => item.agent === agent && item.loggedIn);
+
+/** 快捷任务能直接用的工具：已登录、已安装、目标域名没有被拦。 */
+const quickUsable = (agent: Agent): boolean => hasLogin(agent) && agentInstalled(agent) && !state.status?.blocked?.[agent];
+
+/** 提交和启动单击即执行，先确认；部署要先在下拉菜单里选目标，不再确认。 */
+function confirmAction(action: QuickAction, cwd: string, agent: Agent, again: boolean): Promise<boolean> {
+  const setting = state.status!.config.quickTasks[quickTaskOf(action)];
+  if (isDeployAction(action)) {
+    if (setting.agent !== agent) toast(`配置的 ${agentName[setting.agent]} 在这台机器上不可用，改用 ${agentName[agent]} 部署`);
+    return Promise.resolve(true);
+  }
+  const model = setting.agent === agent ? setting.model : LOW_MODEL[agent];
+  const tool = `${agentName[agent]}${model ? `（${model}）` : ""}`;
+  return askConfirm(
+    ACTION_TITLE[action],
+    [
+      `项目：${cwd}`,
+      `${again ? "再次执行：" : ""}${ACTION_CONFIRM[action]}`,
+      ...(setting.agent === agent ? [] : [`配置的 ${agentName[setting.agent]} 在这台机器上不可用，改用下面的工具。`]),
+      `由 ${tool} 执行，过程中的命令免确认。`,
+    ],
+    "开始",
+  );
 }
 
-/** 项目快捷按钮：已有运行中的同类会话就切过去，空闲的提交、部署会话确认后再发一次指令；否则确认后新开一个。 */
+const actionOf = (info: TerminalInfo): QuickAction | undefined =>
+  info.action ?? state.status?.sessions.find((item) => item.id === info.sessionId)?.action;
+
+/**
+ * 把部署续接到这个项目已结束的部署会话里；没有可续接的返回 false。
+ * 列表里已结束的旧终端先移掉，避免同一个会话出现两行。
+ */
+async function resumeDeploy(action: QuickAction, cwd: string, agent: Agent, key: string): Promise<boolean> {
+  const record = state.status?.sessions
+    .filter((item) => item.open !== false && item.cwd === cwd && item.agent === agent && isDeployAction(item.action))
+    .sort((a, b) => b.updatedAt - a.updatedAt)[0];
+  if (!record) return false;
+  for (const info of state.terminals.filter((item) => item.kind === "session" && item.sessionId === record.id)) {
+    window.cage.terminals.release(info.id);
+  }
+  actionSentAt.set(key, Date.now());
+  await openTerminal({ kind: "session", agent, cli: record.cli, cwd, resume: record.id, action });
+  return true;
+}
+
+/**
+ * 项目快捷按钮：已有运行中的同类会话就切过去，空闲的再发一次指令；否则新开一个。
+ * 各部署目标算同一类，一个项目的部署都在一个会话里，部署中不能再发起。
+ */
 export async function runAction(action: QuickAction, cwd: string): Promise<void> {
   if (isDeployAction(action) && state.status && !state.status.config.hostBridge.hostBuild) {
     toast("部署需要先开启“在 Mac 上编译和安装”");
     show("settings", { settingsTab: "devices" });
     return;
   }
-  const key = `${action}\n${cwd}`;
-  const agent = state.status?.config.quickTasks[quickTaskOf(action)].agent;
+  if (!state.status) {
+    toast("守护进程未连接");
+    return;
+  }
+  const task = quickTaskOf(action);
+  const key = `${task}\n${cwd}`;
+  const configured = state.status.config.quickTasks[task].agent;
+  const agent = resolveQuickAgent(configured, quickUsable);
+  const active = state.terminals.filter((t) => {
+    const other = actionOf(t);
+    return t.kind === "session" && t.running && t.cwd === cwd && !!other && quickTaskOf(other) === task;
+  });
+  const working = active.find((t) => t.busy || t.limit || t.limitWait);
   // 设置里换过工具后，空闲的旧会话不再复用。
-  const running = state.terminals.find(
-    (t) =>
-      t.kind === "session" &&
-      t.running &&
-      (t.busy || t.agent === agent) &&
-      t.cwd === cwd &&
-      (t.action ?? state.status?.sessions.find((item) => item.id === t.sessionId)?.action) === action,
-  );
+  const running = working ?? active.find((t) => t.agent === agent);
   if (running) {
     show("terminal", { terminalId: running.id, split: false });
-    const idle = !running.busy && !running.limit && !running.limitWait;
-    const again = ACTION_AGAIN[action];
-    if (!again || !idle || Date.now() - (actionSentAt.get(key) ?? 0) < RESEND_AFTER_MS) return;
-    if (!(await confirmAction(action, cwd, true))) return;
+    if (working || Date.now() - (actionSentAt.get(key) ?? 0) < RESEND_AFTER_MS) {
+      toast(task === "deploy" ? "正在部署，完成后才能重新部署" : `“${ACTION_TITLE[action]}”的会话还在进行中，已切换过去`);
+      return;
+    }
+    if (!(await confirmAction(action, cwd, running.agent, true))) return;
     actionSentAt.set(key, Date.now());
-    window.cage.terminals.input(running.id, again);
+    window.cage.terminals.input(running.id, followUpInput(action, state.status.config.hostBridge.hostBuild));
     // 文本和回车分开发送，避免被当成粘贴。
     await new Promise((resolve) => setTimeout(resolve, 200));
     window.cage.terminals.input(running.id, "\r");
@@ -312,18 +348,22 @@ export async function runAction(action: QuickAction, cwd: string): Promise<void>
   }
   if (launching.has(key)) return;
   if (!agent) {
-    toast("守护进程未连接");
+    // 有登录过的工具时，说明它具体卡在哪一步。
+    const loggedIn = AGENTS.find(hasLogin);
+    if (loggedIn) requireOpen(loggedIn);
+    else {
+      toast("快捷任务需要至少一个已登录的工具账号，请先添加并登录");
+      show("settings", { settingsTab: AGENTS.find(agentInstalled) ?? configured });
+    }
     return;
   }
   if (!requireOpen(agent)) return;
-  if (!state.status?.accounts.some((item) => item.agent === agent && item.loggedIn)) {
-    toast(`快捷任务配置的是 ${agentName[agent]}，还没有已登录的账号。请登录，或在“设置 → 快捷任务”里换一个工具`);
-    show("settings", { settingsTab: agent });
-    return;
-  }
+  if (!(await confirmAction(action, cwd, agent, false))) return;
+  // 确认框被别的对话框顶掉时不会返回结果，所以到这里才占位。
+  if (launching.has(key)) return;
   launching.add(key);
   try {
-    if (!(await confirmAction(action, cwd, false))) return;
+    if (task === "deploy" && (await resumeDeploy(action, cwd, agent, key))) return;
     actionSentAt.set(key, Date.now());
     await openTerminal({ kind: "session", agent, cli: agent === "cursor" ? "cursor" : undefined, cwd, action });
   } finally {
@@ -356,7 +396,8 @@ export function openLogin(agent: Agent, account: string, cli?: SessionCli): void
 }
 
 export function closeTerminal(info: TerminalInfo): void {
-  if (info.running && !confirm(info.kind === "login" ? "结束登录流程？" : "删除这个会话？之后可以从项目回收站续接。")) return;
+  // 已结束的会话删除同样要确认；只有已结束的登录记录直接移除。
+  if ((info.running || info.kind === "session") && !confirm(info.kind === "login" ? "结束登录流程？" : "删除这个会话？之后可以从项目回收站续接。")) return;
   window.cage.terminals.close(info.id);
   if (state.terminalId === info.id) show("home", { terminalId: "", split: false });
 }

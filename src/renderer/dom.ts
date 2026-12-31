@@ -286,6 +286,25 @@ export function dialog(title: string, body: HTMLElement, actions: HTMLElement[],
   return close;
 }
 
+/** 二次确认框；取消返回 false。 */
+export function askConfirm(title: string, lines: string[], confirmText: string): Promise<boolean> {
+  return new Promise((resolve) => {
+    const finish = (ok: boolean) => {
+      close();
+      resolve(ok);
+    };
+    const close = dialog(
+      title,
+      h("div", { class: "info-text" }, ...lines.map((textContent) => h("p", { textContent }))),
+      [
+        h("button", { type: "button", textContent: "取消", onclick: () => finish(false) }),
+        h("button", { type: "button", class: "primary", textContent: confirmText, onclick: () => finish(true) }),
+      ],
+      () => resolve(false),
+    );
+  });
+}
+
 /** 弹出输入框，取消时返回 undefined。allowEmpty 时确定且留空返回空字符串。 */
 export function askText(title: string, placeholder: string, value = "", maxLength = 40, allowEmpty = false): Promise<string | undefined> {
   return new Promise((resolve) => {

@@ -7,14 +7,15 @@ import { AGENTS } from "../src/core/gateway/policy";
 import { ensureDirs } from "../src/core/paths";
 import { NoopPortForwarder } from "../src/core/ports";
 import {
-  ACTION_AGAIN,
   ACTION_TITLE,
   actionFlags,
   actionPrompt,
   defaultQuickTasks,
   DEPLOY_ACTIONS,
+  followUpInput,
   isQuickAction,
   LOW_MODEL,
+  resolveQuickAgent,
   scriptPath,
   type QuickAction,
 } from "../src/core/quickActions";
@@ -44,7 +45,7 @@ describe("快捷操作的启动参数", () => {
   it("推送方式跟随在 Mac 上编译的开关", () => {
     expect(actionPrompt("commit", true)).toContain("mac git push");
     expect(actionPrompt("commit", false)).not.toContain("mac git push");
-    expect(Object.values(ACTION_AGAIN).some((text) => text.includes("\n"))).toBe(false);
+    for (const action of Object.keys(ACTION_TITLE) as QuickAction[]) expect(followUpInput(action, true)).not.toContain("\n");
   });
 
   it("每个动作复用自己的脚本，报错才修改", () => {
@@ -54,10 +55,15 @@ describe("快捷操作的启动参数", () => {
       expect(prompt).toContain("执行成功时不要改脚本");
       expect(prompt).toContain("修改脚本后重跑");
       expect(prompt).toContain("退出码 2");
-      const again = ACTION_AGAIN[action];
-      if (again) expect(again).toContain(scriptPath(action));
+      expect(followUpInput(action, true)).toContain(scriptPath(action));
     }
-    for (const action of DEPLOY_ACTIONS) expect(ACTION_AGAIN[action]).toBeDefined();
+  });
+
+  it("配置的工具不可用时换一个可用的", () => {
+    expect(resolveQuickAgent("codex", () => true)).toBe("codex");
+    expect(resolveQuickAgent("codex", (agent) => agent === "cursor")).toBe("cursor");
+    expect(resolveQuickAgent("cursor", (agent) => agent !== "cursor")).toBe("codex");
+    expect(resolveQuickAgent("codex", () => false)).toBeUndefined();
   });
 
   it("没开启在 Mac 上编译时，脚本约定里不出现 Mac 脚本", () => {
@@ -147,6 +153,16 @@ describe("快捷操作会话", () => {
   it("没开启在 Mac 上编译时拒绝部署", async () => {
     await expect(daemon.startSession({ agent: "claude", cwd: workspace, args: [], action: "deploy-ios" })).rejects.toThrow(/在 Mac 上编译和安装/);
     expect(daemon.sessions.list()).toEqual([]);
+  });
+
+  it("部署会话续接时带上新目标的指令，标题不带目标", async () => {
+    daemon.config.hostBridge.hostBuild = true;
+    const run = await daemon.startSession({ agent: "claude", cwd: workspace, args: [], action: "deploy-mac" });
+    expect(daemon.sessions.get(run.sessionId)).toMatchObject({ action: "deploy-mac", title: "部署" });
+
+    const resumed = await daemon.startSession({ agent: "claude", cwd: workspace, args: [], resume: run.sessionId, action: "deploy-ios" });
+    expect(resumed.sessionId).toBe(run.sessionId);
+    expect(argsOf(resumed).slice(-3)).toEqual(["--resume", run.sessionId, actionPrompt("deploy-ios", true)]);
   });
 
   it("可以单独修改一项快捷任务，拒绝无效的模型名", async () => {

@@ -57,16 +57,18 @@ export function scriptPath(action: QuickAction): string {
   return `.cagee/scripts/${action}.sh`;
 }
 
-/** 会话还开着且空闲时再次点击，直接发给它的话。终端里输入，必须是单行；没有的动作只切到会话。 */
-export const ACTION_AGAIN: Partial<Record<QuickAction, string>> = {
+/** 提交、启动会话还开着且空闲时再次点击，确认后发给它的话。终端里输入，必须是单行。 */
+export const ACTION_AGAIN: Record<Exclude<QuickAction, DeployAction>, string> = {
   commit: `再执行一次提交代码：用 ${scriptPath("commit")} 查看当前改动并按之前的要求提交（没有脚本就先写好），脚本报错才检查并修改脚本，提交后再问我是否推送。`,
-  ...Object.fromEntries(
-    DEPLOY_ACTIONS.map((action) => [
-      action,
-      `再部署一次：直接执行 bash ${scriptPath(action)} 部署到同一目标（没有脚本就先写好），脚本报错才检查代码并修改脚本，完成后汇报结果。`,
-    ]),
-  ),
+  start: `再启动一次所有服务：直接执行 bash ${scriptPath("start")}（没有脚本就先写好），已经在运行的服务不要重复启动，脚本报错才检查代码并修改脚本，完成后汇报结果。`,
 };
+
+/** 配置的工具在这台机器上不可用（没安装、没登录等）时按这个顺序换一个。 */
+const FALLBACK_AGENTS: Agent[] = ["codex", "claude", "cursor"];
+
+export function resolveQuickAgent(configured: Agent, usable: (agent: Agent) => boolean): Agent | undefined {
+  return [configured, ...FALLBACK_AGENTS].find(usable);
+}
 
 export function isQuickAction(value: unknown): value is QuickAction {
   return typeof value === "string" && Object.hasOwn(ACTION_TITLE, value);
@@ -189,4 +191,14 @@ function deployPrompt(action: DeployAction): string {
 export function actionPrompt(action: QuickAction, hostBuild: boolean): string {
   if (isDeployAction(action)) return deployPrompt(action);
   return action === "commit" ? commitPrompt(hostBuild) : startPrompt(hostBuild);
+}
+
+/** 发进已打开会话的单行指令。各部署目标共用一个会话，目标可能换了，所以带上完整要求。 */
+export function followUpInput(action: QuickAction, hostBuild: boolean): string {
+  return isDeployAction(action) ? deployPrompt(action).replace(/\n/g, " ") : ACTION_AGAIN[action];
+}
+
+/** 快捷会话的标题。部署目标会变，标题不带目标。 */
+export function sessionTitle(action: QuickAction): string {
+  return isDeployAction(action) ? "部署" : ACTION_TITLE[action];
 }

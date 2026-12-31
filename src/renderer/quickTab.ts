@@ -51,7 +51,7 @@ export function quickTab(status: Status): HTMLElement {
     { class: "card settings-form" },
     heading(
       "快捷任务",
-      "项目行上的提交代码、启动所有服务和部署按钮用这里的工具和模型。模型列表由对应工具的 CLI 读取。换工具时会改用该工具的低档模型；列表里没有时改用 CLI 返回的第一项。已经开着的会话沿用原来的模型。",
+      "项目行上的提交代码、启动所有服务和部署按钮用这里的工具和模型。选的工具在这台机器上没安装或没登录时，会自动改用另一个已登录的工具（低档模型）。模型列表由对应工具的 CLI 读取。换工具时会改用该工具的低档模型；列表里没有时改用 CLI 返回的第一项。已经开着的会话沿用原来的模型。",
     ),
     ...QUICK_TASKS.map(([task, label]) => taskRow(status, task, label)),
   );
