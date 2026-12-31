@@ -204,7 +204,11 @@ function row(options: {
 }
 
 function liveRow(info: TerminalInfo): HTMLElement {
-  const fallback = info.kind === "login" ? `登录 ${info.account}` : `新会话${info.account ? ` · ${info.account}` : ""}`;
+  const fallback = info.mcpServer
+    ? `授权 ${info.mcpServer}`
+    : info.kind === "login"
+      ? `登录 ${info.account}`
+      : `新会话${info.account ? ` · ${info.account}` : ""}`;
   return row({
     label: displaySessionTitle(info.sessionId, info.title) || fallback,
     agent: info.agent,
@@ -219,7 +223,7 @@ function liveRow(info: TerminalInfo): HTMLElement {
       }
       menu(
         event.currentTarget as HTMLElement,
-        [{ label: info.kind === "login" ? "结束登录" : "删除会话", action: () => closeTerminal(info) }],
+        [{ label: info.mcpServer ? "结束授权" : info.kind === "login" ? "结束登录" : "删除会话", action: () => closeTerminal(info) }],
         false,
         false,
         { x: event.clientX, y: event.clientY },

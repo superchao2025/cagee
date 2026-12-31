@@ -18,7 +18,7 @@ import {
 } from "../core/files";
 import { paths } from "../core/paths";
 import { sshExec } from "../core/vm/ssh";
-import { clipboardText, pasteClipboardImage, uploadPasteImage } from "./clipboardPaste";
+import { clipboardText, dropFile, pasteClipboardImage, uploadPasteImage } from "./clipboardPaste";
 import { ensureCommand, openCommand, Terminals, type TerminalRequest } from "./terminals";
 import { startVncProxy } from "./vnc";
 
@@ -124,6 +124,11 @@ function registerIpc(): void {
   ipcMain.handle("clipboard-upload-image", (_event, data: ArrayBuffer, ext?: string) =>
     uploadPasteImage(Buffer.from(data), String(ext ?? ".png")),
   );
+  // 只认虚拟机实际挂载的目录；刚添加、尚未挂载的项目按目录外处理。
+  ipcMain.handle("drop-file", async (_event, file: string) => {
+    const status = await request<Status>("GET", "/status");
+    return dropFile(String(file ?? ""), status.vm.workspaces);
+  });
   ipcMain.handle("files-relative", async (_event, file: string) => relativeWorkspacePath(String(file ?? ""), await workspaceRoots()));
   ipcMain.handle("files-duplicate", async (_event, file: string) => duplicateWorkspacePath(String(file ?? ""), await workspaceRoots()));
   ipcMain.handle("files-rename", async (_event, file: string, name: string) =>

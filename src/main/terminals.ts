@@ -30,6 +30,8 @@ export interface TerminalRequest {
   waitLimit?: boolean;
   /** 登录时的账号名称。 */
   account?: string;
+  /** kind 为 login 且有值时，给这个 MCP 服务做 OAuth 授权。 */
+  mcpServer?: string;
   cols: number;
   rows: number;
 }
@@ -44,6 +46,7 @@ export interface TerminalInfo {
   sessionId: string;
   account: string;
   accountId: string;
+  mcpServer?: string;
   title: string;
   running: boolean;
   /** CLI 正在执行当前回合。 */
@@ -154,6 +157,7 @@ export class Terminals {
       sessionId: request.resume ?? request.continue?.sessionId ?? request.from ?? "",
       account: request.account ?? "",
       accountId: "",
+      mcpServer: request.mcpServer,
       title: "",
       running: true,
       busy: false,
@@ -214,8 +218,12 @@ export class Terminals {
   /** 会话已结束时重新接入；保留原终端输出。 */
   reconnect(id: string): boolean {
     const item = this.items.get(id);
-    if (!item || item.info.kind !== "session" || (item.info.running && !item.rebinding)) return false;
+    if (!item || item.info.kind !== "session" || item.info.running) return false;
     const switching = item.rebinding;
+    // 旧循环已经退出；不清掉的话，新循环在启动 CLI 前就会退出并再次续接。
+    item.rebinding = false;
+    // CLI 启动前账号未定。留着旧账号会被定时的账号比对当成又切换了一次。
+    item.info.accountId = "";
     item.closed = false;
     item.abortWait = undefined;
     item.info.running = true;
@@ -465,7 +473,7 @@ export class Terminals {
       item.info.limit = null;
       item.info.limitWait = false;
       this.clearIdle(item);
-      this.note(item, request.kind === "login" ? (code === 0 ? "登录完成" : `登录未完成（退出码 ${code}）`) : `会话已结束（退出码 ${code}）`);
+      this.note(item, request.kind === "login" ? `${request.mcpServer ? "授权" : "登录"}${code === 0 ? "完成" : `未完成（退出码 ${code}）`}` : `会话已结束（退出码 ${code}）`);
       this.changed();
       return;
     }
@@ -491,6 +499,16 @@ export class Terminals {
   }
 
   private async login(item: Terminal, request: TerminalRequest): Promise<number> {
+    if (request.mcpServer) {
+      // 授权页由工具自己在虚拟机浏览器里打开，回调也落在虚拟机里。
+      const run = await this.api<{ account: { id: string; name: string }; remoteCommand: string }>("POST", "/mcp/login-command", {
+        agent: request.agent,
+        name: request.mcpServer,
+      });
+      item.info.accountId = run.account.id;
+      this.changed();
+      return this.exec(item, run.remoteCommand);
+    }
     const { account, remoteCommand } = await this.api<{ account: { id: string }; remoteCommand: string }>("POST", "/login-command", {
       agent: request.agent,
       name: request.account,

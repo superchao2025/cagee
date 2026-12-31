@@ -275,8 +275,8 @@ export class VmManager {
   }
 
   /** 按当前开关应用虚拟机内的设置，返回还需要安装的附加组件。 */
-  async applyBridge(config: Config): Promise<Extra[]> {
-    const required = requiredExtras(config.hostBridge);
+  async applyBridge(config: Config, stdioMcp = false): Promise<Extra[]> {
+    const required = requiredExtras(config.hostBridge, stdioMcp);
     const markers = await sshExec(MARKERS_COMMAND, { timeoutMs: 20_000 });
     const missing = missingExtras(required, markers);
     const script = bridgeScript({ bridge: config.hostBridge, hostHome: os.homedir(), context: sessionContext(config) });

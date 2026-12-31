@@ -23,7 +23,7 @@ import type { TerminalInfo } from "../main/terminals";
 import { askConfirm, askText, toast } from "./dom";
 
 export type View = "home" | "terminal" | "browser" | "files" | "network" | "vm" | "settings";
-export type SettingsTab = "claude" | "cursor" | "codex" | "network" | "session" | "quick" | "projects" | "dependencies" | "devices" | "vm";
+export type SettingsTab = "claude" | "cursor" | "codex" | "network" | "session" | "quick" | "mcp" | "projects" | "dependencies" | "devices" | "vm";
 
 export const state = {
   status: undefined as Status | undefined,
@@ -193,7 +193,8 @@ function requireOpen(agent: Agent): boolean {
 async function openTerminal(request: Omit<TerminalRequest, "cols" | "rows">): Promise<void> {
   try {
     const id = await window.cage.terminals.open({ ...request, cols: 120, rows: 32 });
-    show("terminal", { terminalId: id, split: false });
+    // MCP 授权要同时看到终端和虚拟机浏览器。
+    show("terminal", { terminalId: id, split: !!request.mcpServer });
   } catch (err) {
     toast((err as Error).message);
   }
@@ -202,7 +203,7 @@ async function openTerminal(request: Omit<TerminalRequest, "cols" | "rows">): Pr
 /** 已结束但仍留在列表里的会话：重新接入原终端，保留之前的输出。 */
 export function resumeEndedSession(info: TerminalInfo): void {
   if (info.kind !== "session" || !info.sessionId || info.running) {
-    show("terminal", { terminalId: info.id, split: false });
+    show("terminal", { terminalId: info.id, split: !!info.mcpServer });
     return;
   }
   if (!requireOpen(info.agent)) return;
@@ -389,15 +390,34 @@ export function openContinue(choice: LimitChoice, cwd: string, sessionId: string
 export function openLogin(agent: Agent, account: string, cli?: SessionCli): void {
   if (!requireOpen(agent)) return;
   const running = state.terminals.find(
-    (t) => t.kind === "login" && t.agent === agent && t.cli === cli && t.account === account && t.running,
+    (t) => t.kind === "login" && !t.mcpServer && t.agent === agent && t.cli === cli && t.account === account && t.running,
   );
   if (running) show("terminal", { terminalId: running.id, split: false });
   else void openTerminal({ kind: "login", agent, cli, account });
 }
 
+/** 在某个工具里给 OAuth 类型的 MCP 服务授权。 */
+export function openMcpLogin(agent: Agent, mcpServer: string): void {
+  if (!requireOpen(agent)) return;
+  if (!hasLogin(agent)) {
+    toast(`请先登录一个 ${agentName[agent]} 账号`);
+    show("settings", { settingsTab: agent });
+    return;
+  }
+  const same = state.terminals.filter((t) => t.kind === "login" && t.agent === agent && t.mcpServer === mcpServer);
+  const running = same.find((t) => t.running);
+  if (running) {
+    show("terminal", { terminalId: running.id, split: true });
+    return;
+  }
+  // 上次失败留下的终端先清掉。
+  for (const info of same) window.cage.terminals.close(info.id);
+  void openTerminal({ kind: "login", agent, mcpServer });
+}
+
 export function closeTerminal(info: TerminalInfo): void {
   // 已结束的会话删除同样要确认；只有已结束的登录记录直接移除。
-  if ((info.running || info.kind === "session") && !confirm(info.kind === "login" ? "结束登录流程？" : "删除这个会话？之后可以从项目回收站续接。")) return;
+  if ((info.running || info.kind === "session") && !confirm(info.mcpServer ? "结束授权流程？" : info.kind === "login" ? "结束登录流程？" : "删除这个会话？之后可以从项目回收站续接。")) return;
   window.cage.terminals.close(info.id);
   if (state.terminalId === info.id) show("home", { terminalId: "", split: false });
 }

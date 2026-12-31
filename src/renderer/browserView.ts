@@ -12,8 +12,11 @@ let wasVisible = false;
 let awaitFullFrame = false;
 let refreshTimer: number | undefined;
 
-const loginBrowser = () =>
-  state.view === "terminal" && state.terminals.find((t) => t.id === state.terminalId)?.kind === "login";
+const loginBrowser = () => {
+  if (state.view !== "terminal") return false;
+  const info = state.terminals.find((t) => t.id === state.terminalId);
+  return info?.kind === "login" && !info.mcpServer;
+};
 
 const visible = () => state.view === "browser" || (state.view === "terminal" && state.split) || loginBrowser();
 

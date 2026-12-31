@@ -68,7 +68,7 @@ const deviceRow = (kind: "android" | "container", columns: string[], ...controls
     kind === "container" ? h("span", { class: "device-row-status" }, ...controls) : false,
   );
 
-const extraNames: Record<string, string> = { adb: "adb 客户端", docker: "Docker 客户端" };
+const extraNames: Record<string, string> = { adb: "adb 客户端", docker: "Docker 客户端", mcp: "MCP 运行环境" };
 
 function installRows(status: Status): HTMLElement | false {
   const items = Object.entries(status.vm.extras);

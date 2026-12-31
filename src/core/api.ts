@@ -49,6 +49,23 @@ export function createApi(daemon: Daemon, shutdown: () => Promise<void>): http.S
     "POST /accounts/remove": (body) => daemon.removeAccount(String(body.id)),
     "POST /accounts/use": (body) => daemon.useAccount(String(body.id)),
     "POST /accounts/usage": (body) => daemon.refreshUsage(String(body.id)),
+    "POST /mcp/save": async (body) => {
+      await daemon.saveMcp((body.server ?? {}) as Body, String(body.original ?? ""));
+      return daemon.status();
+    },
+    "POST /mcp/toggle": async (body) => {
+      await daemon.toggleMcp(String(body.name), body.enabled === true);
+      return daemon.status();
+    },
+    "POST /mcp/remove": async (body) => {
+      await daemon.removeMcp(String(body.name));
+      return daemon.status();
+    },
+    "POST /mcp/dismiss-remove": async (body) => {
+      await daemon.dismissMcpRemove(String(body.name));
+      return daemon.status();
+    },
+    "POST /mcp/login-command": (body) => daemon.mcpLoginCommand(body.agent as Agent, String(body.name)),
     "POST /login-command": (body) =>
       daemon.loginCommand(body.agent as Agent, String(body.name ?? ""), body.cli === "grok" ? "grok" : undefined),
     "POST /sessions": (body) =>

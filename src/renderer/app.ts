@@ -25,6 +25,7 @@ function title(): string {
   if (state.view !== "terminal") return titles[state.view];
   const info = state.terminals.find((t) => t.id === state.terminalId);
   if (!info) return titles.terminal;
+  if (info.mcpServer) return `授权 ${info.mcpServer}`;
   if (info.kind === "login") return "";
   return displaySessionTitle(info.sessionId, info.title) || "未命名会话";
 }
@@ -134,7 +135,8 @@ function startEditTitle(sessionId: string, current: string): void {
 function render(): void {
   const { view } = state;
   const info = state.terminals.find((t) => t.id === state.terminalId);
-  const login = view === "terminal" && info?.kind === "login";
+  // MCP 授权和账号登录不同：终端和浏览器并排显示。
+  const login = view === "terminal" && info?.kind === "login" && !info.mcpServer;
   const split = view === "terminal" && state.split && !login;
   $("content").dataset.view = login ? "browser" : split ? "split" : view;
   $("topbar").hidden = view === "files";
@@ -174,7 +176,19 @@ window.cage.terminals.subscribe((event) => {
   }
   state.terminals = event.terminals;
   const login = event.terminals.find((t) => t.id === state.terminalId && t.kind === "login" && !t.running);
-  if (login && !finishedLogins.has(login.id)) {
+  if (login?.mcpServer && !finishedLogins.has(login.id)) {
+    finishedLogins.add(login.id);
+    const done = login.exitCode === 0;
+    toast(done ? "授权完成" : "授权未完成，原因见终端输出");
+    // 失败时保留终端，方便查看输出。
+    if (done) {
+      window.cage.terminals.close(login.id);
+      show("settings", { settingsTab: "mcp", terminalId: "", split: false });
+      void refresh();
+      return;
+    }
+  }
+  if (login && !login.mcpServer && !finishedLogins.has(login.id)) {
     finishedLogins.add(login.id);
     toast(login.exitCode === 0 ? "登录完成" : "登录未完成");
     window.cage.terminals.close(login.id);

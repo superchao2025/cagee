@@ -294,17 +294,19 @@ export function trustClaudeDirs(account: string, dirs: string[]): void {
 /** 预先把项目标为 trusted，避免 Codex 每次启动都询问是否信任目录。 */
 export function trustCodexDirs(dirs: string[]): void {
   const file = path.join(root(), "shared", "codex", "config.toml");
-  fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
-  let text = fs.existsSync(file) ? fs.readFileSync(file, "utf8") : "";
-  let changed = false;
-  for (const dir of dirs) {
-    if (!dir.startsWith("/")) continue;
-    const header = `[projects.${JSON.stringify(dir)}]`;
-    if (text.includes(header)) continue;
-    text = `${text.trimEnd()}${text.trim() ? "\n\n" : ""}${header}\ntrust_level = "trusted"\n`;
-    changed = true;
-  }
-  if (changed) fs.writeFileSync(file, text, { mode: 0o600 });
+  // MCP 同步也会改写这个文件。
+  withLock(file, () => {
+    let text = fs.existsSync(file) ? fs.readFileSync(file, "utf8") : "";
+    let changed = false;
+    for (const dir of dirs) {
+      if (!dir.startsWith("/")) continue;
+      const header = `[projects.${JSON.stringify(dir)}]`;
+      if (text.includes(header)) continue;
+      text = `${text.trimEnd()}${text.trim() ? "\n\n" : ""}${header}\ntrust_level = "trusted"\n`;
+      changed = true;
+    }
+    if (changed) fs.writeFileSync(file, text, { mode: 0o600 });
+  });
 }
 
 function capture(file: string, args: string[], env: NodeJS.ProcessEnv, options: { input?: string; cwd?: string; timeoutMs: number }): Promise<string> {

@@ -46,6 +46,7 @@ import {
   state,
   type SettingsTab,
 } from "./store";
+import { mcpAttention, mcpTab, openMcpForm } from "./mcpTab";
 import { quickModelsStamp, quickTab } from "./quickTab";
 
 const button = (textContent: string, onclick: () => void, options: { class?: string; disabled?: boolean; title?: string } = {}) =>
@@ -365,6 +366,7 @@ const tabs: [SettingsTab, string][] = [
   ["network", "网络与出口"],
   ["session", "会话"],
   ["quick", "快捷任务"],
+  ["mcp", "MCP 服务"],
   ["projects", "项目"],
   ["dependencies", "依赖"],
   ["devices", "设备与 Docker"],
@@ -986,6 +988,7 @@ function settingsActions(tab: SettingsTab): HTMLElement[] {
     actions.push(button("添加依赖目录", () => void addDependency()));
     actions.push(button("添加本机常见缓存", () => void addCommonDependencies(), { class: "primary" }));
   }
+  if (tab === "mcp") actions.push(button("添加 MCP 服务", () => openMcpForm(), { class: "primary" }));
   if (tab === "devices") {
     actions.push(
       button(
@@ -1004,10 +1007,11 @@ function settingsActions(tab: SettingsTab): HTMLElement[] {
 
 export function renderSettings(): void {
   const { status, settingsTab: tab } = state;
-  keyed($("settings-tabs"), tab, () =>
+  const attention = mcpAttention(status);
+  keyed($("settings-tabs"), [tab, attention], () =>
     tabs.map(([id, label]) =>
       button(
-        label,
+        id === "mcp" && attention ? `${label}（${attention}）` : label,
         () => {
           dismissDialog();
           show("settings", { settingsTab: id });
@@ -1052,6 +1056,8 @@ export function renderSettings(): void {
   } else if (tab === "quick") {
     for (const task of Object.values(status.config.quickTasks)) loadModels(task.agent);
     keyed(body, [tab, status.config.quickTasks, quickModelsStamp(status)], () => [quickTab(status)]);
+  } else if (tab === "mcp") {
+    keyed(body, [tab, status.mcp], () => [mcpTab(status)]);
   } else if (tab === "projects") {
     keyed(body, [tab, status.config.workspaces, status.config.shareRoots, status.config.projectTree], () => [projectsTab(status)]);
   } else if (tab === "dependencies") {

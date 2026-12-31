@@ -156,6 +156,12 @@ export function sessionContext(config: Config, registry: Registry = loadRegistry
     ...buildLines(config),
     ...(config.hostBridge.hostBuild ? ["", ...toolchainLines(registry)] : []),
     ...(services.length ? ["", "## 服务与容器", "", ...services] : []),
+    "",
+    "## MCP 服务",
+    "",
+    "- MCP 服务由 cagee 统一管理。要安装时执行 cage-mcp add <名称> --url <地址>，本地命令型用 cage-mcp add <名称> -- npx -y <包名>；不要直接改各工具的配置文件。",
+    "- 添加后处于“待启用”，请让用户到 cagee 设置的“MCP 服务”页启用。需要密钥时留空（环境变量写 --env 变量名），由用户在页面里填。",
+    "- cage-mcp list 查看现有服务，cage-mcp remove <名称> 申请删除。",
     ...(custom ? ["", "## 用户的补充说明", "", custom] : []),
   ].join("\n");
 }

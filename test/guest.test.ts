@@ -136,6 +136,45 @@ describe("会话监督", () => {
     }
   });
 
+  it("切换账号后只续接一次，启动完成前不保留旧账号", async () => {
+    let calls = 0;
+    let account = "old";
+    let release = () => {};
+    let gate = Promise.resolve();
+    const api = (async (_method: string, route: string) => {
+      // 回归时会无限续接，超过上限直接让请求失败。
+      if ((calls += 1) > 20) throw new Error("请求次数过多");
+      if (route !== "/sessions") return false;
+      await gate;
+      return { agent: "cursor", runId: "r", sessionId: "s1", accountId: account, accountName: account, remoteCommand: "", chain: "s1", args: [] };
+    }) as Api;
+    let output = "";
+    const terminals = new Terminals(api, (event) => {
+      if (event.type === "data") output += event.data;
+    });
+    const launched: string[] = [];
+    const exits: ((code: number) => void)[] = [];
+    terminals["exec"] = (item) => {
+      launched.push(item.info.accountId);
+      return new Promise<number>((resolve) => exits.push(resolve));
+    };
+
+    const id = terminals.open({ kind: "session", agent: "cursor", cwd: "/p", resume: "s1", cols: 80, rows: 24 });
+    await vi.waitFor(() => expect(exits).toHaveLength(1));
+
+    account = "new";
+    gate = new Promise<void>((resolve) => (release = resolve));
+    terminals.rebind(id);
+    exits[0]!(129);
+    await vi.waitFor(() => expect(output).toContain("[cage] 正在用新账号续接"));
+    expect(terminals.list()[0]!.accountId).toBe("");
+
+    release();
+    await vi.waitFor(() => expect(exits).toHaveLength(2));
+    expect(launched).toEqual(["old", "new"]);
+    expect(output.split("[cage] 正在用新账号续接")).toHaveLength(2);
+  });
+
   it("Codex 启动时的瞬时失败会重试，正常退出不会", () => {
     expect(shouldRetrySession(1, "Error: account/read failed: account/read failed: workspace routing discovery failed (code -32603)")).toBe(true);
     expect(shouldRetrySession(1, "mkfifo: fifo '/home/cage/.cage/runs/1574.fifo' を作成できません: ファイルが存在します")).toBe(true);

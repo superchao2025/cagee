@@ -1,4 +1,4 @@
-import { contextBridge, ipcRenderer } from "electron";
+import { contextBridge, ipcRenderer, webUtils } from "electron";
 
 contextBridge.exposeInMainWorld("cage", {
   api: (method: string, route: string, body?: unknown) => ipcRenderer.invoke("api", method, route, body),
@@ -19,6 +19,12 @@ contextBridge.exposeInMainWorld("cage", {
   pasteImage: () => ipcRenderer.invoke("clipboard-paste-image"),
   clipboardText: () => ipcRenderer.invoke("clipboard-text"),
   uploadImage: (data: ArrayBuffer, ext?: string) => ipcRenderer.invoke("clipboard-upload-image", data, ext),
+  // 路径在这里从 File 对象取得，界面脚本无法指定任意的本机路径。
+  dropFile: async (file: File) => {
+    const hostPath = webUtils.getPathForFile(file);
+    if (!hostPath) throw new Error("无法读取这个文件");
+    return ipcRenderer.invoke("drop-file", hostPath);
+  },
   ensureBrowser: (accountId: string) => ipcRenderer.invoke("ensure-browser", accountId),
   openLink: (url: string, accountId: string) => ipcRenderer.invoke("open-link", url, accountId),
   openHostLink: (url: string) => ipcRenderer.invoke("open-host-link", url),

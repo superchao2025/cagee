@@ -4,7 +4,7 @@ import type { HostBridgeConfig } from "../config";
 import { SHIM_TOOLS } from "../hostBridge/build";
 import { quote } from "./ssh";
 
-export const extras = ["adb", "docker"] as const;
+export const extras = ["adb", "docker", "mcp"] as const;
 export type Extra = (typeof extras)[number];
 
 const LIB = "/usr/local/lib/cage";
@@ -12,9 +12,13 @@ export const CONTEXT_FILE = "/etc/cagee/context.md";
 /** 转到本机执行的同名命令。 */
 const MAC_BIN = `${LIB}/mac-bin`;
 
-export function requiredExtras(bridge: HostBridgeConfig): Extra[] {
-  // 本机构建开启后 adb 也在本机执行，虚拟机不用再装。
-  return extras.filter((name) => (name === "adb" ? bridge.adb && !bridge.hostBuild : bridge[name]));
+/** stdioMcp：有启用中的本地命令型 MCP 服务，需要 npx 和 uvx。 */
+export function requiredExtras(bridge: HostBridgeConfig, stdioMcp = false): Extra[] {
+  return extras.filter((name) => {
+    if (name === "mcp") return stdioMcp;
+    // 本机构建开启后 adb 也在本机执行，虚拟机不用再装。
+    return name === "adb" ? bridge.adb && !bridge.hostBuild : bridge[name];
+  });
 }
 
 /** 读出已安装标记，返回还缺的组件。 */

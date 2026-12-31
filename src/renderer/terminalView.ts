@@ -100,6 +100,31 @@ async function pasteClipboardImage(term: Terminal): Promise<boolean> {
   return true;
 }
 
+async function droppedPath(file: File): Promise<string> {
+  if (!IMAGE_DROP.test(file.name)) return window.cage.dropFile(file);
+  const ext = file.name.slice(file.name.lastIndexOf("."));
+  return window.cage.uploadImage(await file.arrayBuffer(), ext);
+}
+
+/** 按拖入顺序贴路径；单个文件失败不影响其他文件。 */
+async function pasteDroppedFiles(term: Terminal, files: File[]): Promise<void> {
+  const paths: string[] = [];
+  const failures: string[] = [];
+  for (const file of files) {
+    try {
+      paths.push(await droppedPath(file));
+    } catch (err) {
+      const reason = (err as Error).message.replace(/^Error invoking remote method '[^']+': Error: /, "");
+      failures.push(`${file.name}：${reason}`);
+    }
+  }
+  if (paths.length) {
+    term.paste(`${paths.join(" ")} `);
+    term.focus();
+  }
+  if (failures.length) toast(failures.join("；"));
+}
+
 function copyHost(text: string): void {
   if (!text) return;
   void window.cage.files.copyText(text).catch((err: Error) => toast(err.message));
@@ -203,19 +228,11 @@ function bindImagePaste(id: string, element: HTMLElement, term: Terminal): void 
   });
   element.addEventListener("drop", (event) => {
     if (!session()) return;
-    const files = [...(event.dataTransfer?.files ?? [])].filter((file) => file.type.startsWith("image/") || IMAGE_DROP.test(file.name));
+    const files = [...(event.dataTransfer?.files ?? [])];
     if (!files.length) return;
     event.preventDefault();
     event.stopPropagation();
-    void (async () => {
-      const paths: string[] = [];
-      for (const file of files) {
-        const ext = file.name.includes(".") ? file.name.slice(file.name.lastIndexOf(".")) : ".png";
-        paths.push(await window.cage.uploadImage(await file.arrayBuffer(), ext));
-      }
-      term.paste(`${paths.join(" ")} `);
-      term.focus();
-    })().catch((err: Error) => toast(err.message));
+    void pasteDroppedFiles(term, files).catch((err: Error) => toast(err.message));
   });
 }
 

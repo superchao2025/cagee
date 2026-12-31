@@ -21,6 +21,7 @@ interface CageBridge {
   pasteImage(): Promise<string | null>;
   clipboardText(): Promise<string>;
   uploadImage(data: ArrayBuffer, ext?: string): Promise<string>;
+  dropFile(file: File): Promise<string>;
   ensureBrowser(accountId: string): Promise<void>;
   openLink(url: string, accountId: string): Promise<void>;
   openHostLink(url: string): Promise<void>;

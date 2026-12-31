@@ -51,6 +51,23 @@ import { createDialer, type Dialer } from "./gateway/upstream";
 import { gitIdentityEnv } from "./gitIdentity";
 import { KeyedLock } from "./keyedLock";
 import { formatLogTime } from "./logTime";
+import { MCP_PAYLOAD } from "../guest/mcp";
+import {
+  agentCommand,
+  dismissRemove,
+  findMcp,
+  loadMcp,
+  maskMcp,
+  MCP_DOCUMENT,
+  mcpPayload,
+  readMcpInput,
+  removeServer,
+  saveServer,
+  setServerEnabled,
+  updateMcp,
+  type AgentResult,
+  type McpServer,
+} from "./mcp";
 import { cleanTmp, ensureDirs, paths } from "./paths";
 import { PortForwarder, type PortForwarderLike } from "./ports";
 import { actionFlags, actionPrompt, isDeployAction, isQuickAction, sessionTitle, type QuickAction } from "./quickActions";
@@ -100,7 +117,7 @@ export interface VmLike {
   missingComponents(): Promise<Component[]>;
   installComponent(component: Component, progress: (update: InstallUpdate) => void): Promise<void>;
   /** 应用设备与 Docker 的虚拟机内设置，返回还需安装的附加组件。 */
-  applyBridge?(config: Config): Promise<Extra[]>;
+  applyBridge?(config: Config, stdioMcp?: boolean): Promise<Extra[]>;
   installExtra?(name: Extra, progress: (update: InstallUpdate) => void): Promise<void>;
 }
 
@@ -453,6 +470,7 @@ export class Daemon extends EventEmitter {
       log: (message) => this.log(message),
       confirm: (title, detail) => this.confirm(title, detail),
       toolchain: (args, note) => this.toolchain.handle(args, note),
+      mcp: (args, cwd) => this.agentMcp(args, cwd),
     });
     // 通道启动失败只影响设备与 Docker，不能拖垮网关。
     await this.bridge.listen().catch((err: Error) => this.log(`设备与 Docker 通道启动失败：${err.message}`));
@@ -544,9 +562,10 @@ export class Daemon extends EventEmitter {
   /** 按开关设置虚拟机，记下还缺哪些附加组件。 */
   private async syncBridgeGuest(): Promise<Extra[]> {
     if (!this.vm.running || !this.vm.applyBridge) return [];
-    const missing = await this.vm.applyBridge(this.config);
+    const stdioMcp = this.needsMcpRuntime();
+    const missing = await this.vm.applyBridge(this.config, stdioMcp);
     this.extras = Object.fromEntries(
-      requiredExtras(this.config.hostBridge).map((name) => {
+      requiredExtras(this.config.hostBridge, stdioMcp).map((name) => {
         if (!missing.includes(name)) return [name, installedNow()];
         const known = this.extras[name];
         return [name, known && known.state !== "installed" ? known : pendingInstall()];
@@ -762,6 +781,7 @@ export class Daemon extends EventEmitter {
       if (stale()) return;
       await this.syncPortForward();
       await this.syncBridgeGuest().catch((err: Error) => this.log(`设备与 Docker 设置失败：${err.message}`));
+      await this.syncMcpGuest().catch((err: Error) => this.log(`MCP 配置写入虚拟机失败：${err.message}`));
       await this.refreshInstalled();
       await this.ensureBase(generation);
       if (stale()) return;
@@ -1207,12 +1227,86 @@ export class Daemon extends EventEmitter {
 
   private bridgeChanged(): void {
     void this.bridge?.refresh();
+    this.extrasChanged();
+  }
+
+  /** 需要的附加组件可能变了：核对后在后台补装。 */
+  private extrasChanged(): void {
     void this.syncBridgeGuest()
       .then(() => {
         this.extrasDirty = true;
         if (this.phase === "ready" && this.gate.mode === "open") this.installTools();
       })
       .catch((err: Error) => this.log(`设备与 Docker 设置失败：${err.message}`));
+  }
+
+  private needsMcpRuntime(): boolean {
+    return loadMcp().some((server) => server.state === "enabled" && server.transport === "stdio");
+  }
+
+  /** 把启用的服务写进虚拟机并改写各工具配置。密钥经标准输入传，不出现在命令行里。 */
+  private syncMcpGuest(): Promise<void> {
+    return this.locks.run(["mcp"], async () => {
+      // 从没用过 MCP 管理时不碰虚拟机；删光之后仍要下发空列表。
+      if (!this.vm.running || documentRevision(MCP_DOCUMENT) === 0) return;
+      await this.exec(
+        `sudo install -d -m 755 /etc/cagee && sudo install -m 600 -o cage -g cage /dev/stdin ${MCP_PAYLOAD} && ${LIB}/node ${LIB}/mcp.js`,
+        { input: JSON.stringify(mcpPayload(loadMcp())), timeoutMs: 30_000 },
+      );
+    });
+  }
+
+  private async changeMcp(change: (servers: McpServer[]) => McpServer[]): Promise<void> {
+    const runtime = this.needsMcpRuntime();
+    if (!updateMcp(change)) return;
+    this.emit("status");
+    if (runtime !== this.needsMcpRuntime()) this.extrasChanged();
+    await this.syncMcpGuest().catch((err: Error) => {
+      this.log(`MCP 配置写入虚拟机失败：${err.message}`);
+      throw new Error(`已保存，但写入虚拟机失败：${err.message}`);
+    });
+  }
+
+  /** 页面里新增或修改；original 是修改前的名称。 */
+  async saveMcp(server: Record<string, unknown>, original: string): Promise<void> {
+    const input = readMcpInput(server);
+    return this.changeMcp((servers) => saveServer(servers, input, original));
+  }
+
+  toggleMcp(name: string, enabled: boolean): Promise<void> {
+    return this.changeMcp((servers) => setServerEnabled(servers, name, enabled));
+  }
+
+  removeMcp(name: string): Promise<void> {
+    return this.changeMcp((servers) => removeServer(servers, name));
+  }
+
+  dismissMcpRemove(name: string): Promise<void> {
+    return this.changeMcp((servers) => dismissRemove(servers, name));
+  }
+
+  /** 虚拟机里的 cage-mcp。只会新增待启用条目或请求删除，不需要改写虚拟机配置。 */
+  agentMcp(args: string[], cwd: string): string {
+    let reply: AgentResult | undefined;
+    const changed = updateMcp((servers) => (reply = agentCommand(servers, args, cwd)).servers);
+    this.log(`agent MCP：${reply!.log}`);
+    if (changed) this.emit("status");
+    return reply!.output;
+  }
+
+  /** 在某个工具里给 OAuth 服务授权。令牌由工具自己保存，按账号区分。 */
+  async mcpLoginCommand(agent: Agent, name: string): Promise<{ account: Account; remoteCommand: string }> {
+    if (!isAgent(agent)) throw new Error("工具类型无效");
+    const server = findMcp(loadMcp(), name);
+    if (server.auth !== "oauth" || server.state !== "enabled" || !server.targets.includes(agent)) {
+      throw new Error(`${server.name} 没有为 ${AGENT_LABEL[agent]} 启用 OAuth`);
+    }
+    if (!this.vm.running) throw new Error("虚拟机尚未启动");
+    this.requireOpen(agent);
+    const account = this.loggedInAccount(agent);
+    if (!account) throw new Error(`请先登录一个 ${AGENT_LABEL[agent]} 账号`);
+    await this.syncMcpGuest();
+    return { account, remoteCommand: this.remote("/home/cage", agent, account, ["--mcp-login", server.name]) };
   }
 
   private requireOpen(agent: Agent): void {
@@ -2453,6 +2547,7 @@ export class Daemon extends EventEmitter {
       // 版本号要先于配置读取：万一中间被改过，只会让提交按冲突重试，不会覆盖。
       configRevision: documentRevision(CONFIG_DOCUMENT),
       config: this.config,
+      mcp: loadMcp().map(maskMcp),
       accounts: this.accounts.list().map((account) => ({
         ...account,
         current: this.accounts.current(account.agent)?.id === account.id,

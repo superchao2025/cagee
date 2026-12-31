@@ -22,6 +22,8 @@ export interface HostBridgeHost {
   confirm(title: string, detail: string): Promise<boolean>;
   /** 本机编译环境管理（mac env …）。 */
   toolchain?(args: string[], note: Note): Promise<EnvReply>;
+  /** agent 的 cage-mcp 命令。 */
+  mcp?(args: string[], cwd: string): string;
   /** 以下供测试替换。 */
   adbPort?: number;
   dockerSocket?(): string | undefined;
@@ -119,6 +121,7 @@ export class HostBridge {
         shared: () => [...this.host.shared(), ...(fs.existsSync(paths.tmp) ? [fs.realpathSync(paths.tmp)] : [])],
         log: (message) => this.host.log(message),
         toolchain: this.host.toolchain?.bind(this.host),
+        mcp: this.host.mcp?.bind(this.host),
       });
     });
     for (const [server, socket] of [

@@ -20,6 +20,8 @@ install -m 755 "$src/cage-keep-tab" /usr/local/bin/cage-keep-tab
 install -m 755 "$src/xcrun-shim" "$lib/xcrun-shim"
 # 开启本机构建后才链接到 /usr/local/bin。
 install -m 755 "$src/mac-shim" "$lib/mac-shim"
+# 安装 MCP 服务的命令经同一条通道交给宿主，不受本机构建开关影响。
+install -m 755 "$src/mac-shim" /usr/local/bin/cage-mcp
 bash "$lib/setup-swap.sh" "$swap_gb"
 ln -sf /usr/local/bin/cage-open /usr/local/bin/xdg-open
 install -d -m 755 /etc/chromium/policies/managed
@@ -72,6 +74,7 @@ EOF
 install -d -m 755 /etc/codex
 cat >/etc/codex/config.toml <<'EOF'
 cli_auth_credentials_store = "file"
+mcp_oauth_credentials_store = "file"
 check_for_update_on_startup = false
 
 [tui]

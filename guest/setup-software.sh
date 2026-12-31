@@ -66,6 +66,11 @@ for component in "$@"; do
     codex) as_user 'set -o pipefail; curl -fsSL https://chatgpt.com/codex/install.sh | CODEX_NON_INTERACTIVE=1 sh' ;;
     adb) apt_install adb ;;
     docker) apt_install docker-cli docker-compose ;;
+    # 本地命令型 MCP 服务常用 npx 和 uvx 启动。
+    mcp)
+      apt_install nodejs npm pipx
+      as_user 'pipx install uv'
+      ;;
     *) echo "未知组件 $component" >&2; exit 2 ;;
   esac
   touch "/var/lib/cage/installed-$component"
