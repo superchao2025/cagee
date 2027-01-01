@@ -75,7 +75,7 @@ function installRows(status: Status): HTMLElement | false {
   if (items.length === 0) return false;
   return h(
     "div",
-    { class: "card" },
+    { class: "settings-section" },
     heading("虚拟机内组件", "网络检查通过后安装。"),
     ...items.map(([name, install]) => {
       const percent = install.state === "installing" && install.progress != null ? ` ${Math.round(install.progress)}%` : "";
@@ -88,7 +88,7 @@ function androidCard(): HTMLElement {
   const devices = info?.adb.devices ?? [];
   return h(
     "div",
-    { class: "card settings-form" },
+    { class: "settings-form settings-section" },
     heading("Android 设备", "开启后，本机模拟器、USB 真机和无线调试设备都会自动接入，虚拟机里可以直接使用。"),
     info?.adb.error ? h("div", { class: "error", textContent: info.adb.error }) : false,
     ...devices.map((item) => deviceRow("android", [item.serial, item.model, item.state])),
@@ -100,7 +100,7 @@ function dockerCard(): HTMLElement {
   const containers = info?.docker.containers ?? [];
   return h(
     "div",
-    { class: "card settings-form" },
+    { class: "settings-form settings-section" },
     heading("容器端口", "运行中容器发布的端口会自动接入，虚拟机里用 127.0.0.1:同一端口访问。"),
     info?.docker.error ? h("div", { class: "error", textContent: info.docker.error }) : false,
     ...containers
@@ -124,7 +124,7 @@ export function devicesTab(status: Status): HTMLElement {
     {},
     h(
       "div",
-      { class: "card" },
+      { class: "settings-section" },
       heading(
         "开启前请了解",
         [
@@ -138,7 +138,7 @@ export function devicesTab(status: Status): HTMLElement {
     ),
     h(
       "div",
-      { class: "card settings-form" },
+      { class: "settings-form settings-section" },
       ...toggle(
         "在 Mac 上编译和安装",
         bridge.hostBuild,

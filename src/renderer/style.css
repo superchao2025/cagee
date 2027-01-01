@@ -855,10 +855,11 @@ pre {
 .quick-tab {
   display: flex;
   flex-direction: column;
+  gap: 18px;
   flex: 1;
   min-height: 0;
 }
-.quick-tab > .card:not(.quick-prompt) {
+.quick-tab > .quick-section:not(.quick-prompt) {
   flex: none;
 }
 .quick-prompt {
@@ -1137,10 +1138,17 @@ pre {
   gap: 8px;
   margin-top: 14px;
 }
-.settings-form {
+.settings-form,
+.settings-section {
   display: flex;
   flex-direction: column;
   gap: 10px;
+}
+.settings-section {
+  margin: 0 0 22px;
+}
+.settings-section:last-child {
+  margin-bottom: 0;
 }
 .settings-form p,
 .settings-form .toolbar-row {

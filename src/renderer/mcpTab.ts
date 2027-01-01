@@ -259,7 +259,7 @@ export function mcpTab(status: Status): HTMLElement {
   const servers = status.mcp ?? [];
   return h(
     "div",
-    { class: "card settings-form" },
+    { class: "settings-form settings-section" },
     heading(
       "MCP 服务",
       "cagee 把这里启用的服务写进虚拟机里 Claude Code、Codex、Cursor 和 Grok 的配置，新开的会话生效；你在虚拟机里自己添加的服务保持原样。流量经过检查网关，只能连公网地址或虚拟机内的 127.0.0.1。密钥保存在本机数据库和虚拟机的工具配置里，虚拟机里的 agent 读得到。会话里的 agent 可以用 cage-mcp add 安装服务，需要在这里启用后才生效。Codex 不支持 SSE。",

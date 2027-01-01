@@ -72,7 +72,7 @@ export function k8sEnvCard(status: Status): HTMLElement {
   const envs = status.config.k8sEnvs;
   return h(
     "div",
-    { class: "card settings-form" },
+    { class: "settings-form quick-section" },
     heading(
       "部署环境（k8s）",
       "“启动与部署 → 部署到服务端”对话框里可选的环境。kubectl 在 Mac 上执行，kubeconfig 只记路径，内容不进虚拟机。应用 profile 是项目的运行配置（如 Spring 的 prod）；项目有多套 profile 时，部署前可以改选，按项目记住。",

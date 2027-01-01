@@ -91,7 +91,7 @@ export function envCard(status: Status): HTMLElement {
       : "";
   return h(
     "div",
-    { class: "card settings-form" },
+    { class: "settings-form settings-section" },
     heading(
       "本机编译环境",
       "环境 agent 在虚拟机里运行，用只读命令在 Mac 上查找开发环境，登记后所有会话默认使用。会话缺少环境时执行 mac env need，本机确实没有的，经你确认后安装。",

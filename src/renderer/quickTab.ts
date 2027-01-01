@@ -51,7 +51,7 @@ function toolCard(status: Status): HTMLElement {
   const info =
     "项目行上的 Git 面板（提交、推送、处理冲突）和“启动与部署”菜单按这里的工具和模型执行。只能选已登录账号的工具；原来选的工具不可用时，设置会自动改成可用的工具。模型列表由对应工具的 CLI 读取。换工具时会改用该工具的低档模型；列表里没有时改用 CLI 返回的第一项。已经开着的会话沿用原来的模型。";
   if (!usable.length) {
-    return h("div", { class: "card settings-form" }, heading("快捷任务", info), h("p", { class: "muted", textContent: "还没有已登录的工具账号，请先添加并登录。" }));
+    return h("div", { class: "settings-form quick-section" }, heading("快捷任务", info), h("p", { class: "muted", textContent: "还没有已登录的工具账号，请先添加并登录。" }));
   }
   loadModels(current.agent);
   const save = (next: QuickTaskSetting) => void act(() => putConfig({ quickTasks: next }));
@@ -73,7 +73,7 @@ function toolCard(status: Status): HTMLElement {
   );
   model.classList.add("quick-model");
   const hint = modelsLoading(current.agent) ? "正在读取模型" : modelsError(current.agent);
-  return h("div", { class: "card settings-form" }, titleRow("快捷任务", info, hint ? h("span", { class: "muted", textContent: hint }) : false, agent, model));
+  return h("div", { class: "settings-form quick-section" }, titleRow("快捷任务", info, hint ? h("span", { class: "muted", textContent: hint }) : false, agent, model));
 }
 
 function promptCard(status: Status): HTMLElement {
@@ -120,7 +120,7 @@ function promptCard(status: Status): HTMLElement {
 
   return h(
     "div",
-    { class: "card settings-form quick-prompt" },
+    { class: "settings-form quick-section quick-prompt" },
     titleRow(
       "提示词",
       "每个快捷操作发给 Agent 的内容。没改过的用内置默认值（随“在 Mac 上编译和安装”开关变化）；部署到服务端时，环境名、kubeconfig、namespace 和 profile 会自动接在后面。保存后从下一次执行起生效。",

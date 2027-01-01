@@ -646,7 +646,7 @@ function networkTab(status: Status): HTMLElement {
   return h(
     "form",
     {
-      class: "card settings-form",
+      class: "settings-form settings-section",
       onsubmit: (event: Event) => {
         event.preventDefault();
         const mode = upstream.value;
@@ -756,7 +756,7 @@ function vmResourcesCard(status: Status): HTMLElement {
   return h(
     "form",
     {
-      class: "card settings-form",
+      class: "settings-form settings-section",
       onsubmit: (event: Event) => {
         event.preventDefault();
         const nextCpus = Number(cpus.value);
@@ -810,7 +810,7 @@ function sessionTab(status: Status): HTMLElement {
     {},
     h(
       "div",
-      { class: "card settings-form" },
+      { class: "settings-form settings-section" },
       heading(
         "会话通用说明",
         "cagee 会自动告诉每个会话接入了哪些目录、各项目怎么编译安装。这里填写要额外告诉所有会话的内容。保存后对新开或重新接入的会话生效。",
@@ -824,7 +824,7 @@ function sessionTab(status: Status): HTMLElement {
     ),
     h(
       "div",
-      { class: "card settings-form" },
+      { class: "settings-form settings-section" },
       field(
         "账号额度耗尽时",
         mode,
@@ -833,7 +833,7 @@ function sessionTab(status: Status): HTMLElement {
     ),
     h(
       "div",
-      { class: "card" },
+      { class: "settings-section" },
       heading("接力顺序", "同一工具的账号都用完后，按这个顺序往后找接手的工具；未登录、无额度、未安装或当前受限的工具会跳过。"),
       ...order.map((agent, index) => {
         const up = iconButton("up", "上移", () => move(index, -1));
@@ -913,7 +913,7 @@ function projectsTab(status: Status): HTMLElement {
     {},
     h(
       "div",
-      { class: "card" },
+      { class: "settings-section" },
       heading(
         "共享根目录",
         "启动时挂进虚拟机。添加或移除后会自动重启一次。之后在根目录下新增项目无需重启。虚拟机可以读写根目录下的全部内容，包括未添加为项目的目录。",
@@ -923,7 +923,7 @@ function projectsTab(status: Status): HTMLElement {
     ),
     h(
       "div",
-      { class: "card" },
+      { class: "settings-section" },
       heading(
         "项目目录（与虚拟机共享）",
         "共享根目录下的项目添加后即可使用。根目录外的项目新增或移除后会自动重启虚拟机，正在运行的会话会中断。分组只整理左侧列表，最多嵌套两层，不会改变共享范围。项目可设置别名，只改显示名称，不改目录。",
@@ -941,7 +941,7 @@ function dependenciesTab(status: Status): HTMLElement {
     {},
     h(
       "div",
-      { class: "card" },
+      { class: "settings-section" },
       heading(
         "基础依赖（映射进虚拟机）",
         "把本机 Maven、Gradle、JDK、npm 等缓存和 Android SDK 挂进虚拟机，供 Claude / Cursor / Codex 做类型检查和编译。不要添加含账号密钥的配置目录。添加或移除后会自动重启虚拟机。",
@@ -962,7 +962,7 @@ function vmTab(status: Status): HTMLElement {
     {},
     h(
       "div",
-      { class: "card settings-form" },
+      { class: "settings-form settings-section" },
       field(
         "虚拟机端口映射到本机",
         ports,
