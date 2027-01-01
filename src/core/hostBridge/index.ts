@@ -56,6 +56,7 @@ export class HostBridge {
   private queue: Promise<void> = Promise.resolve();
   private closed = false;
   private polling = false;
+  private managing = false;
 
   constructor(private readonly host: HostBridgeHost) {
     this.forwards = new AdbForwards(host.ports, host.adbPort ?? ADB_SERVER_PORT);
@@ -109,8 +110,14 @@ export class HostBridge {
       },
       this.connections.ios,
     );
+    this.managing = this.host.config().dockerManage;
     const docker = createDockerProxy(
-      { blocked: () => this.blocked("docker"), socket: () => this.dockerSocket(), shared: () => this.host.shared() },
+      {
+        blocked: () => this.blocked("docker"),
+        socket: () => this.dockerSocket(),
+        shared: () => this.host.shared(),
+        manage: () => this.host.config().dockerManage,
+      },
       this.connections.docker,
     );
     const build = net.createServer((client) => {
@@ -142,6 +149,10 @@ export class HostBridge {
     for (const kind of KINDS) {
       if (this.blocked(kind)) this.connections[kind].destroyAll();
     }
+    // 收回操作权限时，已经接管的 exec、attach 连接也要断开。
+    const manage = this.host.config().dockerManage;
+    if (this.managing && !manage) this.connections.docker.destroyAll();
+    this.managing = manage;
     this.queue = this.queue.then(() => this.apply()).catch((err: Error) => this.host.log(`设备与 Docker 通道：${err.message}`));
     return this.queue;
   }
@@ -190,7 +201,8 @@ export class HostBridge {
 
   private async syncDockerPorts(): Promise<void> {
     const socket = this.dockerSocket();
-    if (!socket) return this.dropDockerPorts(new Set());
+    // 优先虚拟机内 Docker 时不接入本机容器端口，否则虚拟机里的容器会因端口被占而起不来。
+    if (!socket || this.host.config().dockerPrefer === "vm") return this.dropDockerPorts(new Set());
     const wanted = new Set(
       (await listContainers(socket))
         .filter((item) => item.state === "running")

@@ -4,18 +4,25 @@ import type { HostBridgeConfig } from "../config";
 import { SHIM_TOOLS } from "../hostBridge/build";
 import { quote } from "./ssh";
 
-export const extras = ["adb", "docker", "mcp"] as const;
+export const extras = ["adb", "docker", "dockerd", "mcp"] as const;
 export type Extra = (typeof extras)[number];
 
 const LIB = "/usr/local/lib/cage";
 export const CONTEXT_FILE = "/etc/cagee/context.md";
 /** 转到本机执行的同名命令。 */
 const MAC_BIN = `${LIB}/mac-bin`;
+/** 默认路径是到本机 Docker 的通道，虚拟机内的引擎另用一个套接字。 */
+const HOST_DOCKER = "unix:///run/docker.sock";
+const VM_DOCKER = "unix:///run/docker-vm.sock";
+/** 通道只支持经典构建接口，也不能跑 Testcontainers 的清理容器。 */
+const HOST_DOCKER_ENV = ["DOCKER_BUILDKIT=0", "TESTCONTAINERS_RYUK_DISABLED=true"];
+const VM_DOCKER_ENV = [`DOCKER_HOST=${VM_DOCKER}`, "DOCKER_BUILDKIT=1"];
 
 /** stdioMcp：有启用中的本地命令型 MCP 服务，需要 npx 和 uvx。 */
 export function requiredExtras(bridge: HostBridgeConfig, stdioMcp = false): Extra[] {
   return extras.filter((name) => {
     if (name === "mcp") return stdioMcp;
+    if (name === "dockerd") return bridge.docker && bridge.dockerPrefer === "vm";
     // 本机构建开启后 adb 也在本机执行，虚拟机不用再装。
     return name === "adb" ? bridge.adb && !bridge.hostBuild : bridge[name];
   });
@@ -37,13 +44,35 @@ export interface BridgeGuestOptions {
   context: string;
 }
 
+/** docker-mac、docker-vm 固定连某一个引擎，不受优先设置影响。 */
+function dockerCommands(bridge: HostBridgeConfig): string[] {
+  const wrapper = (name: string, env: string[]) => [
+    `printf '%s\\n' '#!/bin/sh' ${quote(`${env.join(" ")} exec /usr/bin/docker "$@"`)} > /usr/local/bin/${name}`,
+    `chmod 755 /usr/local/bin/${name}`,
+  ];
+  const installed = "[ -e /var/lib/cage/installed-dockerd ]";
+  const service = "docker.service >/dev/null 2>&1 || true";
+  if (!bridge.docker) {
+    return ["rm -f /usr/local/bin/docker-mac /usr/local/bin/docker-vm", `if ${installed}; then systemctl disable --now ${service}; fi`];
+  }
+  return [
+    ...wrapper("docker-mac", [`DOCKER_HOST=${HOST_DOCKER}`, ...HOST_DOCKER_ENV]),
+    // 装过引擎就一直可用，切回优先本机时里面的容器不受影响。
+    `if ${installed}; then`,
+    ...wrapper("docker-vm", VM_DOCKER_ENV),
+    `systemctl enable --now ${service}`,
+    "fi",
+  ];
+}
+
 /** 以 root 执行：按开关写环境变量、放置转到本机的命令、更新会话说明。可重复执行。 */
 export function bridgeScript({ bridge, hostHome, context }: BridgeGuestOptions): string {
   const envDir = "/etc/cagee/env.d";
   const write = (name: string, lines: string[]) => `printf '%s\\n' ${lines.map(quote).join(" ")} > ${envDir}/${name}.env`;
   const lines = ["set -e", `install -d -m 755 ${envDir}`, `rm -f ${envDir}/*.env`];
 
-  if (bridge.docker) lines.push(write("docker", ["DOCKER_BUILDKIT=0", "TESTCONTAINERS_RYUK_DISABLED=true"]));
+  if (bridge.docker) lines.push(write("docker", bridge.dockerPrefer === "vm" ? VM_DOCKER_ENV : HOST_DOCKER_ENV));
+  lines.push(...dockerCommands(bridge));
 
   // 映射进来的本机 SDK 是 macOS 程序，按绝对路径调用其中的 adb、emulator 时也要转到本机。
   const sdkDirs = ["platform-tools", "emulator"].map((name) => quote(path.posix.join(hostHome, "Library", "Android", "sdk", name))).join(" ");

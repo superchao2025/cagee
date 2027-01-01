@@ -1,4 +1,5 @@
 // Docker 请求体校验。dockerd 按不区分大小写匹配 JSON 字段，所以只认完全一致的字段名，其余一律拒绝。
+import path from "node:path";
 import { resolveShared } from "./common";
 
 export const CONTAINER_LABEL = "dev.cagee.container";
@@ -84,11 +85,11 @@ const text: Rule = (value, name) => {
 export interface PolicyHost {
   /** 已共享给虚拟机的项目目录（真实路径）。 */
   shared(): string[];
-  /** 网络是否由虚拟机创建。 */
+  /** 虚拟机能不能用这个网络。 */
   ownsNetwork(ref: string): Promise<boolean>;
-  /** 解析容器引用；不是虚拟机创建的容器时返回 undefined。 */
+  /** 解析容器引用；虚拟机不能操作的容器返回 undefined。 */
   ownedContainer(ref: string): Promise<string | undefined>;
-  /** 卷不存在时带归属标签创建；存在但不归虚拟机时拒绝。 */
+  /** 卷不存在时带归属标签创建；存在但虚拟机不能用时拒绝。 */
   claimVolume(name: string): Promise<void>;
 }
 
@@ -318,14 +319,53 @@ export async function checkContainerCreate(body: unknown, host: PolicyHost): Pro
   return out;
 }
 
-/** 启动前复查已创建容器的挂载来源。 */
-export function checkMountsStillShared(inspect: Json, roots: string[]): void {
+function bindSources(inspect: Json): string[] {
   const config = (inspect.HostConfig ?? {}) as Json;
-  const sources = [
+  return [
     ...((config.Binds ?? []) as string[]).map((spec) => spec.split(":")[0]!).filter((item) => item.startsWith("/")),
     ...((config.Mounts ?? []) as Json[]).filter((item) => item.Type === "bind").map((item) => String(item.Source)),
   ];
-  for (const source of sources) {
+}
+
+const within = (target: string, dir: string) => {
+  const rel = path.relative(dir, target);
+  return !rel.startsWith("..") && !path.isAbsolute(rel);
+};
+
+const SECRET_DIRS = [".ssh", ".aws", ".kube", ".gnupg", ".docker", ".config", ".cagee"];
+const DOCKER_SOCKETS = ["/var/run/docker.sock", "/run/docker.sock"];
+
+/** 进得去就等于拿到本机控制权或密钥的容器：特权、宿主进程空间、危险能力、挂载了 Docker 套接字、家目录或密钥目录。 */
+export function elevated(inspect: Json, home: string): boolean {
+  const config = (inspect.HostConfig ?? {}) as Json;
+  const capabilities = ((config.CapAdd ?? []) as string[]).map((item) => item.replace(/^CAP_/, ""));
+  // Docker Desktop 报告的来源可能带 /host_mnt 前缀。
+  const sources = [...bindSources(inspect), ...((inspect.Mounts ?? []) as Json[]).filter((item) => item.Type === "bind").map((item) => String(item.Source))].map(
+    (source) => source.replace(/^\/host_mnt(?=\/)/, ""),
+  );
+  return (
+    !!config.Privileged ||
+    config.PidMode === "host" ||
+    capabilities.some((item) => item === "ALL" || item === "SYS_ADMIN") ||
+    sources.some(
+      (source) =>
+        source.endsWith("docker.sock") ||
+        [home, ...DOCKER_SOCKETS].some((target) => within(target, source)) ||
+        SECRET_DIRS.some((name) => within(source, path.join(home, name))),
+    )
+  );
+}
+
+/** 启动本机原有容器前：项目目录里的挂载来源不能已被换成指向目录外的软链。 */
+export function checkExistingMounts(inspect: Json, roots: string[]): void {
+  for (const source of bindSources(inspect)) {
+    if (roots.some((root) => within(source, root))) sharedSource(source, roots);
+  }
+}
+
+/** 启动前复查虚拟机所建容器的挂载来源。 */
+export function checkMountsStillShared(inspect: Json, roots: string[]): void {
+  for (const source of bindSources(inspect)) {
     if (sharedSource(source, roots) !== source) throw new Denied(`挂载目录已发生变化，请删除容器后重新创建：${source}`);
   }
 }

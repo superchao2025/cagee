@@ -50,6 +50,32 @@ apt_install() {
   apt-get install -y --no-install-recommends "$@"
 }
 
+# 虚拟机内的 Docker 引擎。/run/docker.sock 留给本机通道，安装前先写好单元文件，避免默认套接字占掉它。
+install_dockerd() {
+  ln -sfn /dev/null /etc/systemd/system/docker.socket
+  cat >/etc/systemd/system/docker.service <<'EOF'
+[Unit]
+Description=Cage Docker Engine
+Wants=containerd.service
+After=network.target containerd.service
+[Service]
+Type=notify
+ExecStart=dockerd -G cage -H unix:///run/docker-vm.sock --containerd=/run/containerd/containerd.sock
+Restart=always
+RestartSec=2
+Delegate=yes
+KillMode=process
+LimitNOFILE=1048576
+TasksMax=infinity
+OOMScoreAdjust=-500
+[Install]
+WantedBy=multi-user.target
+EOF
+  systemctl daemon-reload
+  apt_install docker.io docker-cli docker-compose docker-buildx
+  systemctl enable --now docker.service
+}
+
 for component in "$@"; do
   case "$component" in
     base) install_base ;;
@@ -66,6 +92,7 @@ for component in "$@"; do
     codex) as_user 'set -o pipefail; curl -fsSL https://chatgpt.com/codex/install.sh | CODEX_NON_INTERACTIVE=1 sh' ;;
     adb) apt_install adb ;;
     docker) apt_install docker-cli docker-compose ;;
+    dockerd) install_dockerd ;;
     # 本地命令型 MCP 服务常用 npx 和 uvx 启动。
     mcp)
       apt_install nodejs npm pipx

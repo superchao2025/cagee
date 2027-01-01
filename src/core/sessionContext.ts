@@ -132,12 +132,22 @@ function toolchainLines(registry: Registry): string[] {
 }
 
 export function sessionContext(config: Config, registry: Registry = loadRegistry()): string {
-  const { docker } = config.hostBridge;
+  const { docker, dockerPrefer, dockerManage } = config.hostBridge;
+  const existing = dockerManage
+    ? "Mac 上原有的容器可以启停、exec 和删除（特权容器、挂载了 Docker 套接字或密钥目录的除外）；删除或改动数据前先向用户确认。"
+    : "Mac 上原有的容器只能查看状态和日志。";
   const services = [
     ...(config.forwardPorts
       ? ["- 虚拟机里启动的服务，在 Mac 上用“虚拟机端口 + 10000”访问（如 3000 对应 127.0.0.1:13000）。手机要访问它时用 adb reverse tcp:<设备端口> tcp:<虚拟机端口>。"]
       : []),
-    ...(docker ? ["- docker 操作的是 Mac 上的 Docker，只能挂载项目目录；运行中容器的端口在虚拟机里用 127.0.0.1:原端口访问。"] : []),
+    ...(!docker
+      ? []
+      : dockerPrefer === "vm"
+        ? [
+            "- docker 默认操作虚拟机里的 Docker 引擎（等同 docker-vm），容器随虚拟机运行，拉镜像经过检查网关，发布的端口按虚拟机里的服务访问。",
+            `- 要操作 Mac 上的 Docker 用 docker-mac，子命令相同，只能挂载项目目录。${existing}`,
+          ]
+        : [`- docker 操作的是 Mac 上的 Docker（等同 docker-mac），只能挂载项目目录；运行中容器的端口在虚拟机里用 127.0.0.1:原端口访问。${existing}`]),
   ];
   const custom = config.sessionContext.trim();
   return [

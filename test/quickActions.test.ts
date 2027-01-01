@@ -20,6 +20,7 @@ import {
   isAppDir,
   isDeployAction,
   isQuickAction,
+  listedK8sEnvs,
   LOW_MODEL,
   promptError,
   quickTaskOf,
@@ -79,6 +80,11 @@ describe("快捷操作的启动参数", () => {
       expect(followUpInput(action, true)).toContain(script);
     }
     expect(actionPrompt("resolve", true)).not.toContain(".cagee/scripts");
+  });
+
+  it("部署环境按生产、预发、线上排列", () => {
+    const env = (name: string) => ({ id: name, name, kubeconfig: "/k/config", context: "", namespace: "", profile: "", projectProfiles: {} });
+    expect(listedK8sEnvs([env("线上"), env("staging"), env("生产")]).map((item) => item.name)).toEqual(["生产", "线上", "staging"]);
   });
 
   it("改过的提示词优先，部署环境的信息接在后面", () => {

@@ -38,15 +38,8 @@ const save = (patch: Partial<Status["config"]["hostBridge"]>) =>
 
 const muted = (textContent: string) => h("p", { class: "muted", textContent });
 
-function toggle(label: string, value: boolean, onchange: (next: boolean) => void, description: string): HTMLElement[] {
-  const control = dropdown(
-    value ? "on" : "off",
-    [
-      ["on", "开启"],
-      ["off", "关闭"],
-    ],
-    () => onchange(control.value === "on"),
-  );
+function choice<T extends string>(label: string, value: T, options: [T, string][], onchange: (next: T) => void, description: string): HTMLElement[] {
+  const control = dropdown(value, options, () => onchange(control.value as T));
   return [
     h(
       "label",
@@ -56,6 +49,18 @@ function toggle(label: string, value: boolean, onchange: (next: boolean) => void
     ),
   ];
 }
+
+const toggle = (label: string, value: boolean, onchange: (next: boolean) => void, description: string): HTMLElement[] =>
+  choice(
+    label,
+    value ? "on" : "off",
+    [
+      ["on", "开启"],
+      ["off", "关闭"],
+    ],
+    (next) => onchange(next === "on"),
+    description,
+  );
 
 const row = (title: string, ...controls: (HTMLElement | false)[]) =>
   h("div", { class: "workspace" }, h("span", { textContent: title }), ...controls);
@@ -68,7 +73,7 @@ const deviceRow = (kind: "android" | "container", columns: string[], ...controls
     kind === "container" ? h("span", { class: "device-row-status" }, ...controls) : false,
   );
 
-const extraNames: Record<string, string> = { adb: "adb 客户端", docker: "Docker 客户端", mcp: "MCP 运行环境" };
+const extraNames: Record<string, string> = { adb: "adb 客户端", docker: "Docker 客户端", dockerd: "虚拟机内 Docker", mcp: "MCP 运行环境" };
 
 function installRows(status: Status): HTMLElement | false {
   const items = Object.entries(status.vm.extras);
@@ -96,12 +101,17 @@ function androidCard(): HTMLElement {
   );
 }
 
-function dockerCard(): HTMLElement {
+function dockerCard(preferVm: boolean): HTMLElement {
   const containers = info?.docker.containers ?? [];
   return h(
     "div",
     { class: "settings-form settings-section" },
-    heading("容器端口", "运行中容器发布的端口会自动接入，虚拟机里用 127.0.0.1:同一端口访问。"),
+    heading(
+      "本机容器",
+      preferVm
+        ? "优先虚拟机内 Docker 时，本机容器的端口不自动接入，避免和虚拟机里的容器抢端口。"
+        : "运行中容器发布的端口会自动接入，虚拟机里用 127.0.0.1:同一端口访问。",
+    ),
     info?.docker.error ? h("div", { class: "error", textContent: info.docker.error }) : false,
     ...containers
       .filter((item) => item.owned || item.ports.length > 0)
@@ -109,7 +119,7 @@ function dockerCard(): HTMLElement {
         deviceRow(
           "container",
           [item.name, item.state, item.ports.join(", ")],
-          item.state === "running" && item.ports.length > 0 ? h("span", { class: "chip on", textContent: "已接入" }) : false,
+          !preferVm && item.state === "running" && item.ports.length > 0 ? h("span", { class: "chip on", textContent: "已接入" }) : false,
           item.owned ? h("span", { class: "chip on", textContent: "虚拟机创建" }) : false,
         ),
       ),
@@ -132,6 +142,7 @@ export function devicesTab(status: Status): HTMLElement {
           "这些通道不经过检查网关。容器、模拟器、真机和镜像拉取，以及 Mac 上的构建，都用本机网络直接出网，不受出口检查限制。",
           "容器可以经 host.docker.internal、Android 模拟器可以经 10.0.2.2 访问本机回环端口（包括本机 adb 服务和本机 Docker 里的数据库）。",
           "虚拟机构建或拉取的镜像如果与本机已有标签同名，会覆盖该标签。带目录挂载的容器不会自动重启。",
+          "“操作本机原有容器”让会话能进入、停止和删除你本机的容器，读到其中的数据和环境变量，以及它们挂载的本机目录。",
           "暂停网络或停止虚拟机时，所有通道立即断开。",
         ].join("\n"),
       ),
@@ -159,11 +170,31 @@ export function devicesTab(status: Status): HTMLElement {
           ? "本机没有找到 Xcode。"
           : "虚拟机里用 xcrun simctl 安装、启动本机编译好的 .app，截图和看日志。安装新内容前本机会弹框确认。安装到真机或编译 iOS，请开启“在 Mac 上编译和安装”。",
       ),
-      ...toggle("Docker", bridge.docker, (docker) => save({ docker }), "虚拟机能构建、运行容器，只能挂载项目目录；现有容器只能查看状态和日志。运行中容器的端口会自动接入。"),
+      ...toggle("Docker", bridge.docker, (docker) => save({ docker }), "虚拟机能构建、运行容器。用本机 Docker 时只能挂载项目目录。"),
+      ...(bridge.docker
+        ? [
+            ...choice(
+              "优先使用",
+              bridge.dockerPrefer,
+              [
+                ["host", "本机 Docker"],
+                ["vm", "虚拟机内 Docker"],
+              ],
+              (dockerPrefer) => save({ dockerPrefer }),
+              "会话里 docker 命令默认连哪一个。选虚拟机内会在虚拟机里安装 Docker 引擎，拉镜像和容器联网经过检查网关；本机 Docker 仍可用 docker-mac 操作。对新会话生效。",
+            ),
+            ...toggle(
+              "操作本机原有容器",
+              bridge.dockerManage,
+              (dockerManage) => save({ dockerManage }),
+              "开启后可以启停、重启、exec、复制文件和删除本机原有容器，compose 可以复用已有的卷和网络。特权容器、挂载了 Docker 套接字、家目录或密钥目录的容器仍只能查看。",
+            ),
+          ]
+        : []),
     ),
     bridge.hostBuild && envCard(status),
     installRows(status),
     (bridge.adb || bridge.hostBuild) && androidCard(),
-    bridge.docker && dockerCard(),
+    bridge.docker && dockerCard(bridge.dockerPrefer === "vm"),
   );
 }

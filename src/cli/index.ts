@@ -63,7 +63,7 @@ const HELP = `用法：cage <命令>
           | exit <static|dynamic> [any|country|region|city] | exit rebind | switch <ask|off>
           | handoff claude,codex,cursor | ports on|off | vm cpus <核数> | vm memory <G>
           | vm disk <G> | vm swap <G>
-          | bridge adb|emulators|ios|docker|host-build on|off | env-agent <claude|cursor|codex> [模型]
+          | bridge adb|emulators|ios|docker|docker-manage|host-build on|off | docker-prefer host|vm | env-agent <claude|cursor|codex> [模型]
           | quick <claude|cursor|codex> [模型]]
   env [list | scan]        查看本机编译环境，或让环境 agent 重新扫描
   devices                  查看虚拟机可用的本机设备与容器
@@ -629,11 +629,12 @@ export function configPatch(argv: string[]): Partial<Config> {
   throw new Error("无法识别的配置项，执行 cage help 查看用法");
 }
 
-const BRIDGE_SWITCHES: Record<string, "adb" | "emulators" | "ios" | "docker" | "hostBuild"> = {
+const BRIDGE_SWITCHES: Record<string, "adb" | "emulators" | "ios" | "docker" | "dockerManage" | "hostBuild"> = {
   adb: "adb",
   emulators: "emulators",
   ios: "ios",
   docker: "docker",
+  "docker-manage": "dockerManage",
   "host-build": "hostBuild",
 };
 
@@ -641,7 +642,8 @@ export function bridgePatch(argv: string[], current: HostBridgeConfig): Partial<
   const [, key = "", value] = argv;
   const flag = Object.hasOwn(BRIDGE_SWITCHES, key) ? BRIDGE_SWITCHES[key] : undefined;
   if (flag && (value === "on" || value === "off")) return { hostBridge: { ...current, [flag]: value === "on" } };
-  throw new Error("用法：cage config bridge adb|emulators|ios|docker|host-build on|off");
+  if (key === "docker-prefer" && (value === "host" || value === "vm")) return { hostBridge: { ...current, dockerPrefer: value } };
+  throw new Error("用法：cage config bridge adb|emulators|ios|docker|docker-manage|host-build on|off，或 docker-prefer host|vm");
 }
 
 async function devices(): Promise<number> {
@@ -662,6 +664,7 @@ async function devices(): Promise<number> {
   for (const item of info.adb.devices) out(`  ${item.serial}  ${item.model}  ${item.state}`);
   out("\n容器：");
   if (!bridge.docker) out("  未开启（cage config bridge docker on）");
+  else out(`  优先使用${bridge.dockerPrefer === "vm" ? "虚拟机内" : "本机"} Docker，本机原有容器${bridge.dockerManage ? "可操作" : "只读"}`);
   if (info.docker.error) out(`  ${info.docker.error}`);
   for (const item of info.docker.containers) {
     const access = item.state === "running" && item.ports.length > 0 ? "已接入端口" : item.owned ? "虚拟机创建" : "";

@@ -1,6 +1,6 @@
 // 部署对话框：在这里选部署目标，点“部署”即开始，不再另外二次确认。
 import type { DeployApp } from "../core/projectKind";
-import { DEVICE_ACTIONS, type DeviceAction, type DeviceSerials, type K8sEnv } from "../core/quickActions";
+import { DEVICE_ACTIONS, listedK8sEnvs, type DeviceAction, type DeviceSerials, type K8sEnv } from "../core/quickActions";
 import type { DevicePlatform, RealDevice } from "../core/realDevices";
 import { dialog, dropdown, h, icon, iconButton, toast, type IconName } from "./dom";
 import { act, editConfig, runnerText, show, state, type Confirmed } from "./store";
@@ -195,7 +195,7 @@ const savedProfile = (env: K8sEnv, appPath: string): string => env.projectProfil
 
 /** 服务端部署先选应用再选 k8s 环境；应用有多套 profile 时一并选。取消返回 undefined。 */
 export function chooseEnv(cwd: string, apps: DeployApp[]): Promise<Confirmed | undefined> {
-  const envs = state.status?.config.k8sEnvs ?? [];
+  const envs = listedK8sEnvs(state.status?.config.k8sEnvs ?? []);
   return new Promise((resolve) => {
     let app = apps[0]!;
     let env: K8sEnv | undefined;
@@ -281,12 +281,12 @@ export function chooseEnv(cwd: string, apps: DeployApp[]): Promise<Confirmed | u
         picker,
         group(
           "k8s 环境",
-          rows.length ? rows : [row("server", "还没有可部署的环境", "在设置里添加 kubeconfig 后再部署")],
+          rows.length ? rows : [row("server", "还没有可部署的环境", "在设置里配置生产、预发或线上后再部署")],
           rows.length ? iconButton("gear", "管理环境", manage) : undefined,
         ),
         profileRow,
       ),
-      [button("取消", cancel), rows.length ? submit : button("添加环境", manage, true)],
+      [button("取消", cancel), rows.length ? submit : button("配置环境", manage, true)],
       () => resolve(undefined),
     );
   });

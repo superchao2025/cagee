@@ -1,4 +1,4 @@
-// Docker API 白名单代理：虚拟机能构建、运行和管理自己创建的容器，现有容器只能看。
+// Docker API 白名单代理：虚拟机能构建、运行和管理自己创建的容器；本机原有容器默认只能看，开启后可以操作。
 import fs from "node:fs";
 import http from "node:http";
 import net from "node:net";
@@ -10,12 +10,14 @@ import {
   checkContainerCreate,
   checkExecCreate,
   checkExecStart,
+  checkExistingMounts,
   checkMountsStillShared,
   checkNetworkAttach,
   checkNetworkCreate,
   checkVolumeCreate,
   CONTAINER_LABEL,
   Denied,
+  elevated,
   IMAGE_LABEL,
   NETWORK_LABEL,
   VOLUME_LABEL,
@@ -29,6 +31,8 @@ export interface DockerContext {
   /** 本机 Docker 的 unix socket。 */
   socket(): string | undefined;
   shared(): string[];
+  /** 是否允许操作本机原有容器。 */
+  manage(): boolean;
 }
 
 const MAX_JSON_BYTES = 4 * 1024 * 1024;
@@ -100,16 +104,25 @@ async function inspect(socket: string, kind: "containers" | "networks" | "volume
 
 const containerOwned = (info: Json) => labelsOf((info.Config as Json | undefined)?.Labels)[CONTAINER_LABEL] === "1";
 
+/** 虚拟机能完全操作的容器：自己创建的；开启操作本机原有容器后，还有不能借机提权的原有容器。 */
+const operable = (info: Json, context: DockerContext) => containerOwned(info) || (context.manage() && !elevated(info, os.homedir()));
+
+const refusal = (context: DockerContext) =>
+  context.manage()
+    ? "这是本机原有的容器，带特权配置或挂载了 Docker 套接字、家目录、密钥目录，虚拟机不能操作"
+    : "这是本机原有的容器，虚拟机只能查看状态和日志；需要操作时请让用户在“设置 → 设备与 Docker”打开“操作本机原有容器”";
+
 function policyHost(socket: string, context: DockerContext): PolicyHost {
   return {
     shared: context.shared,
     async ownsNetwork(ref) {
       const info = await inspect(socket, "networks", ref).catch(() => undefined);
-      return labelsOf(info?.Labels)[NETWORK_LABEL] === "1";
+      // 只放行桥接网络：按 ID 引用 host 网络也要拦住。
+      return labelsOf(info?.Labels)[NETWORK_LABEL] === "1" || (context.manage() && info?.Driver === "bridge");
     },
     async ownedContainer(ref) {
       const info = await inspect(socket, "containers", ref).catch(() => undefined);
-      return info && containerOwned(info) ? String(info.Id) : undefined;
+      return info && operable(info, context) ? String(info.Id) : undefined;
     },
     async claimVolume(name) {
       const reply = await dockerApi(socket, "GET", `/volumes/${enc(name)}`);
@@ -120,6 +133,8 @@ function policyHost(socket: string, context: DockerContext): PolicyHost {
       }
       if (reply.status !== 200) throw new Denied(messageOf(reply), reply.status);
       if (labelsOf((reply.data as Json).Labels)[VOLUME_LABEL] === "1") return;
+      // 本机原有的卷；带 device 参数的卷实际是本机目录，不放行。
+      if (context.manage() && !labelsOf((reply.data as Json).Options).device) return;
       // 匿名卷：只有已经挂在虚拟机自己的容器上才能复用。
       const filters = encodeURIComponent(JSON.stringify({ volume: [name], label: [`${CONTAINER_LABEL}=1`] }));
       const users = await dockerApi(socket, "GET", `/containers/json?all=1&filters=${filters}`);
@@ -235,7 +250,7 @@ async function plan(
         return (chunk) => {
           const lines = (rest + chunk).split("\n");
           rest = lines.pop() ?? "";
-          return lines.filter(visibleEvent).map((line) => `${line}\n`).join("");
+          return lines.filter((line) => visibleEvent(line, context.manage())).map((line) => `${line}\n`).join("");
         };
       },
     });
@@ -246,7 +261,7 @@ async function plan(
     return pass(["all", "limit", "size", "filters"], {
       rewrite: (data) =>
         (data as Json[]).map((item) =>
-          labelsOf(item.Labels)[CONTAINER_LABEL] === "1"
+          labelsOf(item.Labels)[CONTAINER_LABEL] === "1" || context.manage()
             ? item
             : { ...item, Command: "", Labels: composeLabels(item.Labels), Mounts: [] },
         ),
@@ -260,29 +275,28 @@ async function plan(
     const info = await inspect(socket, "containers", match[1]!);
     const action = match[2] ?? "";
     const owned = containerOwned(info);
+    const full = operable(info, context);
     const id = String(info.Id);
     const target = (allowed: readonly string[] = NONE, extra: Partial<Plan> = {}): Plan => ({
       path: `/containers/${id}${action}`,
       search: query(search, allowed),
       ...extra,
     });
-    const needOwned = () => {
-      if (!owned) throw new Denied("这是本机原有的容器，虚拟机只能查看状态和日志");
-    };
-    if (method === "GET" && action === "/json") return target(["size"], owned ? {} : { rewrite: (data) => safeInspect(data as Json) });
+    if (method === "GET" && action === "/json") return target(["size"], full ? {} : { rewrite: (data) => safeInspect(data as Json) });
     if (method === "GET" && action === "/logs") {
-      return target(["follow", "stdout", "stderr", "since", "until", "timestamps", "tail", ...(owned ? ["details"] : [])]);
+      return target(["follow", "stdout", "stderr", "since", "until", "timestamps", "tail", ...(full ? ["details"] : [])]);
     }
     if (method === "GET" && action === "/stats") return target(["stream", "one-shot"]);
-    needOwned();
+    if (!full) throw new Denied(refusal(context));
     if (method === "GET" && action === "/top") return target(["ps_args"]);
     if (method === "GET" && (action === "/changes" || action === "/export")) return target();
     if ((method === "GET" || method === "HEAD") && action === "/archive") return target(["path"]);
     if (method === "PUT" && action === "/archive") return target(["path", "noOverwriteDirNonDir", "copyUIDGID"], { stream: true });
-    if (method === "DELETE" && !action) return target(["v", "force"]);
+    // 原有容器不连带删卷，数据要能找回来。
+    if (method === "DELETE" && !action) return target(owned ? ["v", "force"] : ["force"]);
     if (method === "POST") {
       if (action === "/start" || action === "/restart") {
-        checkMountsStillShared(info, context.shared());
+        (owned ? checkMountsStillShared : checkExistingMounts)(info, context.shared());
         return target(["detachKeys", "t", "signal"]);
       }
       if (action === "/stop") return target(["t", "signal"]);
@@ -300,7 +314,7 @@ async function plan(
   // exec
   if ((match = /^\/exec\/([0-9a-f]+)\/(start|resize|json)$/.exec(route))) {
     const exec = await inspect(socket, "exec", match[1]!);
-    if (!(await host.ownedContainer(String(exec.ContainerID)))) throw new Denied("这是本机原有的容器，不能在里面执行命令");
+    if (!(await host.ownedContainer(String(exec.ContainerID)))) throw new Denied(refusal(context));
     if (method === "GET" && match[2] === "json") return pass();
     if (method === "POST" && match[2] === "resize") return pass(["h", "w"]);
     if (method === "POST" && match[2] === "start") return pass(NONE, { json: checkExecStart(await body()) });
@@ -358,7 +372,7 @@ async function plan(
     if (method === "POST" && action) {
       const checked = checkNetworkAttach(await body());
       const id = await host.ownedContainer(String(checked.Container));
-      if (!id) throw new Denied("只能连接或断开虚拟机创建的容器");
+      if (!id) throw new Denied(refusal(context));
       return pass(NONE, { json: { ...checked, Container: id } });
     }
   }
@@ -366,11 +380,11 @@ async function plan(
   throw new Denied(`cagee 不允许这个 Docker 操作：${method} ${route}`);
 }
 
-function visibleEvent(line: string): boolean {
+function visibleEvent(line: string, manage: boolean): boolean {
   try {
     const event = JSON.parse(line) as { Type?: string; Actor?: { Attributes?: Record<string, string> } };
     if (event.Type === "image") return true;
-    return event.Type === "container" && event.Actor?.Attributes?.[CONTAINER_LABEL] === "1";
+    return event.Type === "container" && (manage || event.Actor?.Attributes?.[CONTAINER_LABEL] === "1");
   } catch {
     return false;
   }

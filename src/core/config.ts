@@ -91,6 +91,10 @@ export interface HostBridgeConfig {
   devices: string[];
   ios: boolean;
   docker: boolean;
+  /** 虚拟机里的 docker 命令默认连哪个引擎："host" 本机，"vm" 虚拟机内。 */
+  dockerPrefer: "host" | "vm";
+  /** 允许启停、exec、删除本机原有容器；关闭时只能查看状态和日志。 */
+  dockerManage: boolean;
   /** 旧配置保留；开启 Docker 后现有容器端口自动接入。 */
   dockerServices: string[];
   /** 编译、打包、安装命令转到本机执行。构建脚本会以本机用户身份运行。 */
@@ -98,16 +102,17 @@ export interface HostBridgeConfig {
 }
 
 export function defaultHostBridge(): HostBridgeConfig {
-  return { adb: false, emulators: true, devices: [], ios: false, docker: false, dockerServices: [], hostBuild: false };
+  return { adb: false, emulators: true, devices: [], ios: false, docker: false, dockerPrefer: "host", dockerManage: false, dockerServices: [], hostBuild: false };
 }
 
 export const DEVICE_SERIAL = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,79}$/;
 export const CONTAINER_NAME = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$/;
 
 function validateHostBridge(bridge: HostBridgeConfig): void {
-  for (const key of ["adb", "emulators", "ios", "docker", "hostBuild"] as const) {
+  for (const key of ["adb", "emulators", "ios", "docker", "dockerManage", "hostBuild"] as const) {
     if (typeof bridge[key] !== "boolean") throw new Error(`设备与 Docker 开关无效：${key}`);
   }
+  if (!["host", "vm"].includes(bridge.dockerPrefer)) throw new Error("优先使用的 Docker 必须是 host 或 vm");
   if (!Array.isArray(bridge.devices) || bridge.devices.some((item) => typeof item !== "string" || !DEVICE_SERIAL.test(item))) {
     throw new Error("设备序列号无效");
   }

@@ -7,6 +7,7 @@ import { AdbForwards, encode, handleAdb, parseDevices, type AdbContext } from ".
 import { BuildOutput } from "../src/core/hostBridge/buildTrace";
 import { Connections, listenUnix, resolveShared } from "../src/core/hostBridge/common";
 import { createDockerProxy } from "../src/core/hostBridge/docker";
+import { elevated } from "../src/core/hostBridge/dockerPolicy";
 import { hashApp, parseSimctl } from "../src/core/hostBridge/ios";
 import { NoopPortForwarder } from "../src/core/ports";
 import { bridgeScript, missingExtras, requiredExtras } from "../src/core/vm/bridgeGuest";
@@ -235,6 +236,8 @@ function fakeDocker(): http.Server {
       if (url.startsWith("/volumes/")) return json(404, { message: "no such volume" });
       if (url === "/containers/json") return json(200, []);
       if (url === "/networks/mdm_default") return json(200, { Labels: {} });
+      if (url === "/networks/appnet") return json(200, { Labels: {}, Driver: "bridge" });
+      if (url === "/networks/abc123") return json(200, { Labels: {}, Driver: "host" });
       if (url === "/exec/abcd/json") return json(200, { ContainerID: FOREIGN });
       if (url === "/exec/beef/json") return json(200, { ContainerID: OWNED });
       json(200, {});
@@ -251,16 +254,20 @@ function fakeDocker(): http.Server {
 describe("Docker 白名单代理", () => {
   const upstreamPath = path.join(root, "up.sock");
   const socketPath = path.join(root, "docker.sock");
+  let manage = false;
 
   beforeAll(async () => {
     const upstream = fakeDocker();
     await listenUnix(upstream, upstreamPath);
-    const proxy = createDockerProxy({ blocked: () => undefined, socket: () => upstreamPath, shared: () => [shared] }, new Connections());
+    const proxy = createDockerProxy({ blocked: () => undefined, socket: () => upstreamPath, shared: () => [shared], manage: () => manage }, new Connections());
     await listenUnix(proxy, socketPath);
     closers.push(() => upstream.close(), () => proxy.close());
   });
 
-  beforeEach(() => (seen.length = 0));
+  beforeEach(() => {
+    seen.length = 0;
+    manage = false;
+  });
 
   function call(method: string, route: string, body?: unknown): Promise<{ status: number; text: string; headers: http.IncomingHttpHeaders }> {
     const payload = body === undefined ? undefined : JSON.stringify(body);
@@ -347,6 +354,41 @@ describe("Docker 白名单代理", () => {
     expect(inspect.text).not.toContain("topsecret");
     expect(inspect.text).not.toContain("/Users/me/private");
     expect((await call("GET", "/containers/mysql8/logs?stdout=1")).status).toBe(200);
+  });
+
+  it("开启操作本机原有容器后可以启停、进入和删除，提权配置和卷删除仍拦截", async () => {
+    manage = true;
+    for (const route of ["/containers/mysql8/stop", "/containers/mysql8/start"]) expect((await call("POST", route)).status, route).toBe(200);
+    expect((await call("POST", "/containers/mysql8/exec", { Cmd: ["id"] })).status).toBe(200);
+    expect((await call("POST", "/containers/mysql8/exec", { Cmd: ["id"], Privileged: true })).status).toBe(403);
+    expect((await call("DELETE", "/containers/mysql8?v=1")).status).toBe(403);
+    expect((await call("DELETE", "/containers/mysql8?force=1")).status).toBe(200);
+    expect((await call("DELETE", "/volumes/foreignvol")).status).toBe(403);
+    expect((await create({ HostConfig: { Privileged: true } })).status).toBe(403);
+    expect((await create({ HostConfig: { NetworkMode: "appnet", Binds: ["foreignvol:/x"] } })).status).toBe(201);
+    expect((await create({ HostConfig: { NetworkMode: "abc123" } })).status).toBe(403);
+    expect((await call("GET", "/containers/mysql8/json")).text).toContain("topsecret");
+  });
+
+  it("能提权的原有容器开启后仍只能查看", () => {
+    const home = "/Users/me";
+    const bind = (source: string) => ({ Mounts: [{ Type: "bind", Source: source }] });
+    for (const info of [
+      { HostConfig: { Privileged: true } },
+      { HostConfig: { PidMode: "host" } },
+      { HostConfig: { CapAdd: ["CAP_SYS_ADMIN"] } },
+      bind("/var/run/docker.sock"),
+      bind("/var/run"),
+      bind("/"),
+      bind("/Users"),
+      bind("/host_mnt/Users/me"),
+      bind("/Users/me/.ssh"),
+      bind("/Users/me/.kube/config"),
+      { HostConfig: { Binds: ["/Users/me/.aws:/aws"] } },
+    ]) {
+      expect(elevated(info, home), JSON.stringify(info)).toBe(true);
+    }
+    expect(elevated({ ...bind("/Users/me/work/data"), HostConfig: { CapAdd: ["IPC_LOCK"] } }, home)).toBe(false);
   });
 
   it("自己创建的容器可以停止与删除", async () => {
@@ -501,6 +543,12 @@ describe("虚拟机内设置", () => {
     expect(off).toContain("DOCKER_BUILDKIT=0");
     expect(off).not.toContain("mount --bind");
     expect(off).toContain("-delete");
+    const vm = { ...bridge, dockerPrefer: "vm" as const };
+    expect(requiredExtras(vm)).toEqual(["adb", "docker", "dockerd"]);
+    expect(requiredExtras({ ...vm, docker: false })).toEqual(["adb"]);
+    const preferVm = bridgeScript({ bridge: vm, hostHome: "/Users/me", context: "" });
+    expect(preferVm).toContain("'DOCKER_HOST=unix:///run/docker-vm.sock' 'DOCKER_BUILDKIT=1' > /etc/cagee/env.d/docker.env");
+    expect(preferVm).toContain("/usr/local/bin/docker-mac");
     const on = bridgeScript({ bridge: { ...bridge, hostBuild: true }, hostHome: "/Users/me", context: "" });
     expect(on).toContain("mac-shim");
     expect(on).toContain("/Users/me/Library/Android/sdk/platform-tools");
