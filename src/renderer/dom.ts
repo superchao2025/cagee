@@ -201,7 +201,9 @@ export function menu(
       const step = event.key === "ArrowDown" ? 1 : -1;
       visible[(current + step + visible.length) % visible.length]?.focus();
     } else if (search && event.target === search) {
-      return;
+      // 回车选中过滤后的第一项。
+      if (event.key !== "Enter" || event.isComposing) return;
+      visibleButtons()[0]?.click();
     } else return;
     event.preventDefault();
     event.stopPropagation();
@@ -284,7 +286,8 @@ export function dialog(title: string, body: HTMLElement, actions: HTMLElement[],
     onDismiss?.();
   };
   const onKey = (event: KeyboardEvent) => {
-    if (event.key !== "Escape") return;
+    // 下拉菜单开着时 Esc 只收起菜单。
+    if (event.key !== "Escape" || closeMenu) return;
     event.preventDefault();
     dismiss();
   };

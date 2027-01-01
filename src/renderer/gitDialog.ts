@@ -1,7 +1,7 @@
 // 项目行上的 Git 面板：分支、改动和冲突一屏看清。切换和更新直接执行，提交、推送和处理冲突交给快捷任务里配置的 Agent。
 import type { GitBranch, GitFile, GitRepo } from "../core/git";
 import { ACTION_TITLE, type QuickAction } from "../core/quickActions";
-import { dialog, h, icon, iconButton, toast, type IconName } from "./dom";
+import { dialog, dropdown, h, icon, iconButton, menu, toast, type IconName } from "./dom";
 import { gitWorking, runAction, runnerText, show, state } from "./store";
 
 /** 仓库目录 → 正在做的事。面板关掉后操作仍在进行，所以放在外面。 */
@@ -22,14 +22,6 @@ const conflicted = (repo: GitRepo): boolean => !!repo.conflicts.length || !!repo
 
 const textButton = (name: IconName, label: string, onclick: () => void, title = "", disabled = false): HTMLButtonElement =>
   h("button", { type: "button", class: "git-button", title, disabled, onclick }, icon(name), h("span", { textContent: label }));
-
-const section = (label: string, rows: HTMLElement[], tool?: HTMLElement): HTMLElement =>
-  h(
-    "section",
-    {},
-    h("div", { class: "panel-label" }, h("span", { textContent: label }), tool),
-    h("div", { class: "panel-rows git-list" }, ...rows),
-  );
 
 const empty = (name: IconName, text: string): HTMLElement => h("div", { class: "git-empty" }, icon(name), h("span", { textContent: text }));
 
@@ -123,9 +115,8 @@ function openInitDialog(project: string): void {
 export function openGitDialog(project: string): void {
   let repos: GitRepo[] | undefined;
   let failure = "";
+  /** 多仓库时选中的子目录名。 */
   let selected = "";
-  /** 打开分支列表时有值；null 表示还在读取。 */
-  let branches: GitBranch[] | null | undefined;
   const name = project.split("/").filter(Boolean).pop() ?? project;
   const content = h("div", { class: "git-body" });
 
@@ -167,28 +158,35 @@ export function openGitDialog(project: string): void {
   const switchTo = (repo: GitRepo, branch: GitBranch) =>
     exclusive(repo, "切换中…", async () => {
       await window.cage.git.switch(repo.path, branch.name);
-      branches = undefined;
       await reload();
       toast(`${repo.name} 已切换到 ${branch.name}`);
     });
 
-  const toggleBranches = async (repo: GitRepo) => {
-    if (branches !== undefined) {
-      branches = undefined;
-      return render();
-    }
-    branches = null;
-    failure = "";
-    render();
+  /** 分支下拉，可以输入名称过滤。 */
+  const pickBranch = async (repo: GitRepo, anchor: HTMLElement) => {
+    let branches: GitBranch[];
     try {
-      const found = await window.cage.git.branches(repo.path);
-      // 读取期间用户可能已经收起或换了仓库。
-      if (branches === null && selected === repo.path) branches = found;
+      branches = await window.cage.git.branches(repo.path);
     } catch (err) {
       failure = message(err);
-      branches = undefined;
+      return render();
     }
-    render();
+    // 读取期间面板可能已经重绘或关掉。
+    if (!anchor.isConnected) return;
+    if (!branches.length) return toast("还没有任何分支");
+    menu(
+      anchor,
+      branches.map((branch) => ({
+        label: branch.remote ? `${branch.name}（远程）` : branch.name,
+        keywords: branch.name,
+        checked: branch.current,
+        action: () => {
+          if (!branch.current) void switchTo(repo, branch);
+        },
+      })),
+      true,
+      true,
+    );
   };
 
   const run = (action: QuickAction) => {
@@ -196,33 +194,53 @@ export function openGitDialog(project: string): void {
     void runAction(action, project);
   };
 
-  const headCard = (repo: GitRepo): HTMLElement => {
+  const line = (label: string, ...nodes: HTMLElement[]): HTMLElement =>
+    h("div", { class: "git-line" }, h("span", { class: "git-label", textContent: label }), ...nodes);
+
+  const repoSelect = (list: GitRepo[]): HTMLButtonElement => {
+    const select: HTMLButtonElement = dropdown(
+      selected,
+      list.map((repo) => {
+        const note = repo.error ? "无法读取" : conflicted(repo) ? "有冲突" : repo.changed ? `${repo.changed} 个改动` : "";
+        return [repo.name, [repo.name, repo.error ? "" : repo.branch || "游离 HEAD", note].filter(Boolean).join(" · ")];
+      }),
+      () => {
+        selected = select.value;
+        failure = "";
+        render();
+      },
+      true,
+    );
+    return select;
+  };
+
+  /** 仓库和分支的选择放在一张卡片里。 */
+  const headCard = (list: GitRepo[], repo: GitRepo): HTMLElement => {
     const doing = running.get(repo.path);
+    const refresh = iconButton("refresh", "刷新", () => void reload());
+    const repoLine = list.length > 1 && line("仓库", repoSelect(list), ...(repo.error ? [refresh] : []));
+    if (repo.error) return h("div", { class: "git-head" }, repoLine || line("仓库", h("span", { class: "spacer", textContent: repo.name }), refresh));
+
+    const branch = h(
+      "button",
+      {
+        type: "button",
+        class: "select",
+        title: conflicted(repo) ? "先处理冲突" : "切换分支",
+        disabled: conflicted(repo) || !!doing,
+        onclick: () => void pickBranch(repo, branch),
+      },
+      h("span", { class: "git-branch-name" }, icon("branch"), h("span", { textContent: repo.branch || "游离 HEAD" })),
+      icon("chevron"),
+    );
     const noPull = conflicted(repo) ? "先处理冲突" : !repo.branch ? "游离 HEAD 不能更新" : !repo.upstream ? "当前分支没有上游分支" : "";
     const moved = [repo.ahead && `领先 ${repo.ahead}`, repo.behind && `落后 ${repo.behind}`].filter(Boolean).join("，");
     return h(
       "div",
       { class: "git-head" },
-      h(
-        "div",
-        { class: "git-current" },
-        h(
-          "button",
-          {
-            type: "button",
-            class: "git-branch",
-            title: conflicted(repo) ? "先处理冲突" : "切换分支",
-            disabled: conflicted(repo) || !!doing,
-            onclick: () => void toggleBranches(repo),
-          },
-          icon("branch"),
-          h("strong", { textContent: repo.branch || "游离 HEAD" }),
-          icon(branches === undefined ? "chevron" : "up"),
-        ),
-        h("div", { class: "git-sync", textContent: repo.upstream ? `${repo.upstream} · ${moved || "已同步"}` : "没有上游分支" }),
-      ),
-      textButton("pull", doing ?? "更新", () => void pull(repo), noPull || "git pull", !!noPull || !!doing),
-      iconButton("refresh", "刷新", () => void reload()),
+      repoLine,
+      line("分支", branch, textButton("pull", doing ?? "更新", () => void pull(repo), noPull || "git pull", !!noPull || !!doing), refresh),
+      h("div", { class: "git-sync", textContent: repo.upstream ? `${repo.upstream} · ${moved || "已同步"}` : "没有上游分支" }),
     );
   };
 
@@ -242,67 +260,19 @@ export function openGitDialog(project: string): void {
       ...repo.conflicts.map((file) => h("div", { class: "git-path", textContent: file, title: file })),
     );
 
-  const branchList = (repo: GitRepo): HTMLElement => {
-    if (!branches) return section("分支", [empty("clock", "正在读取…")]);
-    const rows = branches.map((branch) => ({
-      branch,
-      node: h(
-        "button",
-        {
-          type: "button",
-          class: branch.current ? "git-branch-row current" : "git-branch-row",
-          disabled: branch.current || running.has(repo.path),
-          onclick: () => void switchTo(repo, branch),
-        },
-        icon(branch.current ? "check" : "branch"),
-        h("span", { class: "git-path", textContent: branch.name }),
-        h("small", { textContent: branch.current ? "当前" : branch.remote ? "远程" : "" }),
-      ),
-    }));
-    const search = h("input", { class: "git-search", placeholder: "输入筛选分支" });
-    search.oninput = () => {
-      const query = search.value.trim().toLowerCase();
-      for (const { branch, node } of rows) node.hidden = !!query && !branch.name.toLowerCase().includes(query);
-    };
-    queueMicrotask(() => search.focus());
-    return h(
-      "div",
-      { class: "git-body" },
-      search,
-      section("切换分支", rows.length ? rows.map((row) => row.node) : [empty("info", "还没有任何分支")]),
-    );
-  };
-
+  /** 改动列表占掉剩下的高度，自己滚动，对话框大小不随文件数变化。 */
   const changeList = (repo: GitRepo): HTMLElement => {
-    if (!repo.changed) return section("改动", [empty("check", "工作区干净")]);
     const hidden = repo.changed - repo.files.length;
-    return section(`改动 ${repo.changed}`, [...repo.files.map(fileRow), ...(hidden > 0 ? [empty("more", `还有 ${hidden} 个文件`)] : [])]);
-  };
-
-  const tabs = (list: GitRepo[]): HTMLElement =>
-    h(
-      "div",
-      { class: "git-tabs" },
-      ...list.map((repo) =>
-        h(
-          "button",
-          {
-            type: "button",
-            class: repo.path === selected ? "selected" : "",
-            title: repo.path,
-            onclick: () => {
-              selected = repo.path;
-              branches = undefined;
-              failure = "";
-              render();
-            },
-          },
-          (conflicted(repo) || repo.error || repo.changed > 0) && h("span", { class: conflicted(repo) || repo.error ? "dot err" : "dot warn" }),
-          h("span", { textContent: repo.name }),
-          h("small", { textContent: repo.error ? "无法读取" : repo.branch || "游离 HEAD" }),
-        ),
-      ),
+    const rows = repo.changed
+      ? [...repo.files.map(fileRow), ...(hidden > 0 ? [empty("more", `还有 ${hidden} 个文件`)] : [])]
+      : [empty("check", "工作区干净")];
+    return h(
+      "section",
+      { class: "git-changes" },
+      h("div", { class: "panel-label" }, h("span", { textContent: repo.changed ? `改动 ${repo.changed}` : "改动" })),
+      h("div", { class: repo.changed ? "panel-rows git-list" : "panel-rows git-list blank" }, ...rows),
     );
+  };
 
   const commit = h("button", { type: "button", textContent: ACTION_TITLE.commit, onclick: () => run("commit") });
   const push = h("button", { type: "button", class: "primary", textContent: ACTION_TITLE.push, onclick: () => run("push") });
@@ -313,7 +283,7 @@ export function openGitDialog(project: string): void {
     const blocked = list.some(conflicted) ? "先处理冲突" : list.some((repo) => running.has(repo.path)) ? "等当前操作结束" : "";
     const clean = list.every((repo) => !repo.error && !repo.changed);
     const pushed = clean && list.every((repo) => repo.upstream && !repo.ahead);
-    commit.hidden = push.hidden = !list.length;
+    commit.hidden = push.hidden = !!repos && !list.length;
     commit.disabled = !list.length || !!blocked || clean;
     commit.title = blocked || (clean ? "没有改动" : "");
     push.disabled = !list.length || !!blocked || pushed;
@@ -321,13 +291,15 @@ export function openGitDialog(project: string): void {
   };
 
   const body = (): (HTMLElement | false | undefined)[] => {
-    if (!repos) return [failure ? h("div", { class: "git-error", textContent: failure }) : empty("clock", "正在读取…")];
-    const repo = repos.find((item) => item.path === selected) ?? repos[0];
+    if (!repos) {
+      return [h("div", { class: "git-fill" }, failure ? h("div", { class: "git-error", textContent: failure }) : empty("clock", "正在读取…"))];
+    }
+    const repo = repos.find((item) => item.name === selected) ?? repos[0];
     if (!repo) {
       return [
         h(
           "div",
-          { class: "git-init" },
+          { class: "git-fill" },
           icon("branch"),
           h("strong", { textContent: "这个项目还不是 git 仓库" }),
           h("button", {
@@ -342,7 +314,7 @@ export function openGitDialog(project: string): void {
         ),
       ];
     }
-    selected = repo.path;
+    selected = repo.name;
     const session = gitWorking(project);
     return [
       session &&
@@ -359,10 +331,9 @@ export function openGitDialog(project: string): void {
             },
           }),
         ),
-      repos.length > 1 && tabs(repos),
-      ...(repo.error
-        ? [h("div", { class: "git-error", textContent: repo.error })]
-        : [headCard(repo), conflicted(repo) && conflictCard(repo), branches === undefined ? changeList(repo) : branchList(repo)]),
+      headCard(repos, repo),
+      !repo.error && conflicted(repo) && conflictCard(repo),
+      repo.error ? h("div", { class: "git-fill" }, h("div", { class: "git-error", textContent: repo.error })) : changeList(repo),
       !!failure && h("div", { class: "git-error", textContent: failure }),
       !!state.status &&
         h("div", { class: "panel-note", textContent: `${repos.length > 1 ? "提交和推送会处理项目里的所有仓库。" : ""}提交、推送和处理冲突${runnerText("commit")}` }),
@@ -384,7 +355,7 @@ export function openGitDialog(project: string): void {
     ),
     [h("button", { type: "button", textContent: "关闭", onclick: () => close() }), commit, push],
   );
-  document.querySelector(".dialog")?.classList.add("panel-dialog");
+  document.querySelector(".dialog")?.classList.add("panel-dialog", "git-dialog");
   render();
   void reload();
 }
