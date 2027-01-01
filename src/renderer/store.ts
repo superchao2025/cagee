@@ -33,7 +33,7 @@ import type { TerminalInfo } from "../main/terminals";
 import { askConfirm, askText, dialog, dropdown, h, toast } from "./dom";
 
 export type View = "home" | "terminal" | "browser" | "files" | "network" | "vm" | "settings";
-export type SettingsTab = "claude" | "cursor" | "codex" | "network" | "session" | "quick" | "mcp" | "projects" | "dependencies" | "devices" | "vm";
+export type SettingsTab = "claude" | "cursor" | "codex" | "network" | "session" | "quick" | "mcp" | "projects" | "devices" | "vm";
 
 export const state = {
   status: undefined as Status | undefined,
@@ -634,18 +634,11 @@ export function removeShareRoot(dir: string): void {
 export async function addDependency(): Promise<void> {
   const dir = await window.cage.pickDirectory();
   if (!dir || !state.status) return;
-  await act(() => editConfig((config) => ({ dependencies: [...(config.dependencies ?? []), dir] })));
-}
-
-export async function addCommonDependencies(): Promise<void> {
-  if (!state.status) return;
-  const current = state.status.config.dependencies ?? [];
-  const extra = (state.status.suggestedDependencies ?? []).filter((dir) => !current.includes(dir));
-  if (!extra.length) {
-    toast("常见依赖目录都已添加，或本机还没有这些缓存");
+  if (state.status.config.hostBridge.hostBuild && state.status.suggestedDependencies?.includes(dir)) {
+    toast("这个目录已经自动挂载");
     return;
   }
-  await act(() => editConfig((config) => ({ dependencies: [...new Set([...(config.dependencies ?? []), ...extra])] })));
+  await act(() => editConfig((config) => ({ dependencies: [...(config.dependencies ?? []), dir] })));
 }
 
 export function removeDependency(dir: string): void {

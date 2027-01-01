@@ -1,7 +1,7 @@
 // 给虚拟机里每个会话的通用说明：接入了哪些目录、各项目怎么编译安装、本机有哪些编译环境，以及用户自己补充的内容。
 import fs from "node:fs";
 import path from "node:path";
-import type { Config } from "./config";
+import { mountDependencies, type Config } from "./config";
 import { paths } from "./paths";
 import { available, hostDirs, loadRegistry, readyEntries, type Registry } from "./toolchain/registry";
 
@@ -133,6 +133,7 @@ function toolchainLines(registry: Registry): string[] {
 
 export function sessionContext(config: Config, registry: Registry = loadRegistry()): string {
   const { docker, dockerPrefer, dockerManage } = config.hostBridge;
+  const dependencies = mountDependencies(config);
   const existing = dockerManage
     ? "Mac 上原有的容器可以启停、exec 和删除（特权容器、挂载了 Docker 套接字或密钥目录的除外）；删除或改动数据前先向用户确认。"
     : "Mac 上原有的容器只能查看状态和日志。";
@@ -161,7 +162,7 @@ export function sessionContext(config: Config, registry: Registry = loadRegistry
     "",
     ...projectLines(config),
     ...((config.shareRoots ?? []).length ? ["", `共享根目录（其下的内容都可读写）：${config.shareRoots.join("、")}`] : []),
-    ...(config.dependencies.length ? ["", "## 映射进来的依赖缓存目录", "", "来自 Mac，用于查阅依赖源码：", ...config.dependencies.map((dir) => `- ${dir}`)] : []),
+    ...(dependencies.length ? ["", "## 映射进来的依赖缓存目录", "", "来自 Mac，用于查阅依赖源码：", ...dependencies.map((dir) => `- ${dir}`)] : []),
     "",
     ...buildLines(config),
     ...(config.hostBridge.hostBuild ? ["", ...toolchainLines(registry)] : []),

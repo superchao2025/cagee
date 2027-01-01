@@ -116,7 +116,6 @@ export function envCard(status: Status): HTMLElement {
     ...found.map(toolRow),
     missing.length > 0 && muted(`没有找到：${missing.join("、")}`),
     declined.length > 0 && muted(`已拒绝安装：${declined.join("、")}`),
-    ...(info?.dirs ?? []).map((item) => muted(`${item.label}：${item.path}`)),
     info?.freeGiB != null && muted(`磁盘可用空间：${info.freeGiB} GiB`),
   );
 }

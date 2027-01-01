@@ -625,6 +625,30 @@ describe("依赖目录", () => {
     expect(daemon.status().config.workspaces).toEqual([workspace]);
   });
 
+  it("开启本机编译时自动挂载缓存目录，关闭后移除，新生成的缓存不打断会话", async () => {
+    const home = tempDir("home-");
+    vi.stubEnv("HOME", home);
+    try {
+      const m2 = path.join(home, ".m2", "repository");
+      fs.mkdirSync(m2, { recursive: true });
+      const daemon = createDaemon();
+      await daemon.up();
+      expect(daemon.status().vm.dependencies).toEqual([]);
+      const bridge = daemon.status().config.hostBridge;
+      await daemon.updateConfig({ hostBridge: { ...bridge, hostBuild: true } });
+      expect(daemon.status().vm.dependencies).toEqual([fs.realpathSync(m2)]);
+      expect(daemon.status().config.dependencies).toEqual([]);
+
+      fs.mkdirSync(path.join(home, ".npm"));
+      expect(daemon.status().vm.needsRestart).toBe(false);
+
+      await daemon.updateConfig({ hostBridge: { ...bridge, hostBuild: false } });
+      expect(daemon.status().vm.dependencies).toEqual([]);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
   it("依赖目录被清理后仍能添加项目", async () => {
     const daemon = createDaemon();
     await daemon.up();

@@ -1,9 +1,9 @@
 // 设置页：虚拟机使用本机 Android 设备、iOS 模拟器、Docker 和构建工具。
 import type { Status } from "../core/daemon";
 import type { BridgeInfo } from "../core/hostBridge";
-import { dropdown, h, heading, infoButton, toast } from "./dom";
+import { dropdown, h, heading, iconButton, infoButton, toast } from "./dom";
 import { envCard } from "./envCard";
-import { act, changed, putConfig } from "./store";
+import { act, addDependency, changed, putConfig, removeDependency } from "./store";
 
 const RELOAD_MS = 5_000;
 
@@ -127,6 +127,24 @@ function dockerCard(preferVm: boolean): HTMLElement {
   );
 }
 
+function cacheCard(status: Status): HTMLElement {
+  const auto = status.config.hostBridge.hostBuild ? (status.suggestedDependencies ?? []) : [];
+  const manual = (status.config.dependencies ?? []).filter((dir) => !auto.includes(dir));
+  const title = heading(
+    "缓存目录",
+    "按原路径挂进虚拟机，供 Agent 查阅依赖源码。开启“在 Mac 上编译和安装”时，本机已有的依赖缓存和 SDK 目录自动挂载；其他目录可以手动添加。不要添加含账号密钥的配置目录。添加或移除后会自动重启虚拟机。",
+  );
+  title.append(iconButton("plus", "添加挂载目录", () => void addDependency()));
+  return h(
+    "div",
+    { class: "settings-section" },
+    title,
+    ...auto.map((dir) => row(dir, h("span", { class: "chip on", textContent: "自动" }))),
+    ...manual.map((dir) => row(dir, h("button", { type: "button", textContent: "移除", onclick: () => removeDependency(dir) }))),
+    auto.length + manual.length === 0 && muted("还没有挂载目录。"),
+  );
+}
+
 export function devicesTab(status: Status): HTMLElement {
   const bridge = status.config.hostBridge;
   return h(
@@ -154,7 +172,7 @@ export function devicesTab(status: Status): HTMLElement {
         "在 Mac 上编译和安装",
         bridge.hostBuild,
         (hostBuild) => save({ hostBuild }),
-        "会话里的 Gradle、Maven、Xcode、Flutter、CocoaPods、adb 等命令转到 Mac 执行，包括打包、部署和安装到真机。构建脚本以你的用户身份在 Mac 上运行，可以读写你的文件并直接联网。",
+        "会话里的 Gradle、Maven、Xcode、Flutter、CocoaPods、adb 等命令转到 Mac 执行，包括打包、部署和安装到真机。构建脚本以你的用户身份在 Mac 上运行，可以读写你的文件并直接联网。开关同时决定缓存目录是否自动挂进虚拟机，挂载有变化时会自动重启虚拟机。",
       ),
       ...toggle(
         "Android 设备",
@@ -193,6 +211,7 @@ export function devicesTab(status: Status): HTMLElement {
         : []),
     ),
     bridge.hostBuild && envCard(status),
+    cacheCard(status),
     installRows(status),
     (bridge.adb || bridge.hostBuild) && androidCard(),
     bridge.docker && dockerCard(bridge.dockerPrefer === "vm"),

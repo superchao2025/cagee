@@ -12,6 +12,7 @@ import {
   saveConfig,
   checkWorkspace,
   checkDependency,
+  mountDependencies,
   resolveShareList,
   normalizeProjectTree,
   suggestedDependencies,
@@ -575,10 +576,15 @@ async function dependency(argv: string[]): Promise<number> {
     const target = path.resolve(dir ?? process.cwd());
     const real = fs.existsSync(target) ? fs.realpathSync(target) : target;
     await applyConfig((latest) => ({ dependencies: (latest.dependencies ?? []).filter((item) => item !== real) }));
-    out(`已移除 ${real}。`);
+    const config = loadConfig();
+    const auto = config.hostBridge.hostBuild && suggestedDependencies().includes(real);
+    out(auto ? `已移除手动添加项。${real} 是缓存目录，开启本机编译时仍会自动挂载。` : `已移除 ${real}。`);
   } else if (action === "list") {
-    for (const item of current) out(item);
-    if (current.length === 0) out("还没有依赖目录，使用 cage dep add <目录> 或 cage dep add-common 添加。");
+    const config = loadConfig();
+    const auto = config.hostBridge.hostBuild ? suggestedDependencies() : [];
+    const all = mountDependencies(config);
+    for (const item of all) out(auto.includes(item) ? `${item}（自动）` : item);
+    if (all.length === 0) out("还没有依赖目录，使用 cage dep add <目录> 添加。");
   } else {
     throw new Error("用法：cage dep [list | add [目录] | add-common | remove <目录>]");
   }

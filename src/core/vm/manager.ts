@@ -2,7 +2,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import type { Share, VmLayout } from "../checks/runner";
-import { checkDependency, checkWorkspace, outermostDirs, type Config } from "../config";
+import { checkDependency, checkWorkspace, mountDependencies, outermostDirs, type Config } from "../config";
 import { paths, resourceDir } from "../paths";
 import { sessionContext } from "../sessionContext";
 import {
@@ -97,6 +97,8 @@ export class VmManager {
   mountedWorkspaces: string[] = [];
   /** 当前虚拟机实际挂载的依赖目录。 */
   mountedDependencies: string[] = [];
+  /** 当前虚拟机启动时是否开启了本机编译，决定缓存目录是否自动挂载。 */
+  appliedHostBuild = false;
   /** 当前虚拟机启动时使用的 CPU 数。 */
   appliedCpus = 0;
   /** 当前虚拟机启动时使用的内存上限，单位 MiB。 */
@@ -156,7 +158,7 @@ export class VmManager {
     const catchup = await ensureCatchup(config.upstream, progress);
     const disk = await this.prepareDisk(config, progress);
     const workspaces = workspaceShares(outermostDirs([...(config.shareRoots ?? []), ...config.workspaces]));
-    const dependencies = dependencyShares(config.dependencies ?? []);
+    const dependencies = dependencyShares(mountDependencies(config));
     fs.mkdirSync(paths.tmp, { recursive: true, mode: 0o700 });
     this.shares = [
       ...workspaces,
@@ -181,6 +183,7 @@ export class VmManager {
     this.appliedMemoryMiB = config.vm.memoryMiB;
     this.appliedDiskGiB = config.vm.diskGiB;
     this.appliedSwapGiB = config.vm.swapGiB;
+    this.appliedHostBuild = config.hostBridge.hostBuild;
     try {
       await waitForSsh(() => this.running);
       // 控制命令共用一条连接，多个会话并行；默认上限 10 不够。sshd -i 每次登录都重新读取配置。

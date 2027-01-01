@@ -464,7 +464,13 @@ export function resolveShareList(
   ];
 }
 
-/** 本机已存在、适合作为基础依赖映射的缓存目录。不含带账号密钥的配置目录。 */
+/** 实际要挂进虚拟机的依赖目录：开启本机编译时自动带上识别到的缓存，再加上手动添加的。 */
+export function mountDependencies(config: Config, home = os.homedir()): string[] {
+  const auto = config.hostBridge.hostBuild ? suggestedDependencies(home) : [];
+  return [...new Set([...auto, ...(config.dependencies ?? [])])];
+}
+
+/** 本机已存在、适合自动挂载的缓存目录。固定清单，不含带账号密钥的配置目录。 */
 export function suggestedDependencies(home = os.homedir()): string[] {
   const candidates = [
     path.join(home, ".m2", "repository"),
@@ -475,6 +481,8 @@ export function suggestedDependencies(home = os.homedir()): string[] {
     path.join(home, ".pub-cache"),
     path.join(home, ".konan"),
     path.join(home, ".swiftpm"),
+    path.join(home, "go", "pkg", "mod"),
+    path.join(home, ".cargo", "registry"),
     path.join(home, "Library", "Android", "sdk"),
     path.join(home, "Library", "Java", "JavaVirtualMachines"),
   ];

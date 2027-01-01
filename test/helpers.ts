@@ -3,7 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import type { Guest, VmLayout } from "../src/core/checks/runner";
-import { outermostDirs, type Config } from "../src/core/config";
+import { mountDependencies, outermostDirs, type Config } from "../src/core/config";
 import type { VmLike } from "../src/core/daemon";
 import type { Gate } from "../src/core/gateway/gate";
 import { paths } from "../src/core/paths";
@@ -116,6 +116,7 @@ export class FakeVm implements VmLike {
   running = false;
   mountedWorkspaces: string[] = [];
   mountedDependencies: string[] = [];
+  appliedHostBuild = false;
   appliedCpus = 0;
   appliedMemoryMiB = 0;
   appliedDiskGiB = 0;
@@ -131,7 +132,8 @@ export class FakeVm implements VmLike {
   async start(config: Config): Promise<void> {
     this.running = true;
     this.mountedWorkspaces = outermostDirs([...(config.shareRoots ?? []), ...config.workspaces]);
-    this.mountedDependencies = [...(config.dependencies ?? [])];
+    this.mountedDependencies = mountDependencies(config);
+    this.appliedHostBuild = config.hostBridge.hostBuild;
     this.appliedCpus = config.vm.cpus;
     this.appliedMemoryMiB = config.vm.memoryMiB;
     this.appliedDiskGiB = config.vm.diskGiB;

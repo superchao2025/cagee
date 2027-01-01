@@ -11,8 +11,6 @@ import { envInfo, envModelsStamp, loadEnvInfo } from "./envCard";
 import { loadModels } from "./models";
 import {
   act,
-  addCommonDependencies,
-  addDependency,
   addProject,
   addShareRoot,
   assignProjectGroup,
@@ -37,7 +35,6 @@ import {
   post,
   putConfig,
   refresh,
-  removeDependency,
   removeProject,
   removeShareRoot,
   show,
@@ -365,7 +362,6 @@ const tabs: [SettingsTab, string][] = [
   ["quick", "快捷任务"],
   ["mcp", "MCP 服务"],
   ["projects", "项目"],
-  ["dependencies", "依赖"],
   ["devices", "设备与 Docker"],
   ["vm", "虚拟机"],
 ];
@@ -927,24 +923,6 @@ function projectsTab(status: Status): HTMLElement {
   );
 }
 
-function dependenciesTab(status: Status): HTMLElement {
-  const dependencies = status.config.dependencies ?? [];
-  return h(
-    "div",
-    {},
-    h(
-      "div",
-      { class: "settings-section" },
-      heading(
-        "基础依赖（映射进虚拟机）",
-        "把本机 Maven、Gradle、JDK、npm 等缓存和 Android SDK 挂进虚拟机，供 Claude / Cursor / Codex 做类型检查和编译。不要添加含账号密钥的配置目录。添加或移除后会自动重启虚拟机。",
-      ),
-      ...dependencies.map((dir) => h("div", { class: "workspace" }, h("span", { textContent: dir }), button("移除", () => removeDependency(dir)))),
-      dependencies.length === 0 && h("p", { class: "muted", textContent: "还没有依赖目录。" }),
-    ),
-  );
-}
-
 function vmTab(status: Status): HTMLElement {
   const ports = dropdown(status.config.forwardPorts ? "on" : "off", [
     ["on", "开启"],
@@ -973,10 +951,6 @@ function settingsActions(tab: SettingsTab): HTMLElement[] {
     actions.push(iconButton("share", "添加共享根目录", () => void addShareRoot()));
     actions.push(iconButton("group", "新建分组", () => void createProjectGroup()));
     actions.push(iconButton("plus", "添加项目目录", () => void addProject()));
-  }
-  if (tab === "dependencies") {
-    actions.push(iconButton("plus", "添加依赖目录", () => void addDependency()));
-    actions.push(iconButton("chip", "添加本机常见缓存", () => void addCommonDependencies()));
   }
   if (tab === "mcp") actions.push(iconButton("plus", "添加 MCP 服务", () => openMcpForm()));
   if (tab === "devices") {
@@ -1062,15 +1036,13 @@ export function renderSettings(): void {
     keyed(body, [tab, status.mcp], () => [mcpTab(status)]);
   } else if (tab === "projects") {
     keyed(body, [tab, status.config.workspaces, status.config.shareRoots, status.config.projectTree], () => [projectsTab(status)]);
-  } else if (tab === "dependencies") {
-    keyed(body, [tab, status.config.dependencies], () => [dependenciesTab(status)]);
   } else if (tab === "devices") {
     loadBridgeInfo();
     if (status.config.hostBridge.hostBuild) {
       loadEnvInfo();
       loadModels(status.config.envAgent);
     }
-    keyed(body, [tab, status.config.hostBridge, status.config.envAgent, status.config.envModel, status.vm.extras, bridgeInfo(), envInfo(), envModelsStamp(status.config.envAgent)], () => [
+    keyed(body, [tab, status.config.hostBridge, status.config.dependencies, status.suggestedDependencies, status.config.envAgent, status.config.envModel, status.vm.extras, bridgeInfo(), envInfo(), envModelsStamp(status.config.envAgent)], () => [
       devicesTab(status),
     ]);
   } else {

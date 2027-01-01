@@ -30,6 +30,7 @@ import {
   workspaceFor,
   checkWorkspace,
   checkDependency,
+  mountDependencies,
   resolveShareList,
   normalizeProjectTree,
   coveredBy,
@@ -126,6 +127,7 @@ export interface VmLike {
   running: boolean;
   mountedWorkspaces: string[];
   mountedDependencies: string[];
+  appliedHostBuild: boolean;
   appliedCpus: number;
   appliedMemoryMiB: number;
   appliedDiskGiB: number;
@@ -1190,7 +1192,7 @@ export class Daemon extends EventEmitter {
   private needsRestart(): boolean {
     if (!this.vm.running) return false;
     // 已删除的共享目录按原路径比较，不让状态查询因此报错。
-    const resolve = (dirs: string[]) => dirs.map((dir) => (fs.existsSync(dir) ? fs.realpathSync(dir) : dir)).sort();
+    const resolve = (dirs: string[]) => dirs.map((dir) => (fs.existsSync(dir) ? fs.realpathSync(dir) : dir));
     const wantedShares = [...(this.config.shareRoots ?? []), ...this.config.workspaces];
     const existingShares = wantedShares.flatMap((dir) => (fs.existsSync(dir) ? [fs.realpathSync(dir)] : []));
     const listedShares = new Set(resolve(wantedShares));
@@ -1198,12 +1200,22 @@ export class Daemon extends EventEmitter {
     return (
       existingShares.some((dir) => !coveredBy(dir, mountedShares)) ||
       mountedShares.some((dir) => !listedShares.has(dir)) ||
-      JSON.stringify(resolve(this.config.dependencies ?? [])) !== JSON.stringify([...this.vm.mountedDependencies].sort()) ||
+      this.dependenciesChanged() ||
       this.config.vm.cpus !== this.vm.appliedCpus ||
       this.config.vm.memoryMiB !== this.vm.appliedMemoryMiB ||
       this.config.vm.diskGiB !== this.vm.appliedDiskGiB ||
       this.config.vm.swapGiB !== this.vm.appliedSwapGiB
     );
+  }
+
+  private dependenciesChanged(): boolean {
+    const real = (dirs: string[]) => dirs.filter((dir) => fs.existsSync(dir)).map((dir) => fs.realpathSync(dir));
+    const wanted = real(mountDependencies(this.config));
+    // 缓存目录由构建陆续生成，新出现的等下次启动再挂，不打断会话；开关切换和手动添加立即生效。
+    const required =
+      this.config.hostBridge.hostBuild === this.vm.appliedHostBuild ? real(this.config.dependencies ?? []) : wanted;
+    const mounted = this.vm.mountedDependencies;
+    return required.some((dir) => !mounted.includes(dir)) || mounted.some((dir) => !wanted.includes(dir) && fs.existsSync(dir));
   }
 
   /** baseRevision 是调用方读到的配置版本；别处已经改过时拒绝，避免整组覆盖。 */
@@ -1243,8 +1255,11 @@ export class Daemon extends EventEmitter {
     if (before.forwardPorts !== next.forwardPorts) void this.syncPortForward();
     const context = (config: Config) =>
       JSON.stringify([config.workspaces, config.shareRoots, config.dependencies, config.sessionContext, config.forwardPorts]);
-    if (JSON.stringify(before.hostBridge) !== JSON.stringify(next.hostBridge)) this.bridgeChanged();
-    else if (context(before) !== context(next) && !this.needsRestart()) {
+    if (JSON.stringify(before.hostBridge) !== JSON.stringify(next.hostBridge)) {
+      // 需要重启时启动流程会重新写入虚拟机，这里只更新本机通道。
+      if (this.needsRestart()) void this.bridge?.refresh();
+      else this.bridgeChanged();
+    } else if (context(before) !== context(next) && !this.needsRestart()) {
       // 需要重启时启动流程会重新写入。
       void this.syncBridgeGuest().catch((err: Error) => this.log(`会话说明更新失败：${err.message}`));
     }

@@ -17,7 +17,6 @@ import {
   readyEntries,
   updateRegistry,
   verifyEntry,
-  type HostDir,
   type Registry,
   type ToolEntry,
   type ToolInput,
@@ -60,7 +59,6 @@ export interface EnvHost {
 export interface EnvInfo {
   tools: (ToolEntry & { available: boolean })[];
   scannedAt: number | null;
-  dirs: HostDir[];
   freeGiB: number | null;
   running: boolean;
   message: string;
@@ -176,7 +174,6 @@ export class EnvService {
     return {
       tools: registry.tools.map((item) => ({ ...item, available: available(item) })),
       scannedAt: registry.scannedAt,
-      dirs: hostDirs(),
       freeGiB: freeGiB(),
       running: this.jobs.size > 0,
       message: this.message,
