@@ -70,6 +70,26 @@ describe("可部署应用识别", () => {
     expect(detectApps(project({ "package.json": '{"dependencies":{"react":"19"}}' }))).toEqual([]);
   });
 
+  it("脚本编译、没有 Xcode 工程的 macOS 应用按 Info.plist 认，iOS 的和打好的包不算", () => {
+    const plist = (extra: string) => `<dict><key>CFBundlePackageType</key><string>APPL</string>${extra}</dict>`;
+    const mac = plist("<key>LSMinimumSystemVersion</key><string>13.0</string>");
+    const apps = detectApps(
+      project({
+        "android/settings.gradle": "",
+        "android/app/build.gradle": "plugins { id 'com.android.application' }",
+        "ios/App.xcodeproj/project.pbxproj": XCODE_IOS,
+        "ios/App/Info.plist": plist("<key>UILaunchScreen</key><dict/>"),
+        "macos/Info.plist": mac,
+        "macos/build.sh": "",
+        "macos/Old.app/Contents/Info.plist": mac,
+      }),
+    );
+    expect(apps.map(flags)).toEqual([" android ios mac"]);
+    expect(detectApps(project({ "ios/Info.plist": plist("") }))).toEqual([]);
+    const xcode = project({ "Tool.xcodeproj/project.pbxproj": 'productType = "com.apple.product-type.application"; SDKROOT = macosx;', "Tool/Info.plist": mac });
+    expect(detectApps(xcode).map(flags)).toEqual([" mac"]);
+  });
+
   it("Electron 只能部署到主机", () => {
     expect(detectApps(project({ "package.json": '{"devDependencies":{"electron":"1"}}' })).map(flags)).toEqual([" mac"]);
   });

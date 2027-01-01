@@ -323,7 +323,7 @@ function envPrompt(app: string): string {
 const DEPLOY_STEPS: Record<DeviceAction, string[]> = {
   "deploy-mac": [
     "目标是我的这台 Mac。按项目类型处理：",
-    "- macOS 应用：打出安装包或 .app，装到 /Applications 并打开。同名应用正在运行时先用 osascript 让它正常退出再覆盖，不要强杀。",
+    "- macOS 应用：项目有自带的构建、安装脚本或说明时按它执行，输入法、扩展等装到各自规定的目录；否则打出安装包或 .app，装到 /Applications 并打开。同名应用正在运行时先用 osascript 让它正常退出再覆盖，不要强杀。安装需要管理员密码时弹系统密码框让我输入。",
     "- 服务端或网页项目：构建后在 Mac 上后台运行（用 nohup 并重定向输出），之前由脚本启动的进程先停掉，确认端口可访问。",
     "- 命令行工具：按项目说明安装到本机。",
     "复制到 /Applications、打开应用等虚拟机里做不到的步骤放到 .mac.sh 里。",

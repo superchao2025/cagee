@@ -37,6 +37,11 @@ const XCODE_IOS = new RegExp(`${XCODE_APP}(?=[\\s\\S]*(IPHONEOS_DEPLOYMENT_TARGE
 const XCODE_MAC = new RegExp(
   `${XCODE_APP}(?:(?=[\\s\\S]*(SDKROOT = macosx|SUPPORTED_PLATFORMS = "[^"]*macosx))|(?=[\\s\\S]*MACOSX_DEPLOYMENT_TARGET)(?![\\s\\S]*(IPHONEOS_DEPLOYMENT_TARGET|SDKROOT = iphoneos)))`,
 );
+/** 不用 Xcode 工程、靠脚本编译的 macOS 应用（输入法、菜单栏程序等），凭手写的 Info.plist 认。 */
+const MAC_PLIST =
+  /^(?=[\s\S]*<string>APPL<\/string>)(?=[\s\S]*<key>(?:LSMinimumSystemVersion|InputMethodConnectionName)<\/key>)(?![\s\S]*<key>(?:LSRequiresIPhoneOS|UIDeviceFamily|UILaunchScreen)<\/key>)/;
+/** 打好的应用包，不是源码。 */
+const BUNDLE = /\.(app|appex|framework|xcarchive)$/i;
 const MOBILE: Platform[] = ["android", "ios"];
 
 /**
@@ -49,6 +54,7 @@ const RULES: { file: RegExp; content?: RegExp; flag: Flag; defaults?: Platform[]
   { file: /^build\.gradle(\.kts)?$/, content: /compose\.desktop\s*\{/, flag: "mac" },
   { file: /^project\.pbxproj$/, content: XCODE_IOS, flag: "ios" },
   { file: /^project\.pbxproj$/, content: XCODE_MAC, flag: "mac" },
+  { file: /^Info\.plist$/, content: MAC_PLIST, flag: "mac" },
   { file: /^package\.json$/, content: /"(react-native|expo|@capacitor\/core|@dcloudio\/uni-app)"\s*:/, flag: "cross", defaults: MOBILE },
   { file: /^pubspec\.yaml$/, content: /sdk:\s*flutter/, flag: "cross", defaults: MOBILE },
   { file: /^package\.json$/, content: /"@tauri-apps\/cli"\s*:/, flag: "cross" },
@@ -123,7 +129,7 @@ function scan(root: string): Scan {
     for (const entry of entries) {
       const child = rel ? `${rel}/${entry.name}` : entry.name;
       if (entry.isDirectory()) {
-        if (depth < MAX_DEPTH && !entry.name.startsWith(".") && !SKIP.has(entry.name.toLowerCase())) queue.push({ rel: child, depth: depth + 1 });
+        if (depth < MAX_DEPTH && !entry.name.startsWith(".") && !SKIP.has(entry.name.toLowerCase()) && !BUNDLE.test(entry.name)) queue.push({ rel: child, depth: depth + 1 });
         continue;
       }
       const match = PROFILE_FILE.exec(entry.name);
@@ -188,10 +194,13 @@ export function detectApps(root: string): DeployApp[] {
     runnable("cross").filter((dir) => !found.names.get(dir)?.has("pubspec.yaml") || found.names.get(dir ? `${dir}/lib` : "lib")?.has("main.dart")),
   );
   const has = (at: string, ...names: string[]) => names.some((name) => found.names.get(at)?.has(name));
+  const inXcodeProject = (dir: string) => ancestors(dir).some((at) => [...(found.names.get(at) ?? [])].some((name) => name.endsWith(".xcodeproj")));
   for (const { dir, file, flag } of found.hits) {
     if (flag === "server" || flag === "cross") continue;
     // 没有 gradle 工程的 AndroidManifest（反编译出来的资源等）构建不了。
     if (file === "AndroidManifest.xml" && !ancestors(dir).some((at) => has(at, "build.gradle", "build.gradle.kts"))) continue;
+    // 有 Xcode 工程时 Info.plist 只是工程的一部分，平台以工程为准。
+    if (file === "Info.plist" && inXcodeProject(dir)) continue;
     appAt(nativeRoot(found, crossDirs, dir, file))[flag] = true;
   }
   // 有原生工程就按实际有的平台；一个都没有才按框架支持的来。
