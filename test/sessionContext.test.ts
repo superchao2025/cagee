@@ -37,6 +37,7 @@ describe("会话通用说明", () => {
     const base = { ...defaultConfig(), workspaces: [project], sessionContext: "用中文回复" };
     const off = sessionContext(base);
     expect(off).toContain(project);
+    expect(off).toContain("给当前会话起一个简短的中文名称");
     expect(off).toContain("无法编译");
     expect(off).not.toContain("mac pnpm");
     const on = sessionContext({ ...base, hostBridge: { ...base.hostBridge, hostBuild: true } });
