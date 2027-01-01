@@ -39,8 +39,8 @@ export function terminalPath(file: string): string {
   return /^[\p{L}\p{M}\p{N}_\-./+=:,@%]+$/u.test(file) ? file : quote(file);
 }
 
-/** 剪贴板文本如果是本机图片路径，返回规范化后的绝对路径。 */
-export function hostImagePath(text: string): string | undefined {
+/** 把 file URL 或绝对路径收成本机路径；不是路径时返回空。 */
+export function hostFilePath(text: string): string | undefined {
   let value = text.trim().replace(/^['"]|['"]$/g, "");
   if (!value || value.includes("\n")) return undefined;
   if (value.startsWith("file://")) {
@@ -50,9 +50,25 @@ export function hostImagePath(text: string): string | undefined {
       return undefined;
     }
   }
-  if (!path.isAbsolute(value)) return undefined;
-  const ext = path.extname(value).toLowerCase();
-  if (!IMAGE_EXT.has(ext)) return undefined;
+  return path.isAbsolute(value) ? value : undefined;
+}
+
+/** `text/uri-list` 里的每一行路径。注释和空行丢掉。 */
+export function clipboardFileUrls(text: string): string[] {
+  return text
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter((line) => line && !line.startsWith("#"));
+}
+
+export function isImageFile(file: string): boolean {
+  return IMAGE_EXT.has(path.extname(file).toLowerCase());
+}
+
+/** 剪贴板文本如果是本机图片路径，返回规范化后的绝对路径。 */
+export function hostImagePath(text: string): string | undefined {
+  const value = hostFilePath(text);
+  if (!value || !isImageFile(value)) return undefined;
   try {
     const real = fs.realpathSync(value);
     return fs.statSync(real).isFile() ? real : undefined;

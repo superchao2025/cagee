@@ -21,7 +21,7 @@ import {
   withDependencyDirs,
 } from "../src/guest/run";
 import { oscClipboardText } from "../src/main/oscClipboard";
-import { hostImagePath, pasteFileName } from "../src/main/pastePath";
+import { clipboardFileUrls, hostFilePath, hostImagePath, pasteFileName } from "../src/main/pastePath";
 import { extractLoginCode, extractLoginUrl, loginPageReady, waitingForLoginCode } from "../src/main/loginAssist";
 import type { Api } from "../src/core/sessionLoop";
 import { draftAfter, openCommand, shouldRetrySession, Terminals } from "../src/main/terminals";
@@ -327,6 +327,12 @@ describe("会话监督", () => {
     expect(hostImagePath(`file://${file}`)).toBe(fs.realpathSync(file));
     expect(hostImagePath(path.join(dir, "note.txt"))).toBeUndefined();
     expect(hostImagePath("看看这张图")).toBeUndefined();
+    const spaced = path.join(dir, "wechat shot.png");
+    fs.writeFileSync(spaced, "png");
+    const encoded = `file://${spaced.split("/").map(encodeURIComponent).join("/")}`;
+    expect(hostFilePath(encoded)).toBe(spaced);
+    expect(hostImagePath(encoded)).toBe(fs.realpathSync(spaced));
+    expect(clipboardFileUrls(`# comment\n${encoded}\n`)).toEqual([encoded]);
     expect(pasteFileName(".png", 1)).toMatch(/^paste-1-[0-9a-f]{8}\.png$/);
   });
 
