@@ -29,17 +29,13 @@ describe("项目类型识别", () => {
         "web/node_modules/x/Dockerfile": "",
       }),
     );
-    expect(kind).toEqual({ android: true, ios: true, mac: false, server: true, profiles: ["dev", "prod", "staging"] });
+    expect(kind).toEqual({ android: true, ios: true, server: true, profiles: ["dev", "prod", "staging"] });
   });
 
-  it("桌面应用只算 Mac，纯前端不算服务端", () => {
-    expect(detectProject(project({ "package.json": '{"devDependencies":{"electron":"1"}}' }))).toMatchObject({ mac: true, server: false });
-    expect(detectProject(project({ "package.json": '{"dependencies":{"react":"19"}}' }))).toMatchObject({
-      android: false,
-      ios: false,
-      mac: false,
-      server: false,
-    });
+  it("桌面应用和纯前端都不算移动端或服务端", () => {
+    for (const manifest of ['{"devDependencies":{"electron":"1"}}', '{"dependencies":{"react":"19"}}']) {
+      expect(detectProject(project({ "package.json": manifest }))).toMatchObject({ android: false, ios: false, server: false });
+    }
     expect(detectProject(project({ "package.json": '{"dependencies":{"express":"5"}}' }))).toMatchObject({ server: true });
   });
 });

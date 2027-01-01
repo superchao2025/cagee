@@ -12,7 +12,7 @@ import {
 } from "../core/projectGroups";
 import { $, h, icon, iconButton, keyed, menu, toast, type IconName } from "./dom";
 import { filesScope, openProjectFiles } from "./filesView";
-import { openGitMenu } from "./gitMenu";
+import { openGitDialog } from "./gitDialog";
 import { openRunMenu } from "./runMenu";
 import {
   addProject,
@@ -51,10 +51,37 @@ import { openContinueDialog } from "./terminalView";
 
 const collapsed = new Set<string>(JSON.parse(localStorage.getItem("collapsed") ?? "[]") as string[]);
 const collapsedGroups = new Set<string>(JSON.parse(localStorage.getItem("collapsedGroups") ?? "[]") as string[]);
-/** 展开了“内置 Agent”分类的项目。 */
-const builtinOpen = new Set<string>(JSON.parse(localStorage.getItem("builtinOpen") ?? "[]") as string[]);
-/** 展开了回收站的项目。 */
-const trashOpen = new Set<string>(JSON.parse(localStorage.getItem("trashOpen") ?? "[]") as string[]);
+/** 当前显示了“内置 Agent”的项目。不持久化，重启后恢复为隐藏。 */
+const builtinShown = new Set<string>();
+/** 当前显示了回收站的项目。不持久化，重启后恢复为隐藏。 */
+const trashShown = new Set<string>();
+
+/** 打开分类时若项目已折叠则一并展开。 */
+function expandProject(dir: string): void {
+  if (!collapsed.has(dir)) return;
+  collapsed.delete(dir);
+  localStorage.setItem("collapsed", JSON.stringify([...collapsed]));
+}
+
+/** 切换项目下“内置 Agent”的显示；打开时若项目已折叠则一并展开。 */
+function toggleBuiltin(dir: string): void {
+  if (builtinShown.has(dir)) builtinShown.delete(dir);
+  else {
+    builtinShown.add(dir);
+    expandProject(dir);
+  }
+  changed();
+}
+
+/** 切换项目下回收站的显示；打开时若项目已折叠则一并展开。 */
+function toggleTrash(dir: string): void {
+  if (trashShown.has(dir)) trashShown.delete(dir);
+  else {
+    trashShown.add(dir);
+    expandProject(dir);
+  }
+  changed();
+}
 
 function currentTree(): ProjectTreeNode[] {
   const config = state.status?.config;
@@ -92,6 +119,10 @@ function projectMenu(event: MouseEvent, dir: string): void {
   event.stopPropagation();
   const tree = currentTree();
   const grouped = !!groupIdOfProject(tree, dir);
+  const builtinCount = builtinSessions(dir);
+  const builtinVisible = builtinShown.has(dir);
+  const trashCount = state.status ? trashSessions(state.status, dir).length : 0;
+  const trashVisible = trashShown.has(dir);
   menu(
     event.currentTarget as HTMLElement,
     [
@@ -100,6 +131,16 @@ function projectMenu(event: MouseEvent, dir: string): void {
       { label: "修改别名", action: () => void renameProjectAlias(dir) },
       { label: "移到分组", action: () => moveProjectMenu(event.currentTarget as HTMLElement, dir, { x: event.clientX, y: event.clientY }) },
       grouped && { label: "移出分组", action: () => assignProjectGroup(dir) },
+      {
+        label: builtinVisible ? "隐藏内置 Agent" : `内置 Agent（${builtinCount}）`,
+        action: () => toggleBuiltin(dir),
+        disabled: !builtinVisible && !builtinCount,
+      },
+      {
+        label: trashVisible ? "隐藏回收站" : `回收站（${trashCount}）`,
+        action: () => toggleTrash(dir),
+        disabled: !trashVisible && !trashCount,
+      },
       { label: "移除项目", action: () => removeProject(dir) },
     ].filter((item): item is { label: string; action: () => void; disabled?: boolean; title?: string } => !!item),
     false,
@@ -354,32 +395,33 @@ function isBuiltin(info: TerminalInfo): boolean {
   return !!(info.action ?? state.status?.sessions.find((item) => item.id === info.sessionId)?.action);
 }
 
-/** “内置 Agent”分类默认收起。 */
+/** 项目下快捷按钮开出的会话数量。 */
+function builtinSessions(dir: string): number {
+  const live = state.terminals.filter((t) => t.kind === "session" && inside(t.cwd, dir) && isBuiltin(t)).length;
+  const pending = state.status ? pendingSessions(state.status, dir).filter((s) => s.action).length : 0;
+  return live + pending;
+}
+
+/** “内置 Agent”默认隐藏。从项目右键菜单打开后列出快捷会话；全部结束后自动隐藏。 */
 function builtinGroup(dir: string, live: TerminalInfo[], pending: Status["sessions"]): HTMLElement[] {
+  if (!builtinShown.has(dir)) return [];
   const count = live.length + pending.length;
-  if (!count) return [];
-  const open = builtinOpen.has(dir);
-  const warn = live.some((t) => t.limit || t.limitWait);
-  const busy = live.some((t) => t.busy);
-  const current = state.view === "terminal" && live.some((t) => t.id === state.terminalId);
+  if (!count) {
+    builtinShown.delete(dir);
+    return [];
+  }
   const head = h(
     "div",
     {
-      class: !open && current ? "row builtin active" : "row builtin",
+      class: "row builtin",
       title: "快捷按钮开的会话",
-      onclick: () => {
-        if (open) builtinOpen.delete(dir);
-        else builtinOpen.add(dir);
-        localStorage.setItem("builtinOpen", JSON.stringify([...builtinOpen]));
-        changed();
-      },
+      onclick: () => toggleBuiltin(dir),
     },
-    h("span", { class: open ? "tree-twist open" : "tree-twist" }, icon("chevron")),
+    h("span", { class: "tree-twist open" }, icon("chevron")),
     h("span", { class: "label", textContent: "内置 Agent" }),
-    !open && warn ? h("span", { class: "dot warn" }) : !open && busy && h("span", { class: "spinner", title: "正在执行" }),
     h("span", { class: "meta", textContent: String(count) }),
   );
-  return open ? [head, h("div", { class: "builtin-list" }, ...live.map(liveRow), ...pending.map(pendingRow))] : [head];
+  return [head, h("div", { class: "builtin-list" }, ...live.map(liveRow), ...pending.map(pendingRow))];
 }
 
 function trashRow(session: Status["sessions"][number]): HTMLElement {
@@ -405,23 +447,22 @@ function trashRow(session: Status["sessions"][number]): HTMLElement {
   return node;
 }
 
-/** 回收站默认收起。空时仍显示，方便看到清空入口。 */
+/** 回收站默认隐藏。从项目右键菜单打开后列出已删除会话；清空或删光后自动隐藏。 */
 function trashGroup(dir: string): HTMLElement[] {
+  if (!trashShown.has(dir)) return [];
   const sessions = state.status ? trashSessions(state.status, dir) : [];
-  const open = trashOpen.has(dir);
+  if (!sessions.length) {
+    trashShown.delete(dir);
+    return [];
+  }
   const head = h(
     "div",
     {
       class: "row trash",
       title: "已删除的会话",
-      onclick: () => {
-        if (open) trashOpen.delete(dir);
-        else trashOpen.add(dir);
-        localStorage.setItem("trashOpen", JSON.stringify([...trashOpen]));
-        changed();
-      },
+      onclick: () => toggleTrash(dir),
     },
-    h("span", { class: open ? "tree-twist open" : "tree-twist" }, icon("chevron")),
+    h("span", { class: "tree-twist open" }, icon("chevron")),
     icon("trash"),
     h("span", { class: "label", textContent: "回收站" }),
     h("span", { class: "meta", textContent: String(sessions.length) }),
@@ -435,11 +476,10 @@ function trashGroup(dir: string): HTMLElement[] {
           sessions.map((item) => item.id),
           "清空回收站？其中的会话和虚拟机里的对话都会删除，无法恢复。",
         ),
-        !sessions.length,
       ),
     ),
   );
-  return open ? [head, h("div", { class: "trash-list" }, ...sessions.map(trashRow))] : [head];
+  return [head, h("div", { class: "trash-list" }, ...sessions.map(trashRow))];
 }
 
 function project(dir: string, depth = 0): HTMLElement {
@@ -447,7 +487,9 @@ function project(dir: string, depth = 0): HTMLElement {
   const live = state.terminals.filter((t) => t.kind === "session" && inside(t.cwd, dir));
   const pending = state.status ? pendingSessions(state.status, dir) : [];
   const rows = [...live.filter((t) => !isBuiltin(t)).map(liveRow), ...pending.filter((s) => !s.action).map(pendingRow)];
-  const builtin = builtinGroup(dir, live.filter(isBuiltin), pending.filter((s) => s.action));
+  const builtinLive = live.filter(isBuiltin);
+  const builtinPending = pending.filter((s) => s.action);
+  const builtin = builtinGroup(dir, builtinLive, builtinPending);
   const trash = trashGroup(dir);
   const label = projectDisplayName(currentTree(), dir);
 
@@ -478,7 +520,7 @@ function project(dir: string, depth = 0): HTMLElement {
     h(
       "span",
       { class: "actions" },
-      iconButton("commit", "Git", (event) => void openGitMenu(event.currentTarget as HTMLElement, dir)),
+      iconButton("branch", "Git", () => openGitDialog(dir)),
       iconButton("play", "启动与部署", (event) => void openRunMenu(event.currentTarget as HTMLElement, dir)),
       iconButton("plus", "新建会话", (event) => newSessionMenu(event.currentTarget as HTMLElement, dir)),
       iconButton("trash", "移除项目", () => removeProject(dir)),
@@ -490,7 +532,7 @@ function project(dir: string, depth = 0): HTMLElement {
     { class: depth ? `project-group depth-${depth}` : "project-group" },
     head,
     ...(open
-      ? [...rows, !rows.length && !builtin.length && h("div", { class: "empty", textContent: "暂无会话" }), ...builtin, ...trash].filter(
+      ? [...rows, !rows.length && !builtinLive.length && !builtinPending.length && h("div", { class: "empty", textContent: "暂无会话" }), ...builtin, ...trash].filter(
           (node): node is HTMLElement => !!node,
         )
       : []),
@@ -566,7 +608,7 @@ export function renderSidebar(): void {
   const logins = state.terminals.filter((t) => t.kind === "login");
   keyed(
     $("projects"),
-    [status?.config.workspaces, status?.config.projectTree, status?.sessions, state.terminals, state.view, state.terminalId, [...collapsed], [...collapsedGroups], [...builtinOpen], [...trashOpen], filesScope()],
+    [status?.config.workspaces, status?.config.projectTree, status?.sessions, state.terminals, state.view, state.terminalId, [...collapsed], [...collapsedGroups], [...builtinShown], [...trashShown], filesScope()],
     () => [
       logins.length > 0 && h("div", { class: "section-label" }, "账号登录"),
       ...logins.map(liveRow),

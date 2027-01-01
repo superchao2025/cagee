@@ -5,7 +5,6 @@ import path from "node:path";
 export interface ProjectKind {
   android: boolean;
   ios: boolean;
-  mac: boolean;
   server: boolean;
   profiles: string[];
 }
@@ -18,15 +17,13 @@ const PROFILE_FILE = /^(?:(?:application|bootstrap)-([\w.-]+)\.(?:ya?ml|properti
 /** .env.local 之类是本机覆盖或示例，不是可部署的 profile。 */
 const NOT_PROFILES = new Set(["local", "example", "sample", "template"]);
 
-type Flag = "android" | "ios" | "mac" | "server";
+type Flag = "android" | "ios" | "server";
 
 /** 文件名匹配时读内容，命中哪条就打哪个标记。 */
 const RULES: { file: RegExp; content?: RegExp; flag: Flag }[] = [
   { file: /^AndroidManifest\.xml$/, flag: "android" },
   { file: /^(build\.gradle(\.kts)?|libs\.versions\.toml)$/, content: /com\.android\.application/, flag: "android" },
   { file: /^project\.pbxproj$/, content: /IPHONEOS_DEPLOYMENT_TARGET|SDKROOT = iphoneos/, flag: "ios" },
-  { file: /^project\.pbxproj$/, content: /MACOSX_DEPLOYMENT_TARGET|SDKROOT = macosx/, flag: "mac" },
-  { file: /^package\.json$/, content: /"(electron|@tauri-apps\/cli)"\s*:/, flag: "mac" },
   { file: /^package\.json$/, content: /"(express|koa|fastify|@nestjs\/core|@hapi\/hapi|next|nuxt|egg|@midwayjs\/core)"\s*:/, flag: "server" },
   { file: /^(pom\.xml|build\.gradle(\.kts)?)$/, content: /spring-?boot|io\.quarkus|io\.micronaut|ktor[-.]server|<packaging>war</, flag: "server" },
   { file: /^go\.mod$/, content: /gin-gonic|labstack\/echo|gofiber|go-chi|gorilla\/mux|go-kratos|go-zero|beego/, flag: "server" },
@@ -47,7 +44,7 @@ function read(file: string): string {
 }
 
 export function detectProject(root: string): ProjectKind {
-  const kind: ProjectKind = { android: false, ios: false, mac: false, server: false, profiles: [] };
+  const kind: ProjectKind = { android: false, ios: false, server: false, profiles: [] };
   const profiles = new Set<string>();
   const queue = [{ dir: root, depth: 0 }];
   for (let i = 0; i < queue.length && i < MAX_DIRS; i++) {

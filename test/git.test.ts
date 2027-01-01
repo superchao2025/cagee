@@ -34,7 +34,7 @@ function setup(): { root: string; mine: string; other: string } {
   return { root, mine, other };
 }
 
-describe("git 下拉菜单", () => {
+describe("git 面板", () => {
   it("解析分支、领先落后、改名和冲突文件", () => {
     const text = [
       "# branch.head main",
@@ -46,7 +46,14 @@ describe("git 下拉菜单", () => {
       "? x",
       "",
     ].join("\0");
-    expect(parseStatus(text)).toEqual({ branch: "main", upstream: "origin/main", ahead: 2, behind: 3, changed: 3, conflicts: ["src/a b.ts"] });
+    expect(parseStatus(text)).toEqual({ branch: "main", upstream: "origin/main", ahead: 2, behind: 3, changed: 3,
+      files: [
+        { path: "new name.txt", state: "R" },
+        { path: "src/a b.ts", state: "U" },
+        { path: "x", state: "?" },
+      ],
+      conflicts: ["src/a b.ts"],
+    });
   });
 
   it("列出分支、切换到远程分支、拉取并报告冲突", async () => {

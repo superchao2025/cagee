@@ -7,17 +7,17 @@ import { AGENTS, type Agent } from "./gateway/policy";
 import { paths } from "./paths";
 import {
   APP_PROFILE,
-  defaultQuickTasks,
+  defaultQuickTask,
   ENV_NAME,
   isQuickAction,
   KUBE_CONTEXT,
   KUBE_NAMESPACE,
   MODEL_NAME,
+  normalizeQuickTask,
   promptError,
-  QUICK_TASKS,
   type K8sEnv,
   type QuickPrompts,
-  type QuickTaskSettings,
+  type QuickTaskSetting,
 } from "./quickActions";
 import { syncProjectTree, validateProjectTree, type ProjectTreeNode } from "./projectGroups";
 
@@ -75,7 +75,7 @@ export interface Config {
   /** 环境 agent 使用的模型；空字符串表示用工具自己的默认模型。 */
   envModel: string;
   /** 项目行快捷按钮用哪个工具和模型。 */
-  quickTasks: QuickTaskSettings;
+  quickTasks: QuickTaskSetting;
   /** 用户改过的快捷操作提示词。 */
   quickPrompts: QuickPrompts;
   /** 可以部署到的 k8s 环境。 */
@@ -230,7 +230,7 @@ export function defaultConfig(): Config {
     hostBridge: defaultHostBridge(),
     envAgent: "claude",
     envModel: "",
-    quickTasks: defaultQuickTasks(),
+    quickTasks: defaultQuickTask(),
     quickPrompts: {},
     k8sEnvs: [],
   };
@@ -259,7 +259,7 @@ export function loadConfig(): Config {
     forwardPorts: saved.forwardPorts ?? base.forwardPorts,
     hostBridge: { ...base.hostBridge, ...saved.hostBridge },
     envModel: saved.envModel ?? base.envModel,
-    quickTasks: { ...base.quickTasks, ...saved.quickTasks },
+    quickTasks: normalizeQuickTask(saved.quickTasks ?? base.quickTasks),
     quickPrompts: saved.quickPrompts ?? base.quickPrompts,
     k8sEnvs: saved.k8sEnvs ?? base.k8sEnvs,
     handoffOrder: saved.handoffOrder ?? base.handoffOrder,
@@ -340,11 +340,9 @@ export function validateConfig(config: Config): void {
   validateHostBridge(config.hostBridge);
   if (!AGENTS.includes(config.envAgent)) throw new Error("编译环境工具必须是 claude、codex 或 cursor");
   if (typeof config.envModel !== "string" || !MODEL_NAME.test(config.envModel)) throw new Error("编译环境模型名无效");
-  for (const [task, label] of QUICK_TASKS) {
-    const setting = config.quickTasks?.[task];
-    if (!setting || !AGENTS.includes(setting.agent)) throw new Error(`快捷任务“${label}”的工具必须是 claude、codex 或 cursor`);
-    if (typeof setting.model !== "string" || !MODEL_NAME.test(setting.model)) throw new Error(`快捷任务“${label}”的模型名无效`);
-  }
+  const quick = config.quickTasks;
+  if (!quick || !AGENTS.includes(quick.agent)) throw new Error("快捷任务的工具必须是 claude、codex 或 cursor");
+  if (typeof quick.model !== "string" || !MODEL_NAME.test(quick.model)) throw new Error("快捷任务的模型名无效");
   for (const [action, text] of Object.entries(config.quickPrompts)) {
     if (!isQuickAction(action) || typeof text !== "string") throw new Error("快捷操作提示词无效");
     if (promptError(text)) throw new Error(promptError(text));

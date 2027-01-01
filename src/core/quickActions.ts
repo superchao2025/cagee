@@ -1,4 +1,4 @@
-// 项目行上“启动与部署”和 Git 菜单里交给 Agent 的操作：在普通会话里执行，工具、模型和提示词在设置里配置。界面和守护进程共用，不依赖 Node。
+// 项目行上“启动与部署”和 Git 面板里交给 Agent 的操作：在普通会话里执行，工具、模型和提示词在设置里配置。界面和守护进程共用，不依赖 Node。
 import type { Agent } from "./gateway/policy";
 
 export type DeviceAction = "deploy-mac" | "deploy-android" | "deploy-android-emulator" | "deploy-ios" | "deploy-ios-simulator";
@@ -37,11 +37,29 @@ export interface K8sEnv {
   projectProfiles: Record<string, string>;
 }
 
-/** 部署对话框里的选择：服务端部署带环境和 profile，设备部署带这次选的全部目标。 */
+/** 真机部署时每个目标选中的设备编号。 */
+export type DeviceSerials = Partial<Record<DeviceAction, string[]>>;
+
+/** 设备编号会进提示词和命令行参数。 */
+export const DEVICE_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,120}$/;
+
+/** 部署对话框里的选择：服务端部署带环境和 profile，设备部署带这次选的全部目标和真机。 */
 export interface DeployTarget {
   envId?: string;
   profile?: string;
   devices?: DeviceAction[];
+  serials?: DeviceSerials;
+}
+
+/** 只留下真机目标里格式正确的设备编号。 */
+export function cleanSerials(value: DeviceSerials | undefined): DeviceSerials {
+  const result: DeviceSerials = {};
+  for (const action of ["deploy-android", "deploy-ios"] as const) {
+    const list = value?.[action];
+    const ids = Array.isArray(list) ? [...new Set(list.filter((id) => typeof id === "string" && DEVICE_ID.test(id)))] : [];
+    if (ids.length) result[action] = ids;
+  }
+  return result;
 }
 
 export const ENV_NAME = /^[^\u0000-\u001f]{1,40}$/;
@@ -60,7 +78,7 @@ export function promptError(text: string): string {
   return /[\u0000-\u0008\u000b-\u001f\u007f]/.test(text) ? "提示词不能包含控制字符" : "";
 }
 
-/** 设置里按这几类分别选工具和模型；各部署目标共用一项。 */
+/** 会话仍按这几类复用；工具和模型共用一项设置。各部署目标算同一类。 */
 export type QuickTask = "commit" | "resolve" | "start" | "deploy";
 
 export const QUICK_TASKS: [QuickTask, string][] = [
@@ -76,17 +94,28 @@ export interface QuickTaskSetting {
   model: string;
 }
 
-export type QuickTaskSettings = Record<QuickTask, QuickTaskSetting>;
-
 /** 各工具的低档模型：设置里换工具时填入，额度用完换工具接手时也用它。 */
 export const LOW_MODEL: Record<Agent, string> = { claude: "haiku", codex: "gpt-6-luna", cursor: "composer-2.5" };
 
 /** 模型名直接进命令行参数，不能以 - 开头，也不能带空白。 */
 export const MODEL_NAME = /^([A-Za-z0-9][A-Za-z0-9._:/[\]-]{0,99})?$/;
 
-export function defaultQuickTasks(): QuickTaskSettings {
-  const setting = (): QuickTaskSetting => ({ agent: "codex", model: LOW_MODEL.codex });
-  return { commit: setting(), resolve: setting(), start: setting(), deploy: setting() };
+export function defaultQuickTask(): QuickTaskSetting {
+  return { agent: "codex", model: LOW_MODEL.codex };
+}
+
+/** 读配置时兼容旧的按任务分开的写法，优先用启动服务那一项。 */
+export function normalizeQuickTask(saved: unknown): QuickTaskSetting {
+  const fallback = defaultQuickTask();
+  if (!saved || typeof saved !== "object") return fallback;
+  const value = saved as Record<string, unknown>;
+  const pick = (item: unknown): QuickTaskSetting | undefined => {
+    if (!item || typeof item !== "object") return undefined;
+    const setting = item as Partial<QuickTaskSetting>;
+    if (typeof setting.agent !== "string") return undefined;
+    return { agent: setting.agent as Agent, model: typeof setting.model === "string" ? setting.model : "" };
+  };
+  return pick(value) ?? pick(value.start) ?? pick(value.commit) ?? pick(value.resolve) ?? pick(value.deploy) ?? fallback;
 }
 
 /** 免确认参数。续接时 guest/run.ts 会保留它们。`=` 写法避免 --allowedTools 把提示词当成工具名吞掉。 */
@@ -108,13 +137,11 @@ export const GIT_TASKS: QuickTask[] = ["commit", "resolve"];
 const REPLACEMENT_AGENTS: Agent[] = ["codex", "claude", "cursor"];
 
 /** 让设置里只出现可用的工具。返回改好的设置；不需要改或没有可用工具时返回 undefined。 */
-export function repairQuickTasks(settings: QuickTaskSettings, usable: (agent: Agent) => boolean): QuickTaskSettings | undefined {
+export function repairQuickTask(setting: QuickTaskSetting, usable: (agent: Agent) => boolean): QuickTaskSetting | undefined {
+  if (usable(setting.agent)) return undefined;
   const replacement = REPLACEMENT_AGENTS.find(usable);
-  const broken = QUICK_TASKS.filter(([task]) => !usable(settings[task].agent));
-  if (!replacement || !broken.length) return undefined;
-  const next = { ...settings };
-  for (const [task] of broken) next[task] = { agent: replacement, model: LOW_MODEL[replacement] };
-  return next;
+  if (!replacement) return undefined;
+  return { agent: replacement, model: LOW_MODEL[replacement] };
 }
 
 export function isQuickAction(value: unknown): value is QuickAction {
@@ -135,24 +162,35 @@ export function quickTaskOf(action: QuickAction): QuickTask {
 }
 
 /** 会话实际用的工具与配置一致时用配置的模型；额度用完换工具接手时用那个工具的低档模型。 */
-export function actionFlags(action: QuickAction, agent: Agent, settings: QuickTaskSettings): string[] {
-  const setting = settings[quickTaskOf(action)];
+export function actionFlags(_action: QuickAction, agent: Agent, setting: QuickTaskSetting): string[] {
   const model = setting.agent === agent ? setting.model : LOW_MODEL[agent];
   return [...(model ? ["--model", model] : []), ...PERMISSION_FLAGS[agent]];
 }
 
-/** 各动作通用的脚本约定。macSteps 表示脚本里可能有只能在本机做的步骤；askOnFailure 表示失败后先问我，不自动改。 */
-function scriptRules(action: QuickAction, macSteps: boolean, askOnFailure = false): string[] {
+/** 脚本失败后：script 只修脚本；ask 先问我；resolve 由 agent 解决问题直到部署成功。 */
+type OnFailure = "script" | "ask" | "resolve";
+
+/** 各动作通用的脚本约定。macSteps 表示脚本里可能有只能在本机做的步骤。 */
+function scriptRules(action: QuickAction, macSteps: boolean, onFailure: OnFailure = "script"): string[] {
   const script = scriptPath(action);
   const macScript = script.replace(/\.sh$/, ".mac.sh");
   return [
     `脚本优先：这个操作固定用项目目录下的 ${script} 完成。`,
     `- 脚本已存在就直接用 bash ${script} 执行，不要重新分析项目；执行成功时不要改脚本。`,
     "- 脚本不存在时，按下面的要求分析项目并写好脚本，再执行它。同时写入 .cagee/.gitignore（内容为一行 *），让脚本不进 git。",
-    askOnFailure
-      ? "- 脚本报错时按下面“失败时”处理。只有刚写好的脚本自身有语法或路径错误时可以直接改正。"
-      : "- 脚本报错时，重新检查项目代码和配置，修改脚本后重跑，不要绕开脚本手工执行。改脚本解决不了（问题在项目代码或环境）时说明原因并停下。",
-    "- 需要我处理时，脚本打印“需要处理：原因”后以退出码 2 结束；这时问我或等我处理好，再带参数重跑，不要改脚本。没有这行说明的失败都按脚本报错处理。",
+    ...{
+      script: [
+        "- 脚本报错时，重新检查项目代码和配置，修改脚本后重跑，不要绕开脚本手工执行。改脚本解决不了（问题在项目代码或环境）时说明原因并停下。",
+        "- 需要我处理时，脚本打印“需要处理：原因”后以退出码 2 结束；这时问我或等我处理好，再带参数重跑，不要改脚本。没有这行说明的失败都按脚本报错处理。",
+      ],
+      ask: [
+        "- 脚本报错时按下面“失败时”处理。只有刚写好的脚本自身有语法或路径错误时可以直接改正。",
+        "- 需要我处理时，脚本打印“需要处理：原因”后以退出码 2 结束；这时问我或等我处理好，再带参数重跑，不要改脚本。没有这行说明的失败都按脚本报错处理。",
+      ],
+      resolve: [
+        "- 脚本报错，或打印“需要处理：原因”后以退出码 2 结束时，按下面“遇到问题”处理后重跑脚本，直到部署成功。能自动处理的情况补进脚本，下次不再卡住；不要绕开脚本手工部署。",
+      ],
+    }[onFailure],
     "- 脚本在虚拟机里运行，开头先切到项目目录，用 set -euo pipefail，自己检查结果，失败时返回非 0。",
     ...(macSteps ? [`- 只能在 Mac 上做的步骤写到 ${macScript}（带 #!/bin/bash 并 chmod +x），由主脚本用 mac ./${macScript} 调用。`] : []),
     "- 不要把密钥、密码、设备编号写死在脚本里，设备编号用参数传入。",
@@ -196,7 +234,7 @@ function resolvePrompt(): string {
 function startPrompt(hostBuild: boolean): string {
   return [
     "请启动当前项目的所有服务。这是我主动发起的启动请求。",
-    ...scriptRules("start", hostBuild, true),
+    ...scriptRules("start", hostBuild, "ask"),
     "脚本需要做到：",
     "1. 写脚本前按项目的 CLAUDE.md、AGENTS.md、README 和构建文件找全要启动的东西：中间件（数据库、缓存、消息队列等）、后端服务、前端。",
     "2. 按依赖顺序启动：先中间件，再后端，后端端口或健康检查通过后再启动前端，前端的接口代理指向本次启动的后端。只有后端或只有前端的项目启动有的部分。",
@@ -210,19 +248,26 @@ function startPrompt(hostBuild: boolean): string {
   ].join("\n");
 }
 
+/** 部署时的问题由 agent 解决；mustAsk 是除了要我动手之外仍须先问的事。 */
+function resolveRules(mustAsk: string): string[] {
+  return [
+    "遇到问题：部署过程中的问题都由你解决，不要停下来让我手工处理。缺工具、SDK 或依赖就安装，环境、脚本和构建配置的问题直接修，一种办法不行就换一种。",
+    `只有这些情况才问我：必须由我动手（连接或解锁设备、点信任或授权、登录账号、付费开通），或者${mustAsk}。问的时候说清原因和你建议的做法，我同意或处理好后接着部署。`,
+  ];
+}
+
 function envPrompt(): string {
   const script = scriptPath("deploy-env");
   return [
     "请把当前项目部署到本次指定的 k8s 环境。这是我主动发起并确认过的部署请求。",
-    ...scriptRules("deploy-env", true, true),
+    ...scriptRules("deploy-env", true, "resolve"),
     `- 环境信息全部用参数传入：bash ${script} <环境名> <kubeconfig> <profile> <namespace> <context>，没指定的传 -，脚本里不写死任何环境的值。`,
     "脚本需要做到（每次都用当前代码重新构建）：",
     "1. kubeconfig 在 Mac 上，kubectl、镜像构建和推送都放在 .mac.sh 里执行。每条 kubectl 都带 --kubeconfig，指定了 context、namespace 时带上对应参数。不要复制 kubeconfig，不要打印它的内容。",
     "2. 按项目的部署清单（k8s 目录、Helm chart、kustomize、CI 配置）确定镜像仓库、工作负载和部署方式，用指定的 profile 构建和运行。",
     "3. 先编译（有前端时按这个 profile 构建），再构建镜像，用 git 提交号做标签，推送到项目配置的镜像仓库。",
     "4. 只更新项目已有的工作负载，然后用 kubectl rollout status 等待完成；失败时打印 pod 状态、事件和日志末尾。",
-    "5. 不要删除资源，不要改 Secret。集群里没有对应的工作负载、需要新建资源或缺少镜像仓库凭据时按“需要处理”结束。",
-    "失败时：说明原因和建议的解决办法，问我是否要你解决；不要自行回滚或改线上配置。",
+    ...resolveRules("要修改项目代码、删除或新建集群资源、改 Secret、回滚或改线上配置"),
     "完成后汇报镜像标签、目标环境和工作负载状态。",
   ].join("\n");
 }
@@ -230,47 +275,58 @@ function envPrompt(): string {
 const DEPLOY_STEPS: Record<DeviceAction, string[]> = {
   "deploy-mac": [
     "目标是我的这台 Mac。按项目类型处理：",
-    "- macOS 应用：打出安装包或 .app，装到 /Applications 并打开。同名应用正在运行时按“需要处理”结束，不要直接结束它。",
+    "- macOS 应用：打出安装包或 .app，装到 /Applications 并打开。同名应用正在运行时先用 osascript 让它正常退出再覆盖，不要强杀。",
     "- 服务端或网页项目：构建后在 Mac 上后台运行（用 nohup 并重定向输出），之前由脚本启动的进程先停掉，确认端口可访问。",
     "- 命令行工具：按项目说明安装到本机。",
     "复制到 /Applications、打开应用等虚拟机里做不到的步骤放到 .mac.sh 里。",
   ],
   "deploy-android": [
     "目标是连接在 Mac 上的 Android 真机。",
-    "1. 先执行 adb devices，忽略模拟器（emulator- 开头）。没有真机（提示我连接手机并开启 USB 调试），或有多台而参数没指定时，按“需要处理”结束。",
+    "1. 脚本第一个参数是设备编号（adb 序列号），已有脚本不支持时补上。执行 adb devices 确认这台设备已连接且状态为 device；状态是 offline 时重启 adb 服务再试，没连接或未授权时按“需要处理”结束。没传参数时只有一台真机（忽略 emulator- 开头的）就用它，否则按“需要处理”结束。",
     "2. 构建可安装的包（默认 debug），用 adb -s <设备> install -r 安装，然后启动应用。",
     "3. 应用要访问虚拟机里的服务时，按环境说明配置 adb reverse。",
   ],
   "deploy-android-emulator": [
     "目标是 Mac 上的 Android 模拟器，不要装到真机。",
-    "1. 执行 adb devices，已有运行中的模拟器（emulator- 开头）就用它；有多个而参数没指定时，按“需要处理”结束。",
-    "2. 没有运行中的就用 emulator -list-avds 查看并启动一个：启动命令放在 .mac.sh 里，用 nohup 后台启动并重定向输出。一个模拟器定义都没有时按“需要处理”结束，提示我先在 Android Studio 里创建。",
+    "1. 执行 adb devices，已有运行中的模拟器（emulator- 开头）就用它；有多个而参数没指定时用第一个。",
+    "2. 没有运行中的就用 emulator -list-avds 查看并启动一个：启动命令放在 .mac.sh 里，用 nohup 后台启动并重定向输出。一个模拟器定义都没有时用 sdkmanager 和 avdmanager 下载系统镜像并创建一个。",
     "3. 等 adb -s <设备> shell getprop sys.boot_completed 返回 1，再构建（默认 debug），用 adb -s <设备> install -r 安装并启动应用。",
     "4. 应用要访问虚拟机里的服务时，按环境说明配置 adb reverse。",
+    "5. 安装报 INSTALL_FAILED_INSUFFICIENT_STORAGE 时依次尝试：adb shell pm trim-caches 999G 并删掉 /data/local/tmp 里的安装包；卸载本项目应用的旧包后重装；换一个模拟器定义，或新建一个数据分区更大的。",
   ],
   "deploy-ios": [
     "目标是连接在 Mac 上的 iPhone / iPad 真机，不是模拟器。",
-    "1. 先执行 xcrun devicectl list devices。没有可用真机（提示我连接并解锁设备、开启开发者模式），或有多台而参数没指定时，按“需要处理”结束。",
+    "1. 脚本第一个参数是设备 UDID，已有脚本不支持时补上。执行 xcrun devicectl list devices 确认这台设备可用；不可用时按“需要处理”结束（提示我连接并解锁设备、开启开发者模式）。没传参数时只有一台真机就用它，否则按“需要处理”结束。",
     "2. 用 xcodebuild（Flutter 项目用 flutter）为该设备构建，用 xcrun devicectl device install app 安装，再启动应用。",
-    "3. 签名或描述文件出错时按“需要处理”结束，说明原因和我需要做的操作，不要改项目的签名配置。",
+    "3. 签名或描述文件出错时先用 xcodebuild -allowProvisioningUpdates 配合已登录的开发账号解决；需要登录账号或选开发团队时按“需要处理”结束。",
   ],
   "deploy-ios-simulator": [
     "目标是 Mac 上的 iOS 模拟器，不要装到真机。",
-    "1. 执行 xcrun simctl list devices available。已有启动中的模拟器就用它，有多个而参数没指定时按“需要处理”结束；没有就选一台较新的 iPhone，用 xcrun simctl boot 启动。没有可用的模拟器运行环境时按“需要处理”结束，提示我先在 Xcode 里下载。",
+    "1. 执行 xcrun simctl list devices available。已有启动中的模拟器就用它，有多个而参数没指定时用第一个；没有就选一台较新的 iPhone，用 xcrun simctl boot 启动。没有可用的模拟器运行环境时用 xcodebuild -downloadPlatform iOS 下载，没有模拟器设备时用 xcrun simctl create 创建。",
     "2. 在 .mac.sh 里执行 open -a Simulator，让模拟器窗口显示出来。",
     "3. 用 xcodebuild -destination 'id=<设备>'（Flutter 项目用 flutter）为模拟器构建，构建产物放项目目录内，再用 xcrun simctl install 和 xcrun simctl launch 安装启动。",
   ],
 };
 
+/** 各设备目标上仍须先问的删除操作；模拟器是测试环境，放得更宽。 */
+const DEPLOY_ASK: Record<DeviceAction, string> = {
+  "deploy-mac": "要删除这台 Mac 上已有的应用或数据",
+  "deploy-android": "要卸载手机上的应用或清除数据（包括本应用的旧包）",
+  "deploy-android-emulator": "要卸载模拟器上的其他应用或抹掉整个模拟器（清缓存、重装本应用、新建模拟器不用问）",
+  "deploy-ios": "要卸载手机上的应用或清除数据（包括本应用的旧包）",
+  "deploy-ios-simulator": "要卸载模拟器上的其他应用或抹掉整个模拟器（清缓存、重装本应用、新建模拟器不用问）",
+};
+
 function devicePrompt(action: DeviceAction): string {
   return [
     `请把当前项目${ACTION_TITLE[action]}。这是我主动发起的部署请求，不涉及任何远程服务器或线上环境。`,
-    ...scriptRules(action, true),
+    ...scriptRules(action, true, "resolve"),
     "脚本需要做到（每次执行都用当前代码重新构建）：",
     ...DEPLOY_STEPS[action],
     "写脚本前先按项目的 CLAUDE.md、AGENTS.md、README 和构建文件确认构建与安装方式；项目里没有适合这个目标的工程时直接说明，不要新建工程，也不用写脚本。",
     "编译、打包和安装都在 Mac 上执行。耗时长的命令设置足够的超时，或放后台后查看日志。",
-    "不要为了部署成功修改项目代码，不要卸载设备或电脑上已有的应用、清除其数据；签名不一致等必须这样做时先问我。",
+    ...resolveRules(DEPLOY_ASK[action]),
+    "项目代码导致编译、安装或启动失败时，做最小的修改让它通过，不要提交 git，汇报里列出改了哪些文件和原因。",
     "完成后汇报安装包位置、部署目标和运行状态。",
   ].join("\n");
 }
@@ -286,8 +342,9 @@ export interface PromptOptions {
   prompts?: QuickPrompts;
   /** 部署到服务端时的目标环境。 */
   target?: { env: K8sEnv; profile: string };
-  /** 设备部署时这次选的全部目标。 */
+  /** 设备部署时这次选的全部目标和真机。 */
   devices?: DeviceAction[];
+  serials?: DeviceSerials;
 }
 
 /** 目标环境接在提示词后面，用户改提示词时不用写占位符。 */
@@ -303,11 +360,15 @@ function targetLines({ env, profile }: NonNullable<PromptOptions["target"]>): st
 }
 
 export function actionPrompt(action: QuickAction, hostBuild: boolean, options: PromptOptions = {}): string {
-  const promptOf = (item: QuickAction) => options.prompts?.[item]?.trim() || defaultPrompt(item, hostBuild);
-  const { devices = [], target } = options;
+  const { devices = [], serials = {}, target } = options;
+  const promptOf = (item: QuickAction) => {
+    const text = options.prompts?.[item]?.trim() || defaultPrompt(item, hostBuild);
+    const ids = isDeviceAction(item) ? serials[item] : undefined;
+    return ids?.length ? `${text}\n本次选中的真机：${ids.join("、")}。每台各执行一次 bash ${scriptPath(item)} <设备编号>。` : text;
+  };
   if (isDeviceAction(action) && devices.length > 1) {
     return [
-      `本次要部署到 ${devices.length} 个目标：${devices.map((item) => ACTION_TITLE[item]).join("、")}。按顺序逐个完成下面各目标的要求；某个目标失败或需要处理时记下原因，继续下一个，最后汇总每个目标的结果。`,
+      `本次要部署到 ${devices.length} 个目标：${devices.map((item) => ACTION_TITLE[item]).join("、")}。按顺序逐个完成下面各目标的要求；某个目标要等我处理时记下原因，先做下一个，最后汇总每个目标的结果。`,
       ...devices.flatMap((item, index) => [`【目标 ${index + 1}：${ACTION_TITLE[item]}】`, promptOf(item)]),
     ].join("\n");
   }

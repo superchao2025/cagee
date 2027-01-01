@@ -73,13 +73,13 @@ import { PortForwarder, type PortForwarderLike } from "./ports";
 import {
   actionFlags,
   actionPrompt,
+  cleanSerials,
   GIT_TASKS,
   isDeployAction,
   isDeviceAction,
   isQuickAction,
-  QUICK_TASKS,
   quickTaskOf,
-  repairQuickTasks,
+  repairQuickTask,
   sessionTitle,
   APP_PROFILE,
   type DeployTarget,
@@ -1211,7 +1211,7 @@ export class Daemon extends EventEmitter {
         vm: { ...before.vm, ...patch.vm },
         exitRule: { ...before.exitRule, ...patch.exitRule },
         hostBridge: { ...before.hostBridge, ...patch.hostBridge },
-        quickTasks: { ...before.quickTasks, ...patch.quickTasks },
+        quickTasks: patch.quickTasks ?? before.quickTasks,
         // 按动作合并；空字符串表示恢复默认。
         quickPrompts: Object.fromEntries(Object.entries({ ...before.quickPrompts, ...patch.quickPrompts }).filter(([, text]) => text !== "")),
       };
@@ -1219,11 +1219,8 @@ export class Daemon extends EventEmitter {
       next.shareRoots = resolveShareList(next.shareRoots ?? [], before.shareRoots ?? [], checkWorkspace);
       next.dependencies = resolveShareList(next.dependencies ?? [], before.dependencies ?? [], checkDependency);
       next.projectTree = normalizeProjectTree(next.projectTree, next.workspaces);
-      for (const [task, label] of QUICK_TASKS) {
-        const agent = next.quickTasks[task]?.agent;
-        if (patch.quickTasks && agent !== before.quickTasks[task].agent && isAgent(agent) && !this.loggedInAccount(agent)) {
-          throw new Error(`快捷任务“${label}”只能选已登录账号的工具`);
-        }
+      if (patch.quickTasks && next.quickTasks.agent !== before.quickTasks.agent && isAgent(next.quickTasks.agent) && !this.loggedInAccount(next.quickTasks.agent)) {
+        throw new Error("快捷任务只能选已登录账号的工具");
       }
       if (patch.envAgent && patch.envAgent !== before.envAgent && patch.envModel === undefined) next.envModel = "";
       validateConfig(next);
@@ -1561,7 +1558,7 @@ export class Daemon extends EventEmitter {
 
   /** 快捷任务的配置只指向有账号、且没有安装失败的工具。 */
   private repairQuickAgents(): void {
-    const quickTasks = repairQuickTasks(this.config.quickTasks, (agent) => !!this.loggedInAccount(agent) && this.installs[agent]?.state !== "failed");
+    const quickTasks = repairQuickTask(this.config.quickTasks, (agent) => !!this.loggedInAccount(agent) && this.installs[agent]?.state !== "failed");
     if (!quickTasks) return;
     saveConfig({ ...this.config, quickTasks });
   }
@@ -1619,7 +1616,9 @@ export class Daemon extends EventEmitter {
   /** 快捷操作这次用的提示词选项；部署到服务端时核对目标。 */
   private promptOptions(request: SessionRequest): PromptOptions {
     const prompts = this.config.quickPrompts;
-    if (request.action !== "deploy-env") return { prompts, devices: [...new Set(request.target?.devices?.filter(isDeviceAction))] };
+    if (request.action !== "deploy-env") {
+      return { prompts, devices: [...new Set(request.target?.devices?.filter(isDeviceAction))], serials: cleanSerials(request.target?.serials) };
+    }
     const env = this.config.k8sEnvs.find((item) => item.id === request.target?.envId);
     if (!env) throw new Error("找不到这个部署环境");
     if (!fs.existsSync(env.kubeconfig)) throw new Error(`找不到 kubeconfig 文件：${env.kubeconfig}`);

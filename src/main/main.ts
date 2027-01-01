@@ -19,6 +19,7 @@ import {
 } from "../core/files";
 import { gitBranches, gitPull, gitRepos, gitSwitch } from "../core/git";
 import { detectProject } from "../core/projectKind";
+import { listRealDevices } from "../core/realDevices";
 import { paths } from "../core/paths";
 import { sshExec } from "../core/vm/ssh";
 import { clipboardText, dropFile, pasteClipboardImage, uploadPasteImage } from "./clipboardPaste";
@@ -148,6 +149,7 @@ function registerIpc(): void {
   ipcMain.handle("project-kind", async (_event, dir: string) =>
     detectProject(resolveWorkspacePath(String(dir ?? ""), await workspaceRoots())),
   );
+  ipcMain.handle("real-devices", (_event, platform: string) => listRealDevices(platform === "ios" ? "ios" : "android"));
   ipcMain.handle("pick-kubeconfig", async () => {
     const result = await dialog.showOpenDialog({ defaultPath: path.join(os.homedir(), ".kube"), properties: ["openFile", "showHiddenFiles"] });
     return result.canceled ? null : result.filePaths[0];

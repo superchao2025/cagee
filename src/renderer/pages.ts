@@ -1051,7 +1051,7 @@ export function renderSettings(): void {
   } else if (tab === "session") {
     keyed(body, [tab, status.config.switchMode, status.config.handoffOrder, status.config.sessionContext], () => [sessionTab(status)]);
   } else if (tab === "quick") {
-    for (const task of Object.values(status.config.quickTasks)) loadModels(task.agent);
+    loadModels(status.config.quickTasks.agent);
     keyed(body, [tab, ...quickTabStamp(status)], () => [quickTab(status)]);
   } else if (tab === "mcp") {
     keyed(body, [tab, status.mcp], () => [mcpTab(status)]);

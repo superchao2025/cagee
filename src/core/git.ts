@@ -1,4 +1,4 @@
-// 项目下拉菜单里的 git 查询、切换和更新，在 Mac 上执行。
+// 项目 Git 面板里的 git 查询、切换和更新，在 Mac 上执行。
 // 仓库的 .git 虚拟机里可以改写，所以这里禁用钩子，并拒绝能在本机执行命令的仓库配置。
 import { execFile } from "node:child_process";
 import fs from "node:fs";
@@ -12,8 +12,15 @@ const run = promisify(execFile);
 const QUERY_TIMEOUT_MS = 20_000;
 const PULL_TIMEOUT_MS = 120_000;
 const MAX_REPOS = 30;
+const MAX_FILES = 200;
 
 export type GitOperation = "" | "merge" | "rebase" | "cherry-pick" | "revert";
+
+export interface GitFile {
+  path: string;
+  /** 修改、新增、删除、改名、未跟踪、冲突。 */
+  state: "M" | "A" | "D" | "R" | "?" | "U";
+}
 
 export interface GitRepo {
   path: string;
@@ -24,6 +31,8 @@ export interface GitRepo {
   ahead: number;
   behind: number;
   changed: number;
+  /** 改动的文件，最多 MAX_FILES 个；总数看 changed。 */
+  files: GitFile[];
   conflicts: string[];
   /** 进行到一半的操作。 */
   operation: GitOperation;
@@ -99,8 +108,21 @@ async function assertSafe(repo: string, roots: string[]): Promise<{ repo: string
   return { repo: real, gitDir: dirs[0]! };
 }
 
-export function parseStatus(text: string): Pick<GitRepo, "branch" | "upstream" | "ahead" | "behind" | "changed" | "conflicts"> {
-  const result = { branch: "", upstream: "", ahead: 0, behind: 0, changed: 0, conflicts: [] as string[] };
+/** porcelain v2 里路径从第几个字段开始：普通、改名、冲突记录。 */
+const PATH_FIELD: Record<string, number> = { "1": 8, "2": 9, u: 10 };
+
+function fileOf(record: string): GitFile {
+  const [kind = "", xy = ""] = record.split(" ");
+  if (kind === "?") return { path: record.slice(2), state: "?" };
+  const path = record.split(" ").slice(PATH_FIELD[kind]).join(" ");
+  if (kind !== "1") return { path, state: kind === "u" ? "U" : "R" };
+  // XY 依次是暂存区和工作区的状态，没变的一侧是 "."。
+  const code = xy[0] === "." ? xy[1] : xy[0];
+  return { path, state: code === "A" || code === "D" ? code : "M" };
+}
+
+export function parseStatus(text: string): Pick<GitRepo, "branch" | "upstream" | "ahead" | "behind" | "changed" | "files" | "conflicts"> {
+  const result = { branch: "", upstream: "", ahead: 0, behind: 0, changed: 0, files: [] as GitFile[], conflicts: [] as string[] };
   const records = text.split("\0");
   for (let i = 0; i < records.length; i++) {
     const record = records[i]!;
@@ -115,7 +137,9 @@ export function parseStatus(text: string): Pick<GitRepo, "branch" | "upstream" |
       result.behind = Number(match?.[2] ?? 0);
     } else if (/^[12u?] /.test(record)) {
       result.changed += 1;
-      if (record.startsWith("u ")) result.conflicts.push(record.split(" ").slice(10).join(" "));
+      const file = fileOf(record);
+      if (result.files.length < MAX_FILES) result.files.push(file);
+      if (file.state === "U") result.conflicts.push(file.path);
       // 改名记录后面单独跟着原路径。
       if (record.startsWith("2 ")) i += 1;
     }
@@ -138,7 +162,7 @@ async function inspect(dir: string, name: string, roots: string[]): Promise<GitR
     const text = await git(repo, [...(await safeFlags()), "status", "--porcelain=v2", "--branch", "-z", "--ignore-submodules=dirty"]);
     return { path: repo, name, ...parseStatus(text), operation: operationOf(gitDir) };
   } catch (err) {
-    return { path: dir, name, branch: "", upstream: "", ahead: 0, behind: 0, changed: 0, conflicts: [], operation: "", error: (err as Error).message };
+    return { path: dir, name, branch: "", upstream: "", ahead: 0, behind: 0, changed: 0, files: [], conflicts: [], operation: "", error: (err as Error).message };
   }
 }
 

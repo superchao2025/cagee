@@ -12,14 +12,17 @@ import {
   ACTION_TITLE,
   actionFlags,
   actionPrompt,
-  defaultQuickTasks,
+  cleanSerials,
+  defaultQuickTask,
+  normalizeQuickTask,
   DEPLOY_ACTIONS,
   followUpInput,
+  isDeployAction,
   isQuickAction,
   LOW_MODEL,
   promptError,
   quickTaskOf,
-  repairQuickTasks,
+  repairQuickTask,
   scriptPath,
   type DeviceAction,
   type QuickAction,
@@ -31,7 +34,7 @@ describe("快捷操作的启动参数", () => {
   it("新会话保留模型、权限参数和提示词", () => {
     const prompt = actionPrompt("start", false);
     for (const agent of AGENTS) {
-      const command = buildCommand(agent, "id-1", false, [...actionFlags("start", agent, defaultQuickTasks()), prompt]);
+      const command = buildCommand(agent, "id-1", false, [...actionFlags("start", agent, defaultQuickTask()), prompt]);
       expect(command).toContain(LOW_MODEL[agent]);
       expect(command.at(-1)).toBe(prompt);
     }
@@ -40,7 +43,7 @@ describe("快捷操作的启动参数", () => {
   it("续接时保留模型和权限参数，不重发提示词", () => {
     const prompt = actionPrompt("commit", true);
     for (const agent of AGENTS) {
-      const flags = actionFlags("commit", agent, defaultQuickTasks());
+      const flags = actionFlags("commit", agent, defaultQuickTask());
       const command = buildCommand(agent, "id-1", true, [...flags, prompt], false, undefined, "native-1");
       for (const flag of flags) expect(command).toContain(flag);
       expect(command).not.toContain(prompt);
@@ -63,12 +66,13 @@ describe("快捷操作的启动参数", () => {
 
   it("每个固定流程的动作复用自己的脚本，报错才修改", () => {
     for (const action of (Object.keys(ACTION_TITLE) as QuickAction[]).filter((item) => item !== "resolve")) {
-      const asks = action === "start" || action === "deploy-env";
+      const asks = action === "start";
       const prompt = actionPrompt(action, true);
       const script = scriptPath(action === "push" ? "commit" : action);
       expect(prompt).toContain(`bash ${script}`);
       expect(prompt).toContain("执行成功时不要改脚本");
-      expect(prompt).toContain(asks ? "问我是否要你解决" : "修改脚本后重跑");
+      const onFailure = asks ? "问我是否要你解决" : isDeployAction(action) ? "部署过程中的问题都由你解决" : "修改脚本后重跑";
+      expect(prompt).toContain(onFailure);
       if (asks) expect(prompt).not.toContain("修改脚本后重跑");
       expect(prompt).toContain("退出码 2");
       expect(followUpInput(action, true)).toContain(script);
@@ -99,14 +103,24 @@ describe("快捷操作的启动参数", () => {
     expect(actionPrompt("deploy-ios", true, { ...options, devices: ["deploy-ios"] })).toBe("装到我的手机");
   });
 
+  it("选中的真机编号接在对应目标后面，格式不对的丢掉", () => {
+    const serials = cleanSerials({ "deploy-android": ["abc123", "-x", "a b"], "deploy-mac": ["mac"] });
+    expect(serials).toEqual({ "deploy-android": ["abc123"] });
+    const prompt = actionPrompt("deploy-android", true, { devices: ["deploy-android"], serials });
+    expect(prompt).toContain("本次选中的真机：abc123。每台各执行一次 bash .cagee/scripts/deploy-android.sh <设备编号>");
+  });
+
   it("配置的工具没有可用账号时改配置", () => {
-    const settings = defaultQuickTasks();
-    expect(repairQuickTasks(settings, () => true)).toBeUndefined();
-    expect(repairQuickTasks(settings, () => false)).toBeUndefined();
-    const next = repairQuickTasks(settings, (agent) => agent === "cursor")!;
-    expect(Object.values(next)).toEqual(Array(4).fill({ agent: "cursor", model: LOW_MODEL.cursor }));
-    expect(settings.commit.agent).toBe("codex");
+    const settings = defaultQuickTask();
+    expect(repairQuickTask(settings, () => true)).toBeUndefined();
+    expect(repairQuickTask(settings, () => false)).toBeUndefined();
+    expect(repairQuickTask(settings, (agent) => agent === "cursor")).toEqual({ agent: "cursor", model: LOW_MODEL.cursor });
+    expect(settings.agent).toBe("codex");
     expect(quickTaskOf("push")).toBe("commit");
+    expect(normalizeQuickTask({ start: { agent: "claude", model: "haiku" }, commit: { agent: "cursor", model: "composer-2.5" } })).toEqual({
+      agent: "claude",
+      model: "haiku",
+    });
   });
 
   it("没开启在 Mac 上编译时，脚本约定里不出现 Mac 脚本", () => {
@@ -116,18 +130,20 @@ describe("快捷操作的启动参数", () => {
   });
 
   it("claude 免确认时可以写脚本", () => {
-    const flags = actionFlags("start", "claude", defaultQuickTasks()).join(" ");
+    const flags = actionFlags("start", "claude", defaultQuickTask()).join(" ");
     expect(flags).toContain("Write");
     expect(flags).toContain("Edit");
   });
 
-  it("默认都用 codex；部署共用一项；换工具接手时用那个工具的低档模型", () => {
-    const settings = defaultQuickTasks();
-    expect(Object.values(settings).map((item) => item.agent)).toEqual(["codex", "codex", "codex", "codex"]);
-    settings.deploy = { agent: "claude", model: "sonnet" };
+  it("默认都用 codex；换工具接手时用那个工具的低档模型", () => {
+    const settings = defaultQuickTask();
+    expect(settings).toEqual({ agent: "codex", model: LOW_MODEL.codex });
+    settings.agent = "claude";
+    settings.model = "sonnet";
     expect(actionFlags("deploy-ios", "claude", settings)).toContain("sonnet");
     expect(actionFlags("deploy-mac", "codex", settings)).toContain(LOW_MODEL.codex);
-    settings.commit = { agent: "codex", model: "" };
+    settings.agent = "codex";
+    settings.model = "";
     expect(actionFlags("commit", "codex", settings)).not.toContain("--model");
   });
 
@@ -155,7 +171,7 @@ describe("快捷操作会话", () => {
     execFileSync("git", ["-C", workspace, "config", "user.email", "tester@example.com"]);
     const config = defaultConfig();
     config.workspaces = [workspace];
-    config.quickTasks.commit = { agent: "claude", model: "haiku" };
+    config.quickTasks = { agent: "claude", model: "haiku" };
     saveConfig(config);
     const gate = new Gate();
     daemon = new Daemon({
@@ -212,18 +228,16 @@ describe("快捷操作会话", () => {
     expect(argsOf(both).at(-1)).toBe(actionPrompt("deploy-android", true, { devices }));
   });
 
-  it("可以单独修改一项快捷任务，拒绝无效的模型名", async () => {
-    await daemon.updateConfig({ quickTasks: { start: { agent: "claude", model: "opus" } } as never });
-    expect(daemon.config.quickTasks.start).toEqual({ agent: "claude", model: "opus" });
-    expect(daemon.config.quickTasks.commit.model).toBe("haiku");
-    await expect(daemon.updateConfig({ quickTasks: { start: { agent: "claude", model: "--yolo" } } as never })).rejects.toThrow(/模型名无效/);
+  it("可以修改快捷任务，拒绝无效的模型名", async () => {
+    await daemon.updateConfig({ quickTasks: { agent: "claude", model: "opus" } });
+    expect(daemon.config.quickTasks).toEqual({ agent: "claude", model: "opus" });
+    await expect(daemon.updateConfig({ quickTasks: { agent: "claude", model: "--yolo" } })).rejects.toThrow(/模型名无效/);
   });
 
   it("账号变化后快捷任务只指向可用的工具，且不能改成没账号的工具", async () => {
     await daemon.refreshUsage(daemon.accounts.list("claude")[0]!.id);
-    expect(daemon.config.quickTasks.deploy).toEqual({ agent: "claude", model: LOW_MODEL.claude });
-    expect(daemon.config.quickTasks.commit).toEqual({ agent: "claude", model: "haiku" });
-    await expect(daemon.updateConfig({ quickTasks: { start: { agent: "cursor", model: "" } } as never })).rejects.toThrow(/已登录账号/);
+    expect(daemon.config.quickTasks).toEqual({ agent: "claude", model: "haiku" });
+    await expect(daemon.updateConfig({ quickTasks: { agent: "cursor", model: "" } })).rejects.toThrow(/已登录账号/);
   });
 
   it("部署到服务端要有存在的环境和 kubeconfig；提示词可以改和恢复默认", async () => {

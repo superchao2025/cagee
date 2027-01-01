@@ -1,4 +1,4 @@
-// 设置页“快捷任务”：各类任务用哪个工具和模型、每个操作的提示词，以及部署环境。
+// 设置页“快捷任务”：共用的工具和模型、每个操作的提示词，以及部署环境。
 import type { Status } from "../core/daemon";
 import { AGENTS, type Agent } from "../core/gateway/agents";
 import {
@@ -6,12 +6,10 @@ import {
   defaultPrompt,
   LOW_MODEL,
   promptError,
-  QUICK_TASKS,
   type QuickAction,
-  type QuickTask,
   type QuickTaskSetting,
 } from "../core/quickActions";
-import { askConfirm, dropdown, h, heading, toast } from "./dom";
+import { askConfirm, dropdown, h, heading, iconButton, infoButton, toast } from "./dom";
 import { k8sEnvCard } from "./k8sEnvs";
 import { loadModels, modelChoices, modelsError, modelsLoading, modelsOf, modelsStamp } from "./models";
 import { act, agentName, changed, hasLogin, putConfig } from "./store";
@@ -27,7 +25,7 @@ export const quickTabStamp = (status: Status): unknown[] => [
   status.config.quickPrompts,
   status.config.k8sEnvs,
   status.config.hostBridge.hostBuild,
-  QUICK_TASKS.map(([task]) => modelsStamp(status.config.quickTasks[task].agent)),
+  modelsStamp(status.config.quickTasks.agent),
   status.accounts.map((item) => [item.agent, item.loggedIn]),
   AGENTS.map((agent) => status.vm.install?.[agent]?.state),
   selected,
@@ -43,55 +41,46 @@ function pickModel(agent: Agent, preferred: string): string {
 /** 有已登录账号、且没有安装失败的工具才能选。 */
 const usableAgents = (status: Status): Agent[] => AGENTS.filter((agent) => hasLogin(agent) && status.vm.install?.[agent]?.state !== "failed");
 
-function taskRow(status: Status, task: QuickTask, label: string): HTMLElement {
-  const current = status.config.quickTasks[task];
+function titleRow(title: string, info: string, ...right: (HTMLElement | false)[]): HTMLElement {
+  return h("div", { class: "card-title" }, h("strong", { textContent: title }), infoButton(title, info), h("span", { class: "spacer" }), ...right);
+}
+
+function toolCard(status: Status): HTMLElement {
+  const usable = usableAgents(status);
+  const current = status.config.quickTasks;
+  const info =
+    "项目行上的 Git 面板（提交、推送、处理冲突）和“启动与部署”菜单按这里的工具和模型执行。只能选已登录账号的工具；原来选的工具不可用时，设置会自动改成可用的工具。模型列表由对应工具的 CLI 读取。换工具时会改用该工具的低档模型；列表里没有时改用 CLI 返回的第一项。已经开着的会话沿用原来的模型。";
+  if (!usable.length) {
+    return h("div", { class: "card settings-form" }, heading("快捷任务", info), h("p", { class: "muted", textContent: "还没有已登录的工具账号，请先添加并登录。" }));
+  }
   loadModels(current.agent);
-  // 守护进程按任务合并，只带要改的那一项。
-  const save = (next: QuickTaskSetting) => void act(() => putConfig({ quickTasks: { [task]: next } }));
+  const save = (next: QuickTaskSetting) => void act(() => putConfig({ quickTasks: next }));
   const agent = dropdown(
     current.agent,
-    usableAgents(status).map((item) => [item, agentName[item]]),
+    usable.map((item) => [item, agentName[item]]),
     () => {
       const next = agent.value as Agent;
       loadModels(next, true);
       save({ agent: next, model: pickModel(next, LOW_MODEL[next]) });
     },
   );
+  agent.classList.add("quick-agent");
   const model = dropdown(
     current.model,
     modelChoices(current.agent, current.model),
     () => save({ agent: current.agent, model: model.value }),
     true,
   );
+  model.classList.add("quick-model");
   const hint = modelsLoading(current.agent) ? "正在读取模型" : modelsError(current.agent);
-  return h(
-    "div",
-    { class: "field quick-task" },
-    h("span", { class: "field-label" }, h("span", { textContent: label }), hint ? h("span", { class: "muted", textContent: hint }) : false),
-    h("span", {}, agent, model),
-  );
-}
-
-function toolCard(status: Status): HTMLElement {
-  const usable = usableAgents(status);
-  return h(
-    "div",
-    { class: "card settings-form" },
-    heading(
-      "快捷任务",
-      "项目行上的 Git 菜单（提交、推送、处理冲突）和“启动与部署”菜单按这里的工具和模型执行。只能选已登录账号的工具；原来选的工具不可用时，设置会自动改成可用的工具。模型列表由对应工具的 CLI 读取。换工具时会改用该工具的低档模型；列表里没有时改用 CLI 返回的第一项。已经开着的会话沿用原来的模型。",
-    ),
-    ...(usable.length
-      ? QUICK_TASKS.map(([task, label]) => taskRow(status, task, label))
-      : [h("p", { class: "muted", textContent: "还没有已登录的工具账号，请先添加并登录。" })]),
-  );
+  return h("div", { class: "card settings-form" }, titleRow("快捷任务", info, hint ? h("span", { class: "muted", textContent: hint }) : false, agent, model));
 }
 
 function promptCard(status: Status): HTMLElement {
   const action = selected;
   const fallback = defaultPrompt(action, status.config.hostBridge.hostBuild);
   const saved = status.config.quickPrompts[action];
-  const text = h("textarea", { class: "context-input prompt-input", rows: 16, value: drafts.get(action) ?? saved ?? fallback });
+  const text = h("textarea", { class: "context-input prompt-input", value: drafts.get(action) ?? saved ?? fallback });
   text.addEventListener("input", () => drafts.set(action, text.value));
 
   const picker = dropdown(
@@ -105,6 +94,7 @@ function promptCard(status: Status): HTMLElement {
       changed();
     },
   );
+  picker.classList.add("quick-action");
 
   const store = (value: string) =>
     act(async () => {
@@ -130,22 +120,18 @@ function promptCard(status: Status): HTMLElement {
 
   return h(
     "div",
-    { class: "card settings-form" },
-    heading(
+    { class: "card settings-form quick-prompt" },
+    titleRow(
       "提示词",
       "每个快捷操作发给 Agent 的内容。没改过的用内置默认值（随“在 Mac 上编译和安装”开关变化）；部署到服务端时，环境名、kubeconfig、namespace 和 profile 会自动接在后面。保存后从下一次执行起生效。",
+      picker,
+      iconButton("save", "保存", save),
+      iconButton("refresh", "恢复默认", () => void reset()),
     ),
-    h("div", { class: "field" }, h("span", { textContent: "操作" }), picker),
     text,
-    h(
-      "div",
-      { class: "toolbar-row" },
-      h("button", { type: "button", class: "primary", textContent: "保存", onclick: save }),
-      h("button", { type: "button", textContent: "恢复默认", onclick: () => void reset() }),
-    ),
   );
 }
 
 export function quickTab(status: Status): HTMLElement {
-  return h("div", {}, toolCard(status), k8sEnvCard(status), promptCard(status));
+  return h("div", { class: "quick-tab" }, toolCard(status), k8sEnvCard(status), promptCard(status));
 }

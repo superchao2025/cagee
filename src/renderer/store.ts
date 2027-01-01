@@ -278,11 +278,11 @@ export interface Confirmed {
 export type ChooseDeploy = () => Promise<Confirmed | undefined>;
 
 export const runnerText = (action: QuickAction): string => {
-  const { agent, model } = state.status!.config.quickTasks[quickTaskOf(action)];
+  const { agent, model } = state.status!.config.quickTasks;
   return `由 ${agentName[agent]}${model ? `（${model}）` : ""} 执行，过程中的命令免确认。`;
 };
 
-/** 启动先确认，部署的对话框就是确认；Git 操作要先在下拉菜单里选，不再确认。取消返回 undefined。 */
+/** 启动先确认，部署的对话框就是确认；Git 操作要在面板里点按钮，不再确认。取消返回 undefined。 */
 async function confirmAction(action: QuickAction, cwd: string, again: boolean, choose?: ChooseDeploy): Promise<Confirmed | undefined> {
   if (choose) return choose();
   if (action !== "start") return { action };
@@ -338,7 +338,7 @@ export async function runAction(action: QuickAction, cwd: string, choose?: Choos
   const task = quickTaskOf(action);
   const key = `${task}\n${cwd}`;
   // 工具和模型只按设置执行；设置页只能选可用的工具。
-  const { agent } = state.status.config.quickTasks[task];
+  const { agent } = state.status.config.quickTasks;
   const other = GIT_TASKS.includes(task) ? gitWorking(cwd) : undefined;
   if (other && quickTaskOf(actionOf(other)!) !== task) {
     show("terminal", { terminalId: other.id, split: false });
@@ -372,6 +372,7 @@ export async function runAction(action: QuickAction, cwd: string, choose?: Choos
       prompts: config.quickPrompts,
       target: env && { env, profile: confirmed.target?.profile ?? "" },
       devices: confirmed.target?.devices,
+      serials: confirmed.target?.serials,
     };
     window.cage.terminals.input(running.id, followUpInput(confirmed.action, config.hostBridge.hostBuild, options));
     // 文本和回车分开发送，避免被当成粘贴。
@@ -447,7 +448,7 @@ export function openMcpLogin(agent: Agent, mcpServer: string): void {
 
 export function closeTerminal(info: TerminalInfo): void {
   // 已结束的会话删除同样要确认；只有已结束的登录记录直接移除。
-  if ((info.running || info.kind === "session") && !confirm(info.mcpServer ? "结束授权流程？" : info.kind === "login" ? "结束登录流程？" : "删除这个会话？之后可以从项目回收站续接。")) return;
+  if ((info.running || info.kind === "session") && !confirm(info.mcpServer ? "结束授权流程？" : info.kind === "login" ? "结束登录流程？" : "删除这个会话？之后可以在项目右键菜单的回收站里续接。")) return;
   window.cage.terminals.close(info.id);
   if (state.terminalId === info.id) show("home", { terminalId: "", split: false });
 }
@@ -458,7 +459,7 @@ export function closeOpenSession(session: { id: string; agent: Agent; cwd: strin
     closeTerminal(live);
     return;
   }
-  if (!confirm("删除这个会话？之后可以从项目回收站续接。")) return;
+  if (!confirm("删除这个会话？之后可以在项目右键菜单的回收站里续接。")) return;
   window.cage.terminals.closeSession(session.id);
   void refresh();
 }

@@ -25,6 +25,7 @@ interface CageBridge {
     pull(repo: string): Promise<import("../core/git").GitRepo>;
   };
   projectKind(dir: string): Promise<import("../core/projectKind").ProjectKind>;
+  realDevices(platform: import("../core/realDevices").DevicePlatform): Promise<import("../core/realDevices").RealDevice[]>;
   pickKubeconfig(): Promise<string | null>;
   pasteImage(): Promise<string | null>;
   clipboardText(): Promise<string>;

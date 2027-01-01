@@ -37,7 +37,7 @@ import { AGENT_LABEL } from "../guest/common";
 import { isAgent, type Agent } from "../core/gateway/policy";
 import { ensureDirs, paths } from "../core/paths";
 import { sessionContext } from "../core/sessionContext";
-import { LOW_MODEL, MODEL_NAME, QUICK_TASKS, type QuickTask } from "../core/quickActions";
+import { LOW_MODEL, MODEL_NAME } from "../core/quickActions";
 import { loadRegistry } from "../core/toolchain/registry";
 import { formatEnv, type EnvInfo } from "../core/toolchain/service";
 import { sshArgs } from "../core/vm/ssh";
@@ -64,7 +64,7 @@ const HELP = `用法：cage <命令>
           | handoff claude,codex,cursor | ports on|off | vm cpus <核数> | vm memory <G>
           | vm disk <G> | vm swap <G>
           | bridge adb|emulators|ios|docker|host-build on|off | env-agent <claude|cursor|codex> [模型]
-          | quick <commit|resolve|start|deploy> <claude|cursor|codex> [模型]]
+          | quick <claude|cursor|codex> [模型]]
   env [list | scan]        查看本机编译环境，或让环境 agent 重新扫描
   devices                  查看虚拟机可用的本机设备与容器
   context                  查看发给每个会话的通用说明
@@ -390,7 +390,7 @@ async function applyConfig(build: (current: Config) => Partial<Config>): Promise
       vm: { ...current.vm, ...patch.vm },
       exitRule: { ...current.exitRule, ...patch.exitRule },
       hostBridge: { ...current.hostBridge, ...patch.hostBridge },
-      quickTasks: { ...current.quickTasks, ...patch.quickTasks },
+      quickTasks: patch.quickTasks ?? current.quickTasks,
     };
     if (patch.envAgent && patch.envAgent !== current.envAgent && patch.envModel === undefined) next.envModel = "";
     next.workspaces = resolveShareList(next.workspaces, current.workspaces, checkWorkspace);
@@ -600,10 +600,10 @@ export function configPatch(argv: string[]): Partial<Config> {
     if (!MODEL_NAME.test(model)) throw new Error("模型名无效");
     return extra === undefined ? { envAgent: value } : { envAgent: value, envModel: model };
   }
-  // 守护进程按任务合并，这里只带要改的那一项。
-  if (key === "quick" && QUICK_TASKS.some(([task]) => task === value) && extra && isAgent(extra)) {
-    const setting = { agent: extra, model: argv[3] ?? LOW_MODEL[extra] };
-    return { quickTasks: { [value as QuickTask]: setting } as Config["quickTasks"] };
+  if (key === "quick" && value && isAgent(value)) {
+    const model = extra ?? LOW_MODEL[value];
+    if (!MODEL_NAME.test(model)) throw new Error("模型名无效");
+    return { quickTasks: { agent: value, model } };
   }
   if (key === "vm" && value === "cpus" && extra) return { vm: { cpus: Number(extra) } as Config["vm"] };
   if (key === "vm" && value === "memory" && extra) {

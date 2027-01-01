@@ -1,4 +1,4 @@
-// 项目行上的“启动与部署”菜单：启动服务；有移动端时部署到移动端，有服务端时部署到服务端。部署目标在对话框里选。
+// 项目行上的“启动与部署”菜单：启动服务、部署到设备（主机和移动端），有服务端时部署到服务端。部署目标在对话框里选。
 import type { ProjectKind } from "../core/projectKind";
 import { ACTION_TITLE, DEVICE_ACTIONS, type DeviceAction } from "../core/quickActions";
 import { chooseDevices, chooseEnv } from "./deployDialog";
@@ -20,20 +20,15 @@ export async function openRunMenu(anchor: HTMLElement, project: string): Promise
     return;
   }
 
-  const mobile = kind.android || kind.ios;
-  // 什么都没识别出来时保留部署到 Mac（命令行工具等）。
-  const platforms = { mac: kind.mac || (!mobile && !kind.server), android: kind.android, ios: kind.ios };
+  // 主机总能选；移动端目标按项目里有的工程列出。
+  const platforms = { mac: true, android: kind.android, ios: kind.ios };
   const devices = DEVICE_ACTIONS.filter((action) => platforms[platformOf(action)]);
-  // Mac 和移动端目标在同一个对话框里选；只有 Mac 时按实际目标命名。
-  const title = mobile ? "部署到移动端" : ACTION_TITLE["deploy-mac"];
 
   menu(
     anchor,
     [
       { label: ACTION_TITLE.start, action: () => void runAction("start", project) },
-      ...(devices.length
-        ? [{ label: `${title}…`, action: () => void runAction(devices[0]!, project, () => chooseDevices(project, title, devices)) }]
-        : []),
+      { label: "部署到设备…", action: () => void runAction("deploy-mac", project, () => chooseDevices(project, devices)) },
       ...(kind.server
         ? [{ label: `${ACTION_TITLE["deploy-env"]}…`, action: () => void runAction("deploy-env", project, () => chooseEnv(project, kind.profiles)) }]
         : []),

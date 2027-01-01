@@ -84,6 +84,7 @@ export function createApi(daemon: Daemon, shutdown: () => Promise<void>): http.S
               envId: String(body.target.envId ?? ""),
               profile: String(body.target.profile ?? ""),
               devices: Array.isArray(body.target.devices) ? body.target.devices : undefined,
+              serials: body.target.serials,
             }
           : undefined,
       }),

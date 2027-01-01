@@ -23,6 +23,7 @@ contextBridge.exposeInMainWorld("cage", {
     pull: (repo: string) => ipcRenderer.invoke("git-pull", repo),
   },
   projectKind: (dir: string) => ipcRenderer.invoke("project-kind", dir),
+  realDevices: (platform: string) => ipcRenderer.invoke("real-devices", platform),
   pickKubeconfig: () => ipcRenderer.invoke("pick-kubeconfig"),
   pasteImage: () => ipcRenderer.invoke("clipboard-paste-image"),
   clipboardText: () => ipcRenderer.invoke("clipboard-text"),
