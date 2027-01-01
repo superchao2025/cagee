@@ -566,6 +566,19 @@ describe("依赖目录", () => {
     expect(daemon.sessions.get("s1")?.title).toBe("我的会话");
   });
 
+  it("CLI 标题写入记录，用户改过的名称和更新时间保持不变", () => {
+    const daemon = createDaemon();
+    daemon.sessions.add({ id: "s1", agent: "cursor", cwd: workspace, title: "", accountId: "a1" });
+    const before = daemon.sessions.get("s1")!.updatedAt;
+    daemon.rememberSessionTitle("s1", "  Mac Code Deployment  ");
+    expect(daemon.sessions.get("s1")).toMatchObject({ title: "Mac Code Deployment", updatedAt: before });
+    daemon.rememberSessionTitle("missing", "不会写入");
+    daemon.setSessionTitle("s1", "我的会话");
+    const lockedAt = daemon.sessions.get("s1")!.updatedAt;
+    daemon.rememberSessionTitle("s1", "另一个名称");
+    expect(daemon.sessions.get("s1")).toMatchObject({ title: "我的会话", titleLocked: true, updatedAt: lockedAt });
+  });
+
   it("虚拟机 CPU、内存、硬盘或交换区变化后需要重启", async () => {
     const daemon = createDaemon();
     await daemon.up();

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { SessionScreen } from "../src/main/sessionScreen";
-import { cleanTitle, screenBusy, sessionWorking, titleBusy } from "../src/main/sessionTitle";
+import { cleanTitle, screenBusy, sessionWorking, storableTitle, titleBusy } from "../src/main/sessionTitle";
 
 /** 依次写入终端数据，返回此刻是否判为执行中。 */
 function session(agent: string) {
@@ -27,6 +27,17 @@ describe("会话是否正在执行", () => {
     expect(titleBusy("Reviewing pull request")).toBeUndefined();
     expect(titleBusy("pos")).toBeUndefined();
     expect(cleanTitle("◑ Cage 迁移")).toBe("Cage 迁移");
+  });
+
+  it("只保存去掉状态和目录名后的会话名称", () => {
+    expect(storableTitle("✳ 修复状态")).toBe("修复状态");
+    expect(storableTitle("Claude Code Handoff - ✅ Ready")).toBe("Claude Code Handoff");
+    expect(storableTitle("Claude Code Handoff - ⏳ Working ...")).toBe("Claude Code Handoff");
+    expect(storableTitle("提交和推送 | pos", "/Users/superchao/Downloads/pos")).toBe("提交和推送");
+    expect(storableTitle("pos", "/Users/superchao/Downloads/pos")).toBe("");
+    expect(storableTitle("Cursor Agent")).toBe("");
+    expect(storableTitle("Claude Code")).toBe("");
+    expect(storableTitle("Mac Code Deployment")).toBe("Mac Code Deployment");
   });
 
   it("Codex 回合结束后标题只剩项目名，局部重绘也能判为空闲", async () => {

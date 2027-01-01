@@ -10,7 +10,7 @@ import { AUTO_RESUME_PROMPT } from "../guest/common";
 import { quote, sshArgs, sshExec } from "../core/vm/ssh";
 import { extractLoginCode, extractLoginUrl, loginPageReady, readBrowserPage, waitingForLoginCode } from "./loginAssist";
 import { SessionScreen } from "./sessionScreen";
-import { cleanTitle, sessionWorking } from "./sessionTitle";
+import { sessionWorking, storableTitle } from "./sessionTitle";
 
 export interface TerminalRequest {
   kind: "session" | "login";
@@ -372,12 +372,21 @@ export class Terminals {
     });
   }
 
-  /** CLI 用终端标题写会话摘要；前缀符号表示忙碌或空闲。 */
+  /** CLI 用终端标题写会话摘要；前缀符号表示忙碌或空闲。名称一出现就写入会话记录。 */
   private readTitle(item: Terminal, raw: string): void {
-    const title = cleanTitle(raw);
-    if (!title || /^(claude( code)?|cursor( agent)?|codex)$|action required/i.test(title) || title === item.info.title) return;
-    item.info.title = title.slice(0, 80);
+    const title = storableTitle(raw, item.info.cwd);
+    if (!title || title === item.info.title) return;
+    item.info.title = title;
     this.changed();
+    if (item.info.kind === "session" && item.info.sessionId) {
+      void this.api("POST", "/sessions/auto-title", { id: item.info.sessionId, title }).catch(() => undefined);
+    }
+  }
+
+  /** 同一终端换到另一个会话时丢掉旧名称，避免串到新会话。 */
+  private bindSession(item: Terminal, sessionId: string): void {
+    if (item.info.sessionId && item.info.sessionId !== sessionId) item.info.title = "";
+    item.info.sessionId = sessionId;
   }
 
   private syncBusy(item: Terminal, screen: SessionScreen): void {
@@ -572,7 +581,7 @@ export class Terminals {
 
   private session(item: Terminal, request: TerminalRequest): Promise<number> {
     if (request.resume || request.continue) {
-      item.info.sessionId = request.resume ?? request.continue?.sessionId ?? item.info.sessionId;
+      this.bindSession(item, request.resume ?? request.continue?.sessionId ?? item.info.sessionId);
       item.info.cwd = request.cwd ?? "";
     }
     return runSessionLoop(
@@ -594,7 +603,7 @@ export class Terminals {
           item.info.agent = run.agent;
           item.info.cli = run.cli;
           item.runId = run.runId;
-          item.info.sessionId = run.sessionId;
+          this.bindSession(item, run.sessionId);
           // 换到之前停止过的会话继续时，它重新算作进行中。
           if (!item.closed) this.closedSessions.delete(run.sessionId);
           item.info.account = run.accountName;
@@ -617,7 +626,7 @@ export class Terminals {
             };
             item.info.limit = proposal;
             item.info.limitWait = false;
-            item.info.sessionId = proposal.sessionId;
+            this.bindSession(item, proposal.sessionId);
             item.info.account = proposal.accountName;
             item.info.accountId = proposal.accountId;
             item.decide = finish;
@@ -629,7 +638,7 @@ export class Terminals {
           item.info.limit = proposal;
           item.info.limitWait = !!proposal;
           if (proposal) {
-            item.info.sessionId = proposal.sessionId;
+            this.bindSession(item, proposal.sessionId);
             item.info.account = proposal.accountName;
             item.info.accountId = proposal.accountId;
           }

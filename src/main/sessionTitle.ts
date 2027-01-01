@@ -27,6 +27,32 @@ export function cleanTitle(raw: string): string {
   return raw.replace(/^[^\p{L}\p{N}]+/u, "").trim();
 }
 
+const TOOL_TITLE = /^(?:claude(?: code)?|cursor(?: agent)?|codex|grok(?: build)?)$/i;
+const TITLE_SPLIT = /\s+[-|·]\s+/;
+
+function statusPart(part: string): boolean {
+  return BUSY_PREFIX.test(part) || IDLE_PREFIX.test(part) || BUSY_STATUS.test(part) || IDLE_STATUS.test(part);
+}
+
+/**
+ * 可以写入会话记录的名称。
+ * 去掉状态后缀和项目目录名；只剩工具名或空串时不保存，避免盖掉已有名称。
+ */
+export function storableTitle(raw: string, cwd = ""): string {
+  const cleaned = cleanTitle(raw);
+  if (!cleaned || /action required/i.test(cleaned)) return "";
+  const project = cwd.replace(/\/+$/, "").split("/").pop() ?? "";
+  const parts = cleaned.split(TITLE_SPLIT).map((part) => part.trim()).filter(Boolean);
+  while (parts.length) {
+    const last = parts[parts.length - 1]!;
+    if (statusPart(last) || (project && last === project)) parts.pop();
+    else break;
+  }
+  const title = parts.join(" · ").trim().slice(0, 80);
+  if (!title || TOOL_TITLE.test(title) || statusPart(title) || (project && title === project)) return "";
+  return title;
+}
+
 /**
  * 标题是否表示正在执行。
  * true 忙碌，false 空闲，undefined 表示这条标题看不出状态。

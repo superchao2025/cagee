@@ -1985,6 +1985,16 @@ export class Daemon extends EventEmitter {
     this.sessions.update(record.handoffFromId, { handoffBytes: chainBytes });
   }
 
+  /** CLI 标题变化时记下名称；用户改过的名称不覆盖，也不改更新时间。 */
+  rememberSessionTitle(id: string, title: string): void {
+    const record = this.sessions.get(id);
+    if (!record || record.titleLocked) return;
+    const next = title.trim().slice(0, 80);
+    if (!next || next === record.title) return;
+    this.sessions.update(id, { title: next }, record.updatedAt);
+    this.emit("status");
+  }
+
   /** 用户修改会话显示名称；之后不再被 CLI 标题覆盖。 */
   setSessionTitle(id: string, title: string): void {
     const record = this.sessions.get(id);

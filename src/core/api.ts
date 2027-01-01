@@ -103,6 +103,7 @@ export function createApi(daemon: Daemon, shutdown: () => Promise<void>): http.S
       return daemon.continueProposal(String(body.sessionId), body.agent);
     },
     "POST /sessions/title": (body) => daemon.setSessionTitle(String(body.id), String(body.title ?? "")),
+    "POST /sessions/auto-title": (body) => daemon.rememberSessionTitle(String(body.id), String(body.title ?? "")),
     "POST /sessions/stop": (body) => daemon.stopSession(String(body.id)),
     "POST /sessions/resume-limit": (body) => daemon.resumeLimit(String(body.sessionId)),
     "POST /sessions/wait": (body) => daemon.waitProposal(String(body.sessionId), body.owner === "cli" ? "cli" : "desktop"),
