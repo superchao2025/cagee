@@ -55,6 +55,8 @@ const paths = {
   chip: '<rect x="7" y="7" width="10" height="10" rx="1.5"/><path d="M9 3v4M12 3v4M15 3v4M9 17v4M12 17v4M15 17v4M3 9h4M3 12h4M3 15h4M17 9h4M17 12h4M17 15h4"/>',
   ports: '<rect x="3" y="8" width="18" height="10" rx="2"/><path d="M7 8V6h10v2M8 13h.01M12 13h.01M16 13h.01"/>',
   cage: '<path d="M5 9a7 7 0 0114 0v11H5zM12 2v18M8.500 3.500V20M15.500 3.500V20M3 20h18"/>',
+  share: '<path d="M3 6a2 2 0 012-2h4l2 3h8a2 2 0 012 2v9a2 2 0 01-2 2H5a2 2 0 01-2-2z"/><circle cx="9" cy="13" r="1.4"/><circle cx="15" cy="13" r="1.4"/><path d="M10.400 13h3.200"/>',
+  group: '<rect x="3" y="4" width="8" height="7" rx="1.5"/><rect x="13" y="4" width="8" height="7" rx="1.5"/><rect x="8" y="13" width="8" height="7" rx="1.5"/>',
 } as const;
 
 export type IconName = keyof typeof paths;

@@ -968,27 +968,23 @@ function vmTab(status: Status): HTMLElement {
 
 function settingsActions(tab: SettingsTab): HTMLElement[] {
   const actions: HTMLElement[] = [];
-  if (tab === "claude" || tab === "cursor" || tab === "codex") actions.push(button("添加账号", () => openAddAccount(tab), { class: "primary" }));
+  if (tab === "claude" || tab === "cursor" || tab === "codex") actions.push(iconButton("plus", "添加账号", () => openAddAccount(tab)));
   if (tab === "projects") {
-    actions.push(button("添加共享根目录", () => void addShareRoot()));
-    actions.push(button("新建分组", () => void createProjectGroup()));
-    actions.push(button("添加项目目录", () => void addProject(), { class: "primary" }));
+    actions.push(iconButton("share", "添加共享根目录", () => void addShareRoot()));
+    actions.push(iconButton("group", "新建分组", () => void createProjectGroup()));
+    actions.push(iconButton("plus", "添加项目目录", () => void addProject()));
   }
   if (tab === "dependencies") {
-    actions.push(button("添加依赖目录", () => void addDependency()));
-    actions.push(button("添加本机常见缓存", () => void addCommonDependencies(), { class: "primary" }));
+    actions.push(iconButton("plus", "添加依赖目录", () => void addDependency()));
+    actions.push(iconButton("chip", "添加本机常见缓存", () => void addCommonDependencies()));
   }
   if (tab === "mcp") actions.push(iconButton("plus", "添加 MCP 服务", () => openMcpForm()));
   if (tab === "devices") {
     actions.push(
-      button(
-        "刷新设备列表",
-        () => {
-          loadBridgeInfo(true);
-          loadEnvInfo(true);
-        },
-        { class: "primary" },
-      ),
+      iconButton("refresh", "刷新设备列表", () => {
+        loadBridgeInfo(true);
+        loadEnvInfo(true);
+      }),
     );
   }
   if (tab === "network" || tab === "session" || tab === "quick" || tab === "vm") {

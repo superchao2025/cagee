@@ -886,6 +886,9 @@ pre {
 #settings-tools .icon-button {
   padding: 3px;
 }
+#settings-tools .icon-button:hover {
+  background: var(--hover);
+}
 #settings-tools .icon {
   width: 18px;
   height: 18px;
