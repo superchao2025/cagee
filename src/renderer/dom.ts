@@ -46,6 +46,7 @@ const paths = {
   refresh: '<path d="M20 12a8 8 0 11-2.300-5.600L20 8.500"/><path d="M20 3.500v5h-5"/>',
   up: '<path d="M7 14.500l5-5 5 5"/>',
   down: '<path d="M7 9.500l5 5 5-5"/>',
+  bottom: '<path d="M7 4.500l5 5 5-5M7 10.500l5 5 5-5M6 20h12"/>',
   check: '<path d="M5 12.500l4.500 4.500L19 7.500"/>',
   save: '<path d="M5 4h11l3 3v13H5z"/><path d="M8 4v5h8V4"/><path d="M8 20v-6h8v6"/>',
   pin: '<path d="M12 21s-7-6.200-7-11.500a7 7 0 0114 0C19 14.800 12 21 12 21z"/><circle cx="12" cy="9.500" r="2.500"/>',

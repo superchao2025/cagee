@@ -7,7 +7,7 @@ import { renderSidebar } from "./sidebar";
 import { renderStatusBar } from "./statusBar";
 import { act, displaySessionTitle, onChange, phaseName, post, refresh, show, state, toolName, type View } from "./store";
 import type { TerminalInfo } from "../main/terminals";
-import { renderTerminals, syncLimitDialogs, writeTerminal } from "./terminalView";
+import { renderTerminals, scrollTerminalToBottom, syncLimitDialogs, writeTerminal } from "./terminalView";
 import { renderVm } from "./vmPage";
 
 function title(): string {
@@ -143,6 +143,7 @@ function render(): void {
   const detailTopbar = view === "vm" || view === "network";
   $("topbar").classList.toggle("detail-topbar", detailTopbar);
   paintTitle();
+  $("scroll-bottom").hidden = view !== "terminal" || login;
   $("toggle-browser").hidden = view !== "terminal" || login;
   $("toggle-browser").title = state.split ? "收起浏览器" : "并排浏览器";
   $("toggle-browser").classList.toggle("active", state.split);
@@ -202,6 +203,10 @@ window.cage.terminals.subscribe((event) => {
 });
 
 window.cage.onNavigate((view) => show(view as View));
+$("scroll-bottom").append(icon("bottom"));
+$("scroll-bottom").title = "滚到底部";
+$("scroll-bottom").setAttribute("aria-label", "滚到底部");
+$("scroll-bottom").onclick = () => scrollTerminalToBottom();
 $("toggle-browser").append(icon("chrome"));
 $("toggle-browser").onclick = () => show("terminal", { split: !state.split });
 $("session-info").append(icon("info"));

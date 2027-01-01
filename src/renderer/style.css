@@ -107,10 +107,12 @@ input {
   padding: 3px;
   border-radius: 5px;
 }
+#scroll-bottom,
 #toggle-browser,
 #session-info {
   padding: 3px;
 }
+#scroll-bottom .icon,
 #toggle-browser .icon,
 #session-info .icon {
   width: 18px;

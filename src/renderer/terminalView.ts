@@ -22,6 +22,8 @@ interface View {
   held: string;
   /** 触控板尚未凑满一行的像素位移。 */
   wheelCarry: number;
+  /** 鼠标按住拖选时不自动拉回底部。 */
+  selecting: boolean;
 }
 
 const views = new Map<string, View>();
@@ -142,6 +144,11 @@ function rowHeight(term: Terminal): number {
   return (term.options.fontSize ?? 13) * 1.2;
 }
 
+/** CLI 清空回滚区整屏重画时，xterm 可能把视口留在顶部；跟随状态下拉回底部。 */
+function follow(view: View): void {
+  if (view.pinned && !view.selecting && !bufferBottom(view.term)) view.term.scrollToBottom();
+}
+
 function release(view: View): void {
   if (view.pinned && !view.held) return;
   const data = view.held;
@@ -161,6 +168,25 @@ function bindScroll(view: View): void {
   term.onScroll(() => {
     if (!view.pinned && bufferBottom(term)) release(view);
   });
+  term.onRender(() => follow(view));
+  view.element.addEventListener(
+    "mousedown",
+    (event) => {
+      if (event.button !== 0) return;
+      view.selecting = true;
+      addEventListener(
+        "mouseup",
+        () => {
+          view.selecting = false;
+          // 拖选时滚离了底部，停在选中的位置。
+          if (term.hasSelection() && !bufferBottom(term)) view.pinned = false;
+          else follow(view);
+        },
+        { once: true, capture: true },
+      );
+    },
+    true,
+  );
   term.attachCustomWheelEventHandler((event) => {
     if (term.buffer.active.type !== "normal") return true;
     if (term.modes.mouseTrackingMode !== "none") return true;
@@ -263,11 +289,11 @@ function create(id: string): View {
   });
   term.onResize(({ cols, rows }) => window.cage.terminals.resize(id, cols, rows));
   bindImagePaste(id, element, term);
-  const view: View = { element, term, fit, ready: false, pinned: true, held: "", wheelCarry: 0 };
+  const view: View = { element, term, fit, ready: false, pinned: true, held: "", wheelCarry: 0, selecting: false };
   bindScroll(view);
   views.set(id, view);
   void window.cage.terminals.output(id).then((output) => {
-    term.write(output);
+    term.write(output, () => follow(view));
     view.ready = true;
     if (state.view === "terminal" && state.terminalId === id) scheduleSync(id, view, true);
   });
@@ -279,7 +305,16 @@ export function writeTerminal(id: string, data: string): void {
   if (!view?.ready) return;
   const next = holdOrWrite(view.pinned, view.held, data);
   view.held = next.held;
-  if (next.write) view.term.write(next.write);
+  if (next.write) view.term.write(next.write, () => follow(view));
+}
+
+/** 顶栏按钮：写出暂存的输出，回到底部并恢复跟随。 */
+export function scrollTerminalToBottom(): void {
+  const view = views.get(state.terminalId);
+  if (!view) return;
+  release(view);
+  follow(view);
+  view.term.focus();
 }
 
 export function fitTerminal(): void {
