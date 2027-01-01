@@ -1,28 +1,70 @@
-// 项目行上的快捷按钮：内置指令，在普通会话里执行，工具和模型在设置里配置。界面和守护进程共用，不依赖 Node。
+// 项目行上“启动与部署”和 Git 菜单里交给 Agent 的操作：在普通会话里执行，工具、模型和提示词在设置里配置。界面和守护进程共用，不依赖 Node。
 import type { Agent } from "./gateway/policy";
 
-export type DeployAction = "deploy-mac" | "deploy-android" | "deploy-android-emulator" | "deploy-ios" | "deploy-ios-simulator";
-export type QuickAction = "commit" | "start" | DeployAction;
+export type DeviceAction = "deploy-mac" | "deploy-android" | "deploy-android-emulator" | "deploy-ios" | "deploy-ios-simulator";
+export type DeployAction = DeviceAction | "deploy-env";
+export type QuickAction = "commit" | "push" | "resolve" | "start" | DeployAction;
 
 export const ACTION_TITLE: Record<QuickAction, string> = {
   commit: "提交代码",
-  start: "启动所有服务",
+  push: "提交并推送",
+  resolve: "处理冲突",
+  start: "启动服务",
   "deploy-mac": "部署到 Mac",
   "deploy-android": "部署到 Android 真机",
   "deploy-android-emulator": "部署到 Android 模拟器",
   "deploy-ios": "部署到 iOS 真机",
   "deploy-ios-simulator": "部署到 iOS 模拟器",
+  "deploy-env": "部署到环境",
 };
 
-/** “部署到”菜单里的顺序。 */
-export const DEPLOY_ACTIONS: DeployAction[] = ["deploy-mac", "deploy-android", "deploy-android-emulator", "deploy-ios", "deploy-ios-simulator"];
+/** “部署到设备”菜单里的顺序。 */
+export const DEVICE_ACTIONS: DeviceAction[] = ["deploy-mac", "deploy-android", "deploy-android-emulator", "deploy-ios", "deploy-ios-simulator"];
+export const DEPLOY_ACTIONS: DeployAction[] = [...DEVICE_ACTIONS, "deploy-env"];
+
+/** 一个 k8s 部署环境。kubeconfig 是 Mac 上的文件路径，内容不进虚拟机。 */
+export interface K8sEnv {
+  id: string;
+  name: string;
+  kubeconfig: string;
+  /** 空字符串表示用 kubeconfig 里的当前 context。 */
+  context: string;
+  /** 空字符串表示按项目的部署清单。 */
+  namespace: string;
+  /** 项目运行配置，例如 Spring 的 prod。 */
+  profile: string;
+  /** 个别项目用别的 profile 时按项目目录记住。 */
+  projectProfiles: Record<string, string>;
+}
+
+export interface DeployTarget {
+  envId: string;
+  profile: string;
+}
+
+export const ENV_NAME = /^[^\u0000-\u001f]{1,40}$/;
+export const KUBE_CONTEXT = /^([A-Za-z0-9][\w.:@/-]{0,200})?$/;
+export const KUBE_NAMESPACE = /^([a-z0-9][a-z0-9-]{0,62})?$/;
+export const APP_PROFILE = /^([A-Za-z0-9][\w.,-]{0,80})?$/;
+
+/** 用户改过的提示词；没有的动作用内置默认值。 */
+export type QuickPrompts = Partial<Record<QuickAction, string>>;
+export const PROMPT_MAX = 8000;
+
+/** 提示词是命令行参数，也会发进终端：不能以 - 开头，不能带控制字符。 */
+export function promptError(text: string): string {
+  if (text.length > PROMPT_MAX) return `提示词最多 ${PROMPT_MAX} 个字符`;
+  if (text.trimStart().startsWith("-")) return "提示词不能以 - 开头";
+  return /[\u0000-\u0008\u000b-\u001f\u007f]/.test(text) ? "提示词不能包含控制字符" : "";
+}
 
 /** 设置里按这几类分别选工具和模型；各部署目标共用一项。 */
-export type QuickTask = "commit" | "start" | "deploy";
+export type QuickTask = "commit" | "resolve" | "start" | "deploy";
 
 export const QUICK_TASKS: [QuickTask, string][] = [
-  ["commit", "提交代码"],
-  ["start", "启动所有服务"],
+  ["commit", "提交和推送"],
+  ["resolve", "处理冲突"],
+  ["start", "启动服务"],
   ["deploy", "部署"],
 ];
 
@@ -42,7 +84,7 @@ export const MODEL_NAME = /^([A-Za-z0-9][A-Za-z0-9._:/[\]-]{0,99})?$/;
 
 export function defaultQuickTasks(): QuickTaskSettings {
   const setting = (): QuickTaskSetting => ({ agent: "codex", model: LOW_MODEL.codex });
-  return { commit: setting(), start: setting(), deploy: setting() };
+  return { commit: setting(), resolve: setting(), start: setting(), deploy: setting() };
 }
 
 /** 免确认参数。续接时 guest/run.ts 会保留它们。`=` 写法避免 --allowedTools 把提示词当成工具名吞掉。 */
@@ -57,17 +99,20 @@ export function scriptPath(action: QuickAction): string {
   return `.cagee/scripts/${action}.sh`;
 }
 
-/** 提交、启动会话还开着且空闲时再次点击，确认后发给它的话。终端里输入，必须是单行。 */
-export const ACTION_AGAIN: Record<Exclude<QuickAction, DeployAction>, string> = {
-  commit: `再执行一次提交代码：用 ${scriptPath("commit")} 查看当前改动并按之前的要求提交（没有脚本就先写好），脚本报错才检查并修改脚本，提交后再问我是否推送。`,
-  start: `再启动一次所有服务：直接执行 bash ${scriptPath("start")}（没有脚本就先写好），已经在运行的服务不要重复启动，脚本报错才检查代码并修改脚本，完成后汇报结果。`,
-};
+/** 会改动 git 仓库的任务：同一个项目里一次只跑一个，虚拟机里要带上提交身份。 */
+export const GIT_TASKS: QuickTask[] = ["commit", "resolve"];
 
-/** 配置的工具在这台机器上不可用（没安装、没登录等）时按这个顺序换一个。 */
-const FALLBACK_AGENTS: Agent[] = ["codex", "claude", "cursor"];
+/** 配置的工具没有可用账号时，按这个顺序改配置。 */
+const REPLACEMENT_AGENTS: Agent[] = ["codex", "claude", "cursor"];
 
-export function resolveQuickAgent(configured: Agent, usable: (agent: Agent) => boolean): Agent | undefined {
-  return [configured, ...FALLBACK_AGENTS].find(usable);
+/** 让设置里只出现可用的工具。返回改好的设置；不需要改或没有可用工具时返回 undefined。 */
+export function repairQuickTasks(settings: QuickTaskSettings, usable: (agent: Agent) => boolean): QuickTaskSettings | undefined {
+  const replacement = REPLACEMENT_AGENTS.find(usable);
+  const broken = QUICK_TASKS.filter(([task]) => !usable(settings[task].agent));
+  if (!replacement || !broken.length) return undefined;
+  const next = { ...settings };
+  for (const [task] of broken) next[task] = { agent: replacement, model: LOW_MODEL[replacement] };
+  return next;
 }
 
 export function isQuickAction(value: unknown): value is QuickAction {
@@ -79,25 +124,28 @@ export function isDeployAction(value: unknown): value is DeployAction {
 }
 
 export function quickTaskOf(action: QuickAction): QuickTask {
-  return isDeployAction(action) ? "deploy" : action;
+  if (isDeployAction(action)) return "deploy";
+  return action === "push" ? "commit" : action;
 }
 
-/** 会话实际用的工具与配置一致时用配置的模型；换工具接手时用那个工具的低档模型。 */
+/** 会话实际用的工具与配置一致时用配置的模型；额度用完换工具接手时用那个工具的低档模型。 */
 export function actionFlags(action: QuickAction, agent: Agent, settings: QuickTaskSettings): string[] {
   const setting = settings[quickTaskOf(action)];
   const model = setting.agent === agent ? setting.model : LOW_MODEL[agent];
   return [...(model ? ["--model", model] : []), ...PERMISSION_FLAGS[agent]];
 }
 
-/** 各动作通用的脚本约定。macSteps 表示脚本里可能有只能在本机做的步骤。 */
-function scriptRules(action: QuickAction, macSteps: boolean): string[] {
+/** 各动作通用的脚本约定。macSteps 表示脚本里可能有只能在本机做的步骤；askOnFailure 表示失败后先问我，不自动改。 */
+function scriptRules(action: QuickAction, macSteps: boolean, askOnFailure = false): string[] {
   const script = scriptPath(action);
   const macScript = script.replace(/\.sh$/, ".mac.sh");
   return [
     `脚本优先：这个操作固定用项目目录下的 ${script} 完成。`,
     `- 脚本已存在就直接用 bash ${script} 执行，不要重新分析项目；执行成功时不要改脚本。`,
     "- 脚本不存在时，按下面的要求分析项目并写好脚本，再执行它。同时写入 .cagee/.gitignore（内容为一行 *），让脚本不进 git。",
-    "- 脚本报错时，重新检查项目代码和配置，修改脚本后重跑，不要绕开脚本手工执行。改脚本解决不了（问题在项目代码或环境）时说明原因并停下。",
+    askOnFailure
+      ? "- 脚本报错时按下面“失败时”处理。只有刚写好的脚本自身有语法或路径错误时可以直接改正。"
+      : "- 脚本报错时，重新检查项目代码和配置，修改脚本后重跑，不要绕开脚本手工执行。改脚本解决不了（问题在项目代码或环境）时说明原因并停下。",
     "- 需要我处理时，脚本打印“需要处理：原因”后以退出码 2 结束；这时问我或等我处理好，再带参数重跑，不要改脚本。没有这行说明的失败都按脚本报错处理。",
     "- 脚本在虚拟机里运行，开头先切到项目目录，用 set -euo pipefail，自己检查结果，失败时返回非 0。",
     ...(macSteps ? [`- 只能在 Mac 上做的步骤写到 ${macScript}（带 #!/bin/bash 并 chmod +x），由主脚本用 mac ./${macScript} 调用。`] : []),
@@ -105,42 +153,75 @@ function scriptRules(action: QuickAction, macSteps: boolean): string[] {
   ];
 }
 
-function commitPrompt(hostBuild: boolean): string {
+function commitPrompt(push: boolean, hostBuild: boolean): string {
   return [
-    "请提交当前项目的代码改动。",
+    push ? "请提交当前项目的代码改动并推送到远程。这是我主动发起的请求，已经同意推送。" : "请提交当前项目的代码改动，不要推送。",
     ...scriptRules("commit", false),
+    "- 已有脚本缺少下面要求的子命令时补上。",
     "脚本需要做到：",
-    "- 不带参数时列出改动（git status、git diff）。目录本身不是 git 仓库时，检查下一层子目录里的仓库并分别处理。",
+    "- 不带参数时列出改动和未推送的提交（git status、git diff）。目录本身不是 git 仓库时，检查下一层子目录里的仓库并分别处理。",
+    "- build <仓库>：用项目自己的构建命令编译前端界面；仓库里没有前端时直接成功返回。编译失败返回非 0。",
     "- commit <仓库> <提交信息文件> <文件...>：只暂存并提交指定的文件到当前分支，不要用 git add -A。",
-    ...(hostBuild ? ["- push <仓库>：执行 mac git push（推送凭据在我的 Mac 上），不要强制推送。"] : []),
+    ...(push && hostBuild ? ["- push <仓库>：执行 mac git push（推送凭据在我的 Mac 上），没有上游分支时用 mac git push -u origin <当前分支>，不要强制推送。"] : []),
     "- 不要 amend、rebase 或切换分支，不要用 --no-verify 跳过钩子。钩子或提交身份出错时打印原因，按“需要处理”结束。",
     "你需要做的：",
-    "1. 运行脚本查看改动，没有改动就直接说明。",
-    "2. 不要提交密钥、凭据、.env、构建产物和依赖目录；发现可疑文件时跳过并列出来。",
-    "3. 参照最近的 git log 风格写提交信息，说清楚改了什么和为什么，写到临时文件里，再用脚本提交。不要改项目代码。",
-    "4. 提交完成后列出提交摘要，然后问我是否需要推送。在我明确同意之前绝对不要推送。",
-    hostBuild
-      ? "我同意后用脚本的 push 推送，脚本里没有 push 时先补上。"
-      : "虚拟机里没有推送凭据。我同意推送时，告诉我在 Mac 的项目目录里执行 git push，或先在“设置 → 设备与 Docker”开启“在 Mac 上编译和安装”。",
+    "1. 运行脚本查看改动。有冲突或合并进行到一半时停下，让我先用“处理冲突”。",
+    "2. 改动涉及前端界面时，先运行脚本的 build。编译通过后，把编译产物和源码放在同一个提交里；产物目录按项目说明、构建配置和 git 历史确定。编译失败时说明原因并停下，不要提交，不要改项目代码。产物目录被 .gitignore 忽略时先问我，不要直接 git add -f。",
+    "3. 不要提交密钥、凭据、.env 和依赖目录；发现可疑文件时跳过并列出来。",
+    "4. 参照最近的 git log 风格写提交信息，说清楚改了什么和为什么，写到临时文件里，再用脚本提交。不要改项目代码。",
+    push
+      ? "5. 提交后用脚本的 push 推送；没有改动但有未推送的提交时直接推送。远程有新提交导致推送被拒时停下，让我先更新。最后汇报提交摘要和推送结果。"
+      : "5. 没有改动就直接说明。提交完成后列出提交摘要，不要推送。",
+  ].join("\n");
+}
+
+function resolvePrompt(): string {
+  return [
+    "请处理当前项目的 git 冲突。这是我主动发起的请求。目录本身不是 git 仓库时，检查下一层子目录里的仓库。",
+    "1. 用 git status 找出有冲突的文件和进行中的操作（merge、rebase、cherry-pick、revert，或 stash 恢复产生的冲突）。",
+    "2. 看两边的提交记录和改动，理解各自意图后解决冲突，两边的功能都要保留。无法判断取舍时问我，不要随便丢掉一边。",
+    "3. 前端编译产物的冲突不要手工合并：先解决源码冲突，再用项目的构建命令重新编译生成。",
+    "4. 确认没有残留的冲突标记，相关代码编译通过。",
+    "5. 解决后 git add 冲突文件，再按进行中的操作收尾：merge 用 git commit --no-edit；rebase、cherry-pick、revert 用 GIT_EDITOR=true 加 --continue，直到结束；stash 恢复的冲突只 git add，不提交也不删除 stash。",
+    "6. 不要 abort、reset 或丢弃改动，不要跳过钩子，不要推送。最后说明每个冲突是怎么解决的。",
   ].join("\n");
 }
 
 function startPrompt(hostBuild: boolean): string {
   return [
     "请启动当前项目的所有服务。这是我主动发起的启动请求。",
-    ...scriptRules("start", hostBuild),
+    ...scriptRules("start", hostBuild, true),
     "脚本需要做到：",
-    "1. 按依赖顺序启动全部服务（后端、前端、依赖的中间件等）。写脚本前按项目的 CLAUDE.md、AGENTS.md、README 和构建文件找全。",
-    "2. 已经在运行的服务不要重复启动。缺少依赖时先按项目说明安装。",
-    "3. 在虚拟机里还是在 Mac 上启动，遵循当前环境说明。",
-    "4. 虚拟机里的服务用 setsid nohup <命令> > <日志文件> 2>&1 < /dev/null & 放到后台，日志写到 ~/.cage/logs/ 下，不要写进项目目录。",
-    "5. 启动后检查进程、端口和日志，确认真的起来了，没起来就返回非 0。",
-    "6. 最后打印每个服务的状态、访问地址、日志位置和停止方法。",
-    "执行完向我汇报这些结果。不要为了启动成功修改项目代码。",
+    "1. 写脚本前按项目的 CLAUDE.md、AGENTS.md、README 和构建文件找全要启动的东西：中间件（数据库、缓存、消息队列等）、后端服务、前端。",
+    "2. 按依赖顺序启动：先中间件，再后端，后端端口或健康检查通过后再启动前端，前端的接口代理指向本次启动的后端。只有后端或只有前端的项目启动有的部分。",
+    "3. 项目有多套运行 profile 时用本地开发那套（如 local、dev），不要连生产环境。",
+    "4. 已经在运行的服务不要重复启动。端口被别的程序占用时报告占用者，不要结束它。缺少依赖时按项目说明安装。",
+    "5. 在虚拟机里还是在 Mac 上启动，遵循当前环境说明。虚拟机里的服务用 setsid nohup <命令> > <日志文件> 2>&1 < /dev/null & 放到后台，日志写到 ~/.cage/logs/ 下，不要写进项目目录。",
+    "6. 启动后检查进程、端口和日志，任何一个服务没起来就打印它的名字和日志末尾，并返回非 0。",
+    "7. 最后打印每个服务的状态、访问地址、日志位置和停止方法。",
+    "失败时：不要改代码或配置，不要反复重试。说明哪个服务失败、原因（引用日志里的关键行）和建议的解决办法，然后问我是否要你解决，我同意后才动手。",
+    "成功时向我汇报脚本打印的结果。",
   ].join("\n");
 }
 
-const DEPLOY_STEPS: Record<DeployAction, string[]> = {
+function envPrompt(): string {
+  const script = scriptPath("deploy-env");
+  return [
+    "请把当前项目部署到本次指定的 k8s 环境。这是我主动发起并确认过的部署请求。",
+    ...scriptRules("deploy-env", true, true),
+    `- 环境信息全部用参数传入：bash ${script} <环境名> <kubeconfig> <profile> <namespace> <context>，没指定的传 -，脚本里不写死任何环境的值。`,
+    "脚本需要做到（每次都用当前代码重新构建）：",
+    "1. kubeconfig 在 Mac 上，kubectl、镜像构建和推送都放在 .mac.sh 里执行。每条 kubectl 都带 --kubeconfig，指定了 context、namespace 时带上对应参数。不要复制 kubeconfig，不要打印它的内容。",
+    "2. 按项目的部署清单（k8s 目录、Helm chart、kustomize、CI 配置）确定镜像仓库、工作负载和部署方式，用指定的 profile 构建和运行。",
+    "3. 先编译（有前端时按这个 profile 构建），再构建镜像，用 git 提交号做标签，推送到项目配置的镜像仓库。",
+    "4. 只更新项目已有的工作负载，然后用 kubectl rollout status 等待完成；失败时打印 pod 状态、事件和日志末尾。",
+    "5. 不要删除资源，不要改 Secret。集群里没有对应的工作负载、需要新建资源或缺少镜像仓库凭据时按“需要处理”结束。",
+    "失败时：说明原因和建议的解决办法，问我是否要你解决；不要自行回滚或改线上配置。",
+    "完成后汇报镜像标签、目标环境和工作负载状态。",
+  ].join("\n");
+}
+
+const DEPLOY_STEPS: Record<DeviceAction, string[]> = {
   "deploy-mac": [
     "目标是我的这台 Mac。按项目类型处理：",
     "- macOS 应用：打出安装包或 .app，装到 /Applications 并打开。同名应用正在运行时按“需要处理”结束，不要直接结束它。",
@@ -175,7 +256,7 @@ const DEPLOY_STEPS: Record<DeployAction, string[]> = {
   ],
 };
 
-function deployPrompt(action: DeployAction): string {
+function devicePrompt(action: DeviceAction): string {
   return [
     `请把当前项目${ACTION_TITLE[action]}。这是我主动发起的部署请求，不涉及任何远程服务器或线上环境。`,
     ...scriptRules(action, true),
@@ -188,17 +269,42 @@ function deployPrompt(action: DeployAction): string {
   ].join("\n");
 }
 
-export function actionPrompt(action: QuickAction, hostBuild: boolean): string {
-  if (isDeployAction(action)) return deployPrompt(action);
-  return action === "commit" ? commitPrompt(hostBuild) : startPrompt(hostBuild);
+export function defaultPrompt(action: QuickAction, hostBuild: boolean): string {
+  if (action === "deploy-env") return envPrompt();
+  if (isDeployAction(action)) return devicePrompt(action);
+  if (action === "resolve") return resolvePrompt();
+  return action === "start" ? startPrompt(hostBuild) : commitPrompt(action === "push", hostBuild);
 }
 
-/** 发进已打开会话的单行指令。各部署目标共用一个会话，目标可能换了，所以带上完整要求。 */
-export function followUpInput(action: QuickAction, hostBuild: boolean): string {
-  return isDeployAction(action) ? deployPrompt(action).replace(/\n/g, " ") : ACTION_AGAIN[action];
+export interface PromptOptions {
+  prompts?: QuickPrompts;
+  /** 部署到环境时的目标。 */
+  target?: { env: K8sEnv; profile: string };
 }
 
-/** 快捷会话的标题。部署目标会变，标题不带目标。 */
+/** 目标环境接在提示词后面，用户改提示词时不用写占位符。 */
+function targetLines({ env, profile }: NonNullable<PromptOptions["target"]>): string[] {
+  return [
+    "本次目标环境：",
+    `环境名：${env.name}`,
+    `kubeconfig：${env.kubeconfig}`,
+    `context：${env.context || "未指定，用 kubeconfig 的当前 context"}`,
+    `namespace：${env.namespace || "未指定，按项目的部署清单"}`,
+    `profile：${profile || "未指定，项目有多套 profile 时先问我用哪套"}`,
+  ];
+}
+
+export function actionPrompt(action: QuickAction, hostBuild: boolean, options: PromptOptions = {}): string {
+  const text = options.prompts?.[action]?.trim() || defaultPrompt(action, hostBuild);
+  return action === "deploy-env" && options.target ? [text, ...targetLines(options.target)].join("\n") : text;
+}
+
+/** 发进已打开会话的单行指令。同一会话里可能换了目标（部署目标、是否推送），所以带上完整要求。 */
+export function followUpInput(action: QuickAction, hostBuild: boolean, options: PromptOptions = {}): string {
+  return actionPrompt(action, hostBuild, options).replace(/\s*\n\s*/g, " ").replace(/\t/g, " ");
+}
+
+/** 快捷会话的标题。同一会话里目标会变，标题用任务名。 */
 export function sessionTitle(action: QuickAction): string {
-  return isDeployAction(action) ? "部署" : ACTION_TITLE[action];
+  return action === "start" ? ACTION_TITLE.start : QUICK_TASKS.find(([task]) => task === quickTaskOf(action))![1];
 }

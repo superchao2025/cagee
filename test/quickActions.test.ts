@@ -1,4 +1,6 @@
 import { execFileSync } from "node:child_process";
+import fs from "node:fs";
+import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { checkWorkspace, defaultConfig, saveConfig } from "../src/core/config";
 import { Daemon, type Run } from "../src/core/daemon";
@@ -15,7 +17,9 @@ import {
   followUpInput,
   isQuickAction,
   LOW_MODEL,
-  resolveQuickAgent,
+  promptError,
+  quickTaskOf,
+  repairQuickTasks,
   scriptPath,
   type QuickAction,
 } from "../src/core/quickActions";
@@ -42,28 +46,56 @@ describe("快捷操作的启动参数", () => {
     }
   });
 
-  it("推送方式跟随在 Mac 上编译的开关", () => {
-    expect(actionPrompt("commit", true)).toContain("mac git push");
-    expect(actionPrompt("commit", false)).not.toContain("mac git push");
+  it("只有提交并推送会推送，推送走 Mac", () => {
+    expect(actionPrompt("push", true)).toContain("mac git push");
+    expect(actionPrompt("commit", true)).not.toContain("mac git push");
+    expect(actionPrompt("commit", true)).toContain("不要推送");
     for (const action of Object.keys(ACTION_TITLE) as QuickAction[]) expect(followUpInput(action, true)).not.toContain("\n");
   });
 
-  it("每个动作复用自己的脚本，报错才修改", () => {
-    for (const action of Object.keys(ACTION_TITLE) as QuickAction[]) {
-      const prompt = actionPrompt(action, true);
-      expect(prompt).toContain(`bash ${scriptPath(action)}`);
-      expect(prompt).toContain("执行成功时不要改脚本");
-      expect(prompt).toContain("修改脚本后重跑");
-      expect(prompt).toContain("退出码 2");
-      expect(followUpInput(action, true)).toContain(scriptPath(action));
+  it("提交前编译前端，产物和源码一起提交", () => {
+    for (const action of ["commit", "push"] as QuickAction[]) {
+      expect(actionPrompt(action, true)).toContain("build <仓库>");
+      expect(actionPrompt(action, true)).toContain("编译产物和源码放在同一个提交里");
     }
   });
 
-  it("配置的工具不可用时换一个可用的", () => {
-    expect(resolveQuickAgent("codex", () => true)).toBe("codex");
-    expect(resolveQuickAgent("codex", (agent) => agent === "cursor")).toBe("cursor");
-    expect(resolveQuickAgent("cursor", (agent) => agent !== "cursor")).toBe("codex");
-    expect(resolveQuickAgent("codex", () => false)).toBeUndefined();
+  it("每个固定流程的动作复用自己的脚本，报错才修改", () => {
+    for (const action of (Object.keys(ACTION_TITLE) as QuickAction[]).filter((item) => item !== "resolve")) {
+      const asks = action === "start" || action === "deploy-env";
+      const prompt = actionPrompt(action, true);
+      const script = scriptPath(action === "push" ? "commit" : action);
+      expect(prompt).toContain(`bash ${script}`);
+      expect(prompt).toContain("执行成功时不要改脚本");
+      expect(prompt).toContain(asks ? "问我是否要你解决" : "修改脚本后重跑");
+      if (asks) expect(prompt).not.toContain("修改脚本后重跑");
+      expect(prompt).toContain("退出码 2");
+      expect(followUpInput(action, true)).toContain(script);
+    }
+    expect(actionPrompt("resolve", true)).not.toContain(".cagee/scripts");
+  });
+
+  it("改过的提示词优先，部署环境的信息接在后面", () => {
+    const env = { id: "e1", name: "staging", kubeconfig: "/k/config", context: "", namespace: "web", profile: "qa", projectProfiles: {} };
+    const options = { prompts: { "deploy-env": "按我的流程部署", start: "只启动后端" }, target: { env, profile: "qa" } };
+    expect(actionPrompt("start", true, options)).toBe("只启动后端");
+    const prompt = actionPrompt("deploy-env", true, options);
+    expect(prompt.startsWith("按我的流程部署\n")).toBe(true);
+    for (const value of ["staging", "/k/config", "web", "qa"]) expect(prompt).toContain(value);
+    expect(followUpInput("deploy-env", true, options)).not.toContain("\n");
+    expect(promptError("--yolo")).not.toBe("");
+    expect(promptError("a\u001bb")).not.toBe("");
+    expect(promptError("第一行\n第二行")).toBe("");
+  });
+
+  it("配置的工具没有可用账号时改配置", () => {
+    const settings = defaultQuickTasks();
+    expect(repairQuickTasks(settings, () => true)).toBeUndefined();
+    expect(repairQuickTasks(settings, () => false)).toBeUndefined();
+    const next = repairQuickTasks(settings, (agent) => agent === "cursor")!;
+    expect(Object.values(next)).toEqual(Array(4).fill({ agent: "cursor", model: LOW_MODEL.cursor }));
+    expect(settings.commit.agent).toBe("codex");
+    expect(quickTaskOf("push")).toBe("commit");
   });
 
   it("没开启在 Mac 上编译时，脚本约定里不出现 Mac 脚本", () => {
@@ -80,7 +112,7 @@ describe("快捷操作的启动参数", () => {
 
   it("默认都用 codex；部署共用一项；换工具接手时用那个工具的低档模型", () => {
     const settings = defaultQuickTasks();
-    expect(Object.values(settings).map((item) => item.agent)).toEqual(["codex", "codex", "codex"]);
+    expect(Object.values(settings).map((item) => item.agent)).toEqual(["codex", "codex", "codex", "codex"]);
     settings.deploy = { agent: "claude", model: "sonnet" };
     expect(actionFlags("deploy-ios", "claude", settings)).toContain("sonnet");
     expect(actionFlags("deploy-mac", "codex", settings)).toContain(LOW_MODEL.codex);
@@ -144,7 +176,7 @@ describe("快捷操作会话", () => {
     expect(argsOf(run)).toEqual([...flags, actionPrompt("commit", false)]);
     expect(run.remoteCommand).toContain("'GIT_AUTHOR_NAME=Tester'");
     expect(run.remoteCommand).toContain("'GIT_COMMITTER_EMAIL=tester@example.com'");
-    expect(daemon.sessions.get(run.sessionId)).toMatchObject({ action: "commit", title: ACTION_TITLE.commit, titleLocked: true });
+    expect(daemon.sessions.get(run.sessionId)).toMatchObject({ action: "commit", title: "提交和推送", titleLocked: true });
 
     const resumed = await daemon.startSession({ agent: "claude", cwd: workspace, args: [], resume: run.sessionId });
     expect(argsOf(resumed)).toEqual([...flags, "--resume", run.sessionId]);
@@ -168,8 +200,35 @@ describe("快捷操作会话", () => {
   it("可以单独修改一项快捷任务，拒绝无效的模型名", async () => {
     await daemon.updateConfig({ quickTasks: { start: { agent: "claude", model: "opus" } } as never });
     expect(daemon.config.quickTasks.start).toEqual({ agent: "claude", model: "opus" });
-    expect(daemon.config.quickTasks.deploy.agent).toBe("codex");
+    expect(daemon.config.quickTasks.commit.model).toBe("haiku");
     await expect(daemon.updateConfig({ quickTasks: { start: { agent: "claude", model: "--yolo" } } as never })).rejects.toThrow(/模型名无效/);
+  });
+
+  it("账号变化后快捷任务只指向可用的工具，且不能改成没账号的工具", async () => {
+    await daemon.refreshUsage(daemon.accounts.list("claude")[0]!.id);
+    expect(daemon.config.quickTasks.deploy).toEqual({ agent: "claude", model: LOW_MODEL.claude });
+    expect(daemon.config.quickTasks.commit).toEqual({ agent: "claude", model: "haiku" });
+    await expect(daemon.updateConfig({ quickTasks: { start: { agent: "cursor", model: "" } } as never })).rejects.toThrow(/已登录账号/);
+  });
+
+  it("部署到环境要有存在的环境和 kubeconfig；提示词可以改和恢复默认", async () => {
+    daemon.config.hostBridge.hostBuild = true;
+    const deploy = (envId: string) =>
+      daemon.startSession({ agent: "claude", cwd: workspace, args: [], action: "deploy-env", target: { envId, profile: "qa" } });
+    await expect(deploy("missing")).rejects.toThrow(/找不到这个部署环境/);
+
+    const kubeconfig = path.join(tempDir("kube-"), "config");
+    fs.writeFileSync(kubeconfig, "apiVersion: v1\n");
+    const env = { id: "e1", name: "staging", kubeconfig, context: "", namespace: "", profile: "qa", projectProfiles: {} };
+    await daemon.updateConfig({ k8sEnvs: [env], quickPrompts: { "deploy-env": "自定义部署" } });
+    const run = await deploy("e1");
+    expect(argsOf(run).at(-1)).toContain("自定义部署\n本次目标环境：");
+    expect(daemon.sessions.get(run.sessionId)).toMatchObject({ action: "deploy-env", title: "部署" });
+
+    await daemon.updateConfig({ quickPrompts: { "deploy-env": "" } });
+    expect(daemon.config.quickPrompts).toEqual({});
+    await expect(daemon.updateConfig({ k8sEnvs: [env, { ...env, id: "e2" }] })).rejects.toThrow(/同名环境/);
+    await expect(daemon.updateConfig({ k8sEnvs: [{ ...env, kubeconfig: "config" }] })).rejects.toThrow(/完整路径/);
   });
 
   it("普通会话不带这些参数", async () => {

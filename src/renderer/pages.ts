@@ -47,7 +47,7 @@ import {
   type SettingsTab,
 } from "./store";
 import { mcpAttention, mcpTab, openMcpForm } from "./mcpTab";
-import { quickModelsStamp, quickTab } from "./quickTab";
+import { quickTab, quickTabStamp } from "./quickTab";
 
 const button = (textContent: string, onclick: () => void, options: { class?: string; disabled?: boolean; title?: string } = {}) =>
   h("button", { type: "button", textContent, onclick, ...options });
@@ -1055,7 +1055,7 @@ export function renderSettings(): void {
     keyed(body, [tab, status.config.switchMode, status.config.handoffOrder, status.config.sessionContext], () => [sessionTab(status)]);
   } else if (tab === "quick") {
     for (const task of Object.values(status.config.quickTasks)) loadModels(task.agent);
-    keyed(body, [tab, status.config.quickTasks, quickModelsStamp(status)], () => [quickTab(status)]);
+    keyed(body, [tab, ...quickTabStamp(status)], () => [quickTab(status)]);
   } else if (tab === "mcp") {
     keyed(body, [tab, status.mcp], () => [mcpTab(status)]);
   } else if (tab === "projects") {

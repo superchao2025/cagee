@@ -18,6 +18,14 @@ interface CageBridge {
     remove(file: string): Promise<void>;
     reveal(file: string): Promise<void>;
   };
+  git: {
+    repos(dir: string): Promise<import("../core/git").GitRepo[]>;
+    branches(repo: string): Promise<import("../core/git").GitBranch[]>;
+    switch(repo: string, branch: string): Promise<void>;
+    pull(repo: string): Promise<import("../core/git").GitRepo>;
+  };
+  projectKind(dir: string): Promise<import("../core/projectKind").ProjectKind>;
+  pickKubeconfig(): Promise<string | null>;
   pasteImage(): Promise<string | null>;
   clipboardText(): Promise<string>;
   uploadImage(data: ArrayBuffer, ext?: string): Promise<string>;

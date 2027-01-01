@@ -1,6 +1,7 @@
 // Electron 主进程：托管守护服务（若尚未运行），界面只通过控制接口访问它。
 import { app, BrowserWindow, clipboard, dialog, ipcMain, protocol, shell } from "electron";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { request, startDaemonServer } from "../core/api";
 import { loadConfig } from "../core/config";
@@ -16,6 +17,8 @@ import {
   renameWorkspacePath,
   resolveWorkspacePath,
 } from "../core/files";
+import { gitBranches, gitPull, gitRepos, gitSwitch } from "../core/git";
+import { detectProject } from "../core/projectKind";
 import { paths } from "../core/paths";
 import { sshExec } from "../core/vm/ssh";
 import { clipboardText, dropFile, pasteClipboardImage, uploadPasteImage } from "./clipboardPaste";
@@ -137,6 +140,17 @@ function registerIpc(): void {
   ipcMain.handle("files-remove", async (_event, file: string) => removeWorkspacePath(String(file ?? ""), await workspaceRoots()));
   ipcMain.handle("files-reveal", async (_event, file: string) => {
     shell.showItemInFolder(resolveWorkspacePath(String(file ?? ""), await workspaceRoots()));
+  });
+  ipcMain.handle("git-repos", async (_event, dir: string) => gitRepos(String(dir ?? ""), await workspaceRoots()));
+  ipcMain.handle("git-branches", async (_event, repo: string) => gitBranches(String(repo ?? ""), await workspaceRoots()));
+  ipcMain.handle("git-switch", async (_event, repo: string, branch: string) => gitSwitch(String(repo ?? ""), String(branch ?? ""), await workspaceRoots()));
+  ipcMain.handle("git-pull", async (_event, repo: string) => gitPull(String(repo ?? ""), await workspaceRoots()));
+  ipcMain.handle("project-kind", async (_event, dir: string) =>
+    detectProject(resolveWorkspacePath(String(dir ?? ""), await workspaceRoots())),
+  );
+  ipcMain.handle("pick-kubeconfig", async () => {
+    const result = await dialog.showOpenDialog({ defaultPath: path.join(os.homedir(), ".kube"), properties: ["openFile", "showHiddenFiles"] });
+    return result.canceled ? null : result.filePaths[0];
   });
   ipcMain.handle("terminal-list", () => terminals.list());
   ipcMain.handle("terminal-output", (_event, id: string) => terminals.output(id));

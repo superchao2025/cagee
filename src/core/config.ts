@@ -5,7 +5,20 @@ import path from "node:path";
 import { readDocument, writeDocument } from "./db";
 import { AGENTS, type Agent } from "./gateway/policy";
 import { paths } from "./paths";
-import { defaultQuickTasks, MODEL_NAME, QUICK_TASKS, type QuickTaskSettings } from "./quickActions";
+import {
+  APP_PROFILE,
+  defaultQuickTasks,
+  ENV_NAME,
+  isQuickAction,
+  KUBE_CONTEXT,
+  KUBE_NAMESPACE,
+  MODEL_NAME,
+  promptError,
+  QUICK_TASKS,
+  type K8sEnv,
+  type QuickPrompts,
+  type QuickTaskSettings,
+} from "./quickActions";
 import { syncProjectTree, validateProjectTree, type ProjectTreeNode } from "./projectGroups";
 
 /** 配置在数据库里的文档名；版本号用来发现别处的修改。 */
@@ -63,6 +76,10 @@ export interface Config {
   envModel: string;
   /** 项目行快捷按钮用哪个工具和模型。 */
   quickTasks: QuickTaskSettings;
+  /** 用户改过的快捷操作提示词。 */
+  quickPrompts: QuickPrompts;
+  /** 可以部署到的 k8s 环境。 */
+  k8sEnvs: K8sEnv[];
 }
 
 export interface HostBridgeConfig {
@@ -214,6 +231,8 @@ export function defaultConfig(): Config {
     envAgent: "claude",
     envModel: "",
     quickTasks: defaultQuickTasks(),
+    quickPrompts: {},
+    k8sEnvs: [],
   };
 }
 
@@ -241,6 +260,8 @@ export function loadConfig(): Config {
     hostBridge: { ...base.hostBridge, ...saved.hostBridge },
     envModel: saved.envModel ?? base.envModel,
     quickTasks: { ...base.quickTasks, ...saved.quickTasks },
+    quickPrompts: saved.quickPrompts ?? base.quickPrompts,
+    k8sEnvs: saved.k8sEnvs ?? base.k8sEnvs,
     handoffOrder: saved.handoffOrder ?? base.handoffOrder,
     // 旧配置的 auto 改为弹框确认。
     switchMode: savedMode === "off" ? "off" : "ask",
@@ -324,6 +345,11 @@ export function validateConfig(config: Config): void {
     if (!setting || !AGENTS.includes(setting.agent)) throw new Error(`快捷任务“${label}”的工具必须是 claude、codex 或 cursor`);
     if (typeof setting.model !== "string" || !MODEL_NAME.test(setting.model)) throw new Error(`快捷任务“${label}”的模型名无效`);
   }
+  for (const [action, text] of Object.entries(config.quickPrompts)) {
+    if (!isQuickAction(action) || typeof text !== "string") throw new Error("快捷操作提示词无效");
+    if (promptError(text)) throw new Error(promptError(text));
+  }
+  validateK8sEnvs(config.k8sEnvs);
   const limits = vmLimits();
   if (!Number.isInteger(config.vm.cpus) || config.vm.cpus < limits.minCpus || config.vm.cpus > limits.maxCpus) {
     throw new Error(`虚拟机 CPU 应为 ${limits.minCpus} 到 ${limits.maxCpus} 的整数`);
@@ -338,6 +364,26 @@ export function validateConfig(config: Config): void {
   }
   if (!Number.isInteger(config.vm.swapGiB) || config.vm.swapGiB < diskLimits.minSwapGiB || config.vm.swapGiB > diskLimits.maxSwapGiB) {
     throw new Error(`虚拟机交换区应为 ${diskLimits.minSwapGiB} 到 ${diskLimits.maxSwapGiB} G 的整数`);
+  }
+}
+
+function validateK8sEnvs(envs: K8sEnv[]): void {
+  if (!Array.isArray(envs) || envs.length > 50) throw new Error("部署环境列表无效");
+  const names = new Set<string>();
+  for (const env of envs) {
+    if (typeof env?.id !== "string" || !env.id) throw new Error("部署环境无效");
+    if (typeof env.name !== "string" || !env.name.trim() || !ENV_NAME.test(env.name)) throw new Error("环境名称应为 1 到 40 个字符");
+    if (names.has(env.name)) throw new Error(`已有同名环境：${env.name}`);
+    names.add(env.name);
+    if (typeof env.kubeconfig !== "string" || !path.isAbsolute(env.kubeconfig) || /[\u0000-\u001f]/.test(env.kubeconfig)) {
+      throw new Error(`环境“${env.name}”的 kubeconfig 应为文件的完整路径`);
+    }
+    if (typeof env.context !== "string" || !KUBE_CONTEXT.test(env.context)) throw new Error(`环境“${env.name}”的 context 无效`);
+    if (typeof env.namespace !== "string" || !KUBE_NAMESPACE.test(env.namespace)) throw new Error(`环境“${env.name}”的 namespace 无效`);
+    const profiles = [env.profile, ...Object.values(env.projectProfiles ?? {})];
+    if (!env.projectProfiles || profiles.some((item) => typeof item !== "string" || !APP_PROFILE.test(item))) {
+      throw new Error(`环境“${env.name}”的 profile 无效`);
+    }
   }
 }
 

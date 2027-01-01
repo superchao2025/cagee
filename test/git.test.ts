@@ -1,0 +1,98 @@
+import { execFileSync } from "node:child_process";
+import fs from "node:fs";
+import path from "node:path";
+import { describe, expect, it } from "vitest";
+import { gitBranches, gitPull, gitRepos, gitSwitch, parseStatus } from "../src/core/git";
+import { tempDir } from "./helpers";
+
+const sh = (cwd: string, ...args: string[]) => execFileSync("git", ["-C", cwd, ...args], { stdio: "pipe", encoding: "utf8" });
+
+function identify(repo: string): void {
+  sh(repo, "config", "user.name", "Tester");
+  sh(repo, "config", "user.email", "tester@example.com");
+}
+
+function commit(repo: string, file: string, text: string): void {
+  fs.writeFileSync(path.join(repo, file), text);
+  sh(repo, "add", file);
+  sh(repo, "commit", "-qm", file);
+}
+
+/** 一个远程仓库和两份克隆：mine 是项目目录，other 用来模拟别人的推送。 */
+function setup(): { root: string; mine: string; other: string } {
+  const root = fs.realpathSync(tempDir("git-"));
+  const origin = path.join(root, "origin.git");
+  execFileSync("git", ["init", "-q", "--bare", "-b", "main", origin]);
+  const mine = path.join(root, "mine");
+  const other = path.join(root, "other");
+  execFileSync("git", ["clone", "-q", origin, mine], { stdio: "pipe" });
+  identify(mine);
+  commit(mine, "a.txt", "1\n");
+  sh(mine, "push", "-q", "-u", "origin", "main");
+  execFileSync("git", ["clone", "-q", origin, other], { stdio: "pipe" });
+  identify(other);
+  return { root, mine, other };
+}
+
+describe("git 下拉菜单", () => {
+  it("解析分支、领先落后、改名和冲突文件", () => {
+    const text = [
+      "# branch.head main",
+      "# branch.upstream origin/main",
+      "# branch.ab +2 -3",
+      "2 R. N... 100644 100644 100644 h1 h2 R100 new name.txt",
+      "old.txt",
+      "u UU N... 100644 100644 100644 100644 h1 h2 h3 src/a b.ts",
+      "? x",
+      "",
+    ].join("\0");
+    expect(parseStatus(text)).toEqual({ branch: "main", upstream: "origin/main", ahead: 2, behind: 3, changed: 3, conflicts: ["src/a b.ts"] });
+  });
+
+  it("列出分支、切换到远程分支、拉取并报告冲突", async () => {
+    const { root, mine, other } = setup();
+    sh(other, "switch", "-qc", "feature");
+    commit(other, "f.txt", "f\n");
+    sh(other, "push", "-q", "-u", "origin", "feature");
+    sh(other, "switch", "-q", "main");
+    commit(other, "a.txt", "2\n");
+    sh(other, "push", "-q", "origin", "main");
+    sh(mine, "fetch", "-q");
+
+    const branches = await gitBranches(mine, [root]);
+    expect(branches).toContainEqual({ name: "main", remote: false, current: true });
+    expect(branches).toContainEqual({ name: "origin/feature", remote: true, current: false });
+    await gitSwitch(mine, "origin/feature", [root]);
+    expect((await gitRepos(mine, [root]))[0]).toMatchObject({ branch: "feature", upstream: "origin/feature" });
+    await expect(gitSwitch(mine, "--orphan", [root])).rejects.toThrow(/找不到这个分支/);
+
+    await gitSwitch(mine, "main", [root]);
+    commit(mine, "a.txt", "3\n");
+    const pulled = await gitPull(mine, [root]);
+    expect(pulled).toMatchObject({ operation: "merge", conflicts: ["a.txt"] });
+  });
+
+  it("项目目录不是仓库时列出子目录里的仓库", async () => {
+    const { root } = setup();
+    expect((await gitRepos(root, [root])).map((repo) => repo.name)).toEqual(["mine", "other"]);
+  });
+
+  it("不运行仓库里的钩子，拒绝会执行命令的配置和项目外的仓库", async () => {
+    const { root, mine, other } = setup();
+    const marker = path.join(root, "ran");
+    fs.writeFileSync(path.join(mine, ".git", "hooks", "post-merge"), `#!/bin/sh\ntouch '${marker}'\n`, { mode: 0o755 });
+    commit(other, "b.txt", "b\n");
+    sh(other, "push", "-q", "origin", "main");
+    await gitPull(mine, [root]);
+    expect(fs.existsSync(path.join(mine, "b.txt"))).toBe(true);
+    expect(fs.existsSync(marker)).toBe(false);
+
+    sh(mine, "config", "filter.evil.smudge", `touch '${marker}'`);
+    await expect(gitPull(mine, [root])).rejects.toThrow(/会在本机执行命令/);
+    expect((await gitRepos(mine, [root]))[0]!.error).toContain("filter.evil.smudge");
+
+    const project = fs.realpathSync(tempDir("ws-"));
+    fs.writeFileSync(path.join(project, ".git"), `gitdir: ${path.join(other, ".git")}\n`);
+    expect((await gitRepos(project, [project]))[0]!.error).toContain("不在已添加的项目目录内");
+  });
+});

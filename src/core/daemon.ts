@@ -70,7 +70,21 @@ import {
 } from "./mcp";
 import { cleanTmp, ensureDirs, paths } from "./paths";
 import { PortForwarder, type PortForwarderLike } from "./ports";
-import { actionFlags, actionPrompt, isDeployAction, isQuickAction, sessionTitle, type QuickAction } from "./quickActions";
+import {
+  actionFlags,
+  actionPrompt,
+  GIT_TASKS,
+  isDeployAction,
+  isQuickAction,
+  QUICK_TASKS,
+  quickTaskOf,
+  repairQuickTasks,
+  sessionTitle,
+  APP_PROFILE,
+  type DeployTarget,
+  type PromptOptions,
+  type QuickAction,
+} from "./quickActions";
 import { isSessionCli, SessionStore, type LimitWait, type SessionCli, type SessionRecord } from "./sessions";
 import type { PurgeResult } from "../guest/purge";
 import { envAgentArgs } from "./toolchain/prompt";
@@ -166,6 +180,8 @@ export interface SessionRequest {
   cli?: SessionCli;
   /** 项目快捷按钮：新建会话时带内置指令。 */
   action?: QuickAction;
+  /** action 为 deploy-env 时的目标环境。 */
+  target?: DeployTarget;
 }
 
 export interface Run {
@@ -377,6 +393,7 @@ export class Daemon extends EventEmitter {
         this.schedule(DROP_RECHECK_MS, "check");
       }
     });
+    this.repairQuickAgents();
   }
 
   /** 网关和网络检查共用的上游拨号器，顺带记录建立连接的耗时。 */
@@ -857,6 +874,7 @@ export class Daemon extends EventEmitter {
 
   private setInstall(name: Component, patch: Partial<ComponentInstall>): void {
     this.installs[name] = { ...this.installs[name], ...patch };
+    if (patch.state === "failed") this.repairQuickAgents();
     this.emit("status");
   }
 
@@ -1193,11 +1211,19 @@ export class Daemon extends EventEmitter {
         exitRule: { ...before.exitRule, ...patch.exitRule },
         hostBridge: { ...before.hostBridge, ...patch.hostBridge },
         quickTasks: { ...before.quickTasks, ...patch.quickTasks },
+        // 按动作合并；空字符串表示恢复默认。
+        quickPrompts: Object.fromEntries(Object.entries({ ...before.quickPrompts, ...patch.quickPrompts }).filter(([, text]) => text !== "")),
       };
       next.workspaces = resolveShareList(next.workspaces, before.workspaces, checkWorkspace);
       next.shareRoots = resolveShareList(next.shareRoots ?? [], before.shareRoots ?? [], checkWorkspace);
       next.dependencies = resolveShareList(next.dependencies ?? [], before.dependencies ?? [], checkDependency);
       next.projectTree = normalizeProjectTree(next.projectTree, next.workspaces);
+      for (const [task, label] of QUICK_TASKS) {
+        const agent = next.quickTasks[task]?.agent;
+        if (patch.quickTasks && agent !== before.quickTasks[task].agent && isAgent(agent) && !this.loggedInAccount(agent)) {
+          throw new Error(`快捷任务“${label}”只能选已登录账号的工具`);
+        }
+      }
       if (patch.envAgent && patch.envAgent !== before.envAgent && patch.envModel === undefined) next.envModel = "";
       validateConfig(next);
       saveConfig(next);
@@ -1386,6 +1412,7 @@ export class Daemon extends EventEmitter {
   removeAccount(id: string): void {
     const account = this.accounts.get(id);
     this.accounts.remove(id);
+    this.repairQuickAgents();
     if (!this.hasAccount(account.agent) && this.targets) {
       const skipped = skippedTarget(account.agent);
       this.targets = { ...this.targets, [account.agent]: skipped };
@@ -1439,7 +1466,7 @@ export class Daemon extends EventEmitter {
       sessionId: options.sessionId,
       accountId: account.id,
       accountName: account.name,
-      remoteCommand: this.remote(request.cwd, request.agent, account, extra, record?.action === "commit" ? gitIdentityEnv(request.cwd) : []),
+      remoteCommand: this.remote(request.cwd, request.agent, account, extra, record?.action && GIT_TASKS.includes(quickTaskOf(record.action)) ? gitIdentityEnv(request.cwd) : []),
       agent: request.agent,
       cli,
       cwd: request.cwd,
@@ -1531,6 +1558,13 @@ export class Daemon extends EventEmitter {
     });
   }
 
+  /** 快捷任务的配置只指向有账号、且没有安装失败的工具。 */
+  private repairQuickAgents(): void {
+    const quickTasks = repairQuickTasks(this.config.quickTasks, (agent) => !!this.loggedInAccount(agent) && this.installs[agent]?.state !== "failed");
+    if (!quickTasks) return;
+    saveConfig({ ...this.config, quickTasks });
+  }
+
   private loggedInAccount(agent: Agent): Account | undefined {
     const current = this.accounts.current(agent);
     if (current?.loggedIn) return current;
@@ -1581,6 +1615,18 @@ export class Daemon extends EventEmitter {
     }
   }
 
+  /** 快捷操作这次用的提示词选项；部署到环境时核对目标。 */
+  private promptOptions(request: SessionRequest): PromptOptions {
+    const prompts = this.config.quickPrompts;
+    if (request.action !== "deploy-env") return { prompts };
+    const env = this.config.k8sEnvs.find((item) => item.id === request.target?.envId);
+    if (!env) throw new Error("找不到这个部署环境");
+    if (!fs.existsSync(env.kubeconfig)) throw new Error(`找不到 kubeconfig 文件：${env.kubeconfig}`);
+    const profile = request.target!.profile;
+    if (!APP_PROFILE.test(profile)) throw new Error("profile 无效");
+    return { prompts, target: { env, profile } };
+  }
+
   async startSession(request: SessionRequest): Promise<Run> {
     if (!request.resume && !request.from) return this.launchSession(request);
     // 调用时的快照：之后用户停止或删除了会话就不再拉起。
@@ -1594,6 +1640,7 @@ export class Daemon extends EventEmitter {
     if (request.cli === "grok" && request.agent !== "cursor") throw new Error("Grok 会话使用 Cursor 账号");
     if (request.action && !isQuickAction(request.action)) throw new Error("快捷操作无效");
     if (isDeployAction(request.action) && !this.config.hostBridge.hostBuild) throw new Error("部署需要先开启“在 Mac 上编译和安装”");
+    const promptOptions = this.promptOptions(request);
     await this.serial(() => this.syncAccountTargets());
     this.requireOpen(request.agent);
     if (request.agent === "claude") await this.restoreClaudeIfReplaced();
@@ -1656,7 +1703,7 @@ export class Daemon extends EventEmitter {
       const previousAccount = this.accountSwitchFrom.get(record.id) || record.accountId;
       this.accountSwitchFrom.delete(record.id);
       // 各部署目标共用一个会话：续接时带上这次的部署指令。
-      const followUp = isDeployAction(request.action) ? [actionPrompt(request.action, this.config.hostBridge.hostBuild)] : [];
+      const followUp = isDeployAction(request.action) ? [actionPrompt(request.action, this.config.hostBridge.hostBuild, promptOptions)] : [];
       // Codex 不能预先指定 ID，续接靠真实 nativeId；拿不到就开新会话。
       if (record.agent === "codex") {
         resume = !!record.nativeId && !followUp.length;
@@ -1672,7 +1719,7 @@ export class Daemon extends EventEmitter {
       return this.buildRun({ ...request, args, cwd }, account, { chain, sessionId, resume, seedFrom });
     }
     const { action } = request;
-    if (action) args = [actionPrompt(action, this.config.hostBridge.hostBuild)];
+    if (action) args = [actionPrompt(action, this.config.hostBridge.hostBuild, promptOptions)];
     transaction(() => {
       this.accounts.use(account.id);
       this.sessions.add({
@@ -2419,6 +2466,7 @@ export class Daemon extends EventEmitter {
       if (quota.full) this.accounts.markLimited(id, quota.resetAt);
       return this.accounts.get(id);
     });
+    this.repairQuickAgents();
     this.emit("status");
     return updated;
   }

@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import * as pty from "node-pty";
 import type { ContinueRequest, LimitProposal, Run } from "../core/daemon";
 import type { Agent } from "../core/gateway/policy";
-import type { QuickAction } from "../core/quickActions";
+import type { DeployTarget, QuickAction } from "../core/quickActions";
 import type { SessionCli } from "../core/sessions";
 import { runSessionLoop, type Api, type LimitDecision } from "../core/sessionLoop";
 import { AUTO_RESUME_PROMPT } from "../guest/common";
@@ -24,6 +24,8 @@ export interface TerminalRequest {
   from?: string;
   /** 项目快捷按钮开的会话。 */
   action?: QuickAction;
+  /** 部署到环境的目标。 */
+  target?: DeployTarget;
   /** 按确认框的选择接手，作为本次启动。 */
   continue?: ContinueRequest;
   /** 重启后接着等额度恢复，不重新启动 CLI。 */
@@ -578,7 +580,7 @@ export class Terminals {
     }
     return runSessionLoop(
       this.api,
-      { agent: request.agent, cli: request.cli, cwd: request.cwd ?? "", args: [], resume: request.resume, from: request.from, action: request.action },
+      { agent: request.agent, cli: request.cli, cwd: request.cwd ?? "", args: [], resume: request.resume, from: request.from, action: request.action, target: request.target },
       {
         owner: "desktop",
         exec: (run: Run) => {

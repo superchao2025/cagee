@@ -12,6 +12,8 @@ import {
 } from "../core/projectGroups";
 import { $, h, icon, iconButton, keyed, menu, toast, type IconName } from "./dom";
 import { filesScope, openProjectFiles } from "./filesView";
+import { openGitMenu } from "./gitMenu";
+import { openRunMenu } from "./runMenu";
 import {
   addProject,
   agentInstallLabel,
@@ -39,12 +41,10 @@ import {
   post,
   refresh,
   removeProject,
-  runAction,
   show,
   state,
   changed,
 } from "./store";
-import { ACTION_TITLE, DEPLOY_ACTIONS } from "../core/quickActions";
 import type { LimitProposal } from "../core/daemon";
 import type { SessionCli } from "../core/sessions";
 import { openContinueDialog } from "./terminalView";
@@ -333,13 +333,6 @@ function newSessionMenu(anchor: HTMLElement, cwd: string): void {
   menu(anchor, items.length ? items : [{ label: "请先添加账号", action: () => show("settings", { settingsTab: "claude" }), disabled: true }]);
 }
 
-function deployMenu(anchor: HTMLElement, cwd: string): void {
-  menu(
-    anchor,
-    DEPLOY_ACTIONS.map((action) => ({ label: ACTION_TITLE[action], action: () => void runAction(action, cwd) })),
-  );
-}
-
 function pendingRow(session: Status["sessions"][number]): HTMLElement {
   return row({
     label: session.title || `${toolName(session.agent, session.cli)} 会话`,
@@ -481,9 +474,8 @@ function project(dir: string, depth = 0): HTMLElement {
     h(
       "span",
       { class: "actions" },
-      iconButton("commit", ACTION_TITLE.commit, () => void runAction("commit", dir)),
-      iconButton("play", ACTION_TITLE.start, () => void runAction("start", dir)),
-      iconButton("deploy", "部署到", (event) => deployMenu(event.currentTarget as HTMLElement, dir)),
+      iconButton("commit", "Git", (event) => void openGitMenu(event.currentTarget as HTMLElement, dir)),
+      iconButton("play", "启动与部署", (event) => void openRunMenu(event.currentTarget as HTMLElement, dir)),
       iconButton("plus", "新建会话", (event) => newSessionMenu(event.currentTarget as HTMLElement, dir)),
       iconButton("trash", "移除项目", () => removeProject(dir)),
     ),

@@ -114,6 +114,7 @@ export interface MenuItem {
   keywords?: string;
   disabled?: boolean;
   title?: string;
+  className?: string;
 }
 
 let openedFor: HTMLElement | undefined;
@@ -136,7 +137,7 @@ export function menu(
       "button",
       {
         type: "button",
-        class: item.checked ? "checked" : "",
+        class: [item.checked && "checked", item.className].filter(Boolean).join(" "),
         disabled: !!item.disabled,
         title: item.title ?? "",
         onclick: () => {
@@ -152,7 +153,7 @@ export function menu(
   const search = searchable ? h("input", { class: "menu-search", placeholder: "输入筛选" }) : undefined;
   const node = h("div", { class: "menu" }, search, ...buttons);
   document.body.append(node);
-  const visibleButtons = () => buttons.filter((button) => !button.hidden);
+  const visibleButtons = () => buttons.filter((button) => !button.hidden && !button.disabled);
   const applyFilter = () => {
     const query = search?.value.trim().toLowerCase() ?? "";
     items.forEach((item, index) => {
@@ -212,7 +213,7 @@ export function menu(
   openedFor = anchor;
   closeMenu = close;
   if (search) search.focus({ preventScroll: true });
-  else (buttons[items.findIndex((item) => item.checked)] ?? buttons[0])?.focus({ preventScroll: true });
+  else (buttons[items.findIndex((item) => item.checked)] ?? visibleButtons()[0])?.focus({ preventScroll: true });
 }
 
 /** 代替系统下拉框，选中值在 value 上。 */

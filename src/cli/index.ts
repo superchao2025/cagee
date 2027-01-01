@@ -64,7 +64,7 @@ const HELP = `用法：cage <命令>
           | handoff claude,codex,cursor | ports on|off | vm cpus <核数> | vm memory <G>
           | vm disk <G> | vm swap <G>
           | bridge adb|emulators|ios|docker|host-build on|off | env-agent <claude|cursor|codex> [模型]
-          | quick <commit|start|deploy> <claude|cursor|codex> [模型]]
+          | quick <commit|resolve|start|deploy> <claude|cursor|codex> [模型]]
   env [list | scan]        查看本机编译环境，或让环境 agent 重新扫描
   devices                  查看虚拟机可用的本机设备与容器
   context                  查看发给每个会话的通用说明

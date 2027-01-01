@@ -109,7 +109,7 @@ input {
 }
 #toggle-browser,
 #session-info {
-  padding: 5px;
+  padding: 3px;
 }
 #toggle-browser .icon,
 #session-info .icon {
@@ -356,7 +356,7 @@ main {
   display: flex;
   align-items: center;
   gap: 8px;
-  height: 52px;
+  height: 36px;
   flex: none;
   width: 100%;
   padding: 0 12px 0 16px;
@@ -375,6 +375,7 @@ main {
   white-space: nowrap;
   text-overflow: ellipsis;
   font-weight: 600;
+  line-height: 1.3;
   min-width: 0;
 }
 .session-title {
@@ -384,15 +385,18 @@ main {
   text-overflow: ellipsis;
   border: 0;
   background: transparent;
-  padding: 2px 4px;
+  padding: 1px 4px;
   font-weight: 600;
+  line-height: 1.3;
 }
 .session-title:hover {
   background: var(--hover);
 }
 .session-title-input {
   width: min(420px, 46vw);
+  padding: 2px 6px;
   font-weight: 600;
+  line-height: 1.3;
 }
 #browser-tools {
   display: flex;
@@ -1849,6 +1853,43 @@ button.select .icon {
 }
 .menu button.checked {
   font-weight: 600;
+}
+.prompt-input {
+  font-family: ui-monospace, "SF Mono", Menlo, monospace;
+  font-size: 12px;
+}
+.dialog:has(.env-form) {
+  width: 480px;
+}
+.dialog .info-text .field .select {
+  width: 200px;
+}
+.env-form {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.env-form .field > span:last-child {
+  display: flex;
+  gap: 8px;
+  width: 320px;
+}
+.env-form .field input {
+  width: 100%;
+  min-width: 0;
+}
+.env-actions {
+  display: flex;
+  flex: none;
+  gap: 8px;
+}
+.menu button.menu-title:disabled {
+  opacity: 1;
+  color: var(--muted);
+  font-size: 12px;
+}
+.menu button.warn {
+  color: var(--warning);
 }
 .menu .check {
   display: inline-flex;
