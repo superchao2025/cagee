@@ -200,13 +200,15 @@ function requireOpen(agent: Agent): boolean {
   return true;
 }
 
-async function openTerminal(request: Omit<TerminalRequest, "cols" | "rows">): Promise<void> {
+async function openTerminal(request: Omit<TerminalRequest, "cols" | "rows">, focus = true): Promise<string | undefined> {
   try {
     const id = await window.cage.terminals.open({ ...request, cols: 120, rows: 32 });
-    // MCP 授权要同时看到终端和虚拟机浏览器。
-    show("terminal", { terminalId: id, split: !!request.mcpServer });
+    // MCP 授权要同时看到终端和虚拟机浏览器。快捷任务默认不抢当前画面。
+    if (focus) show("terminal", { terminalId: id, split: !!request.mcpServer });
+    return id;
   } catch (err) {
     toast((err as Error).message);
+    return undefined;
   }
 }
 
@@ -344,17 +346,19 @@ async function resumeDeploy(action: QuickAction, cwd: string, agent: Agent, key:
     .filter((item) => item.open !== false && item.cwd === cwd && item.agent === agent && isDeployAction(item.action))
     .sort((a, b) => b.updatedAt - a.updatedAt)[0];
   if (!record) return false;
-  for (const info of state.terminals.filter((item) => item.kind === "session" && item.sessionId === record.id)) {
-    window.cage.terminals.release(info.id);
-  }
+  const previous = state.terminals.filter((item) => item.kind === "session" && item.sessionId === record.id);
+  const viewing = previous.some((item) => item.id === state.terminalId);
+  for (const info of previous) window.cage.terminals.release(info.id);
   actionSentAt.set(key, Date.now());
-  await openTerminal({ kind: "session", agent, cli: record.cli, cwd, resume: record.id, action, target });
+  const id = await openTerminal({ kind: "session", agent, cli: record.cli, cwd, resume: record.id, action, target }, false);
+  // 本来就在看这个部署会话时，接到新终端上，避免画面落空。
+  if (viewing && id) show("terminal", { terminalId: id, split: false });
   return true;
 }
 
 /**
- * 项目快捷按钮：已有运行中的同类会话就切过去，空闲的再发一次指令；否则新开一个。
- * 各部署目标算同一类，一个项目的部署都在一个会话里，部署中不能再发起。
+ * 项目快捷按钮：已有运行中的同类会话就复用，空闲的再发一次指令；否则新开一个。
+ * 不切换当前画面。各部署目标算同一类，一个项目的部署都在一个会话里，部署中不能再发起。
  */
 export async function runAction(action: QuickAction, cwd: string, choose?: ChooseDeploy): Promise<void> {
   if ((isDeployAction(action) || action === "push") && state.status && !state.status.config.hostBridge.hostBuild) {
@@ -372,7 +376,6 @@ export async function runAction(action: QuickAction, cwd: string, choose?: Choos
   const { agent } = state.status.config.quickTasks;
   const other = GIT_TASKS.includes(task) ? gitWorking(cwd) : undefined;
   if (other && quickTaskOf(actionOf(other)!) !== task) {
-    show("terminal", { terminalId: other.id, split: false });
     toast(`“${sessionTitle(actionOf(other)!)}”的会话还在进行中，完成后再操作`);
     return;
   }
@@ -384,9 +387,8 @@ export async function runAction(action: QuickAction, cwd: string, choose?: Choos
   // 设置里换过工具后，空闲的旧会话不再复用。
   const running = working ?? active.find((t) => t.agent === agent);
   if (running) {
-    show("terminal", { terminalId: running.id, split: false });
     if (working || Date.now() - (actionSentAt.get(key) ?? 0) < RESEND_AFTER_MS) {
-      toast(task === "deploy" ? "正在部署，完成后才能重新部署" : `“${sessionTitle(action)}”的会话还在进行中，已切换过去`);
+      toast(task === "deploy" ? "正在部署，完成后才能重新部署" : `“${sessionTitle(action)}”的会话还在进行中`);
       return;
     }
     const confirmed = await confirmAction(action, cwd, true, choose);
@@ -429,7 +431,7 @@ export async function runAction(action: QuickAction, cwd: string, choose?: Choos
   try {
     if (task === "deploy" && (await resumeDeploy(confirmed.action, cwd, agent, key, target))) return;
     actionSentAt.set(key, Date.now());
-    await openTerminal({ kind: "session", agent, cli: agent === "cursor" ? "cursor" : undefined, cwd, action: confirmed.action, target });
+    await openTerminal({ kind: "session", agent, cli: agent === "cursor" ? "cursor" : undefined, cwd, action: confirmed.action, target }, false);
   } finally {
     launching.delete(key);
   }
