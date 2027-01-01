@@ -286,8 +286,11 @@ export const MCP_USAGE = `用法：
   cage-mcp add <名称> --url <地址> [--transport http|sse] [--auth none|bearer|apikey|basic|oauth]
                [--token <值>] [--header <请求头名称>] [--username <名>] [--password <值>] [--target claude,codex,cursor,grok]
   cage-mcp add <名称> [--env KEY=值]... [--target ...] -- <命令> [参数...]
+  cage-mcp update <名称> [--url <地址>] [--transport http|sse|stdio] [--auth ...] [--token <值>] [--header <名>]
+               [--username <名>] [--password <值>] [--target ...] [--env KEY=值]... [-- <命令> [参数...]]
   cage-mcp remove <名称>
-添加的服务处于“待启用”状态，需要用户在 cagee 设置的“MCP 服务”页启用；密钥可以留空，让用户在页面里填。`;
+添加的服务处于“待启用”状态，需要用户在 cagee 设置的“MCP 服务”页启用；密钥可以留空，让用户在页面里填。
+修改和删除立即生效。修改时未写出的字段和留空的密钥保持原值。`;
 
 const stateText: Record<McpState, string> = { enabled: "已启用", disabled: "已停用", pending: "待启用" };
 
@@ -302,11 +305,18 @@ function describe(server: McpServer): string {
       target = "";
     }
   }
-  const remove = server.removeRequested ? "，待确认删除" : "";
-  return `${server.name}\t${stateText[server.state]}${remove}\t${server.transport}\t${target}\t${server.targets.join(",")}`;
+  return `${server.name}\t${stateText[server.state]}\t${server.transport}\t${target}\t${server.targets.join(",")}`;
 }
 
-function parseAdd(args: string[]): McpInput {
+interface CliParts {
+  name: string;
+  values: Record<string, string>;
+  env: Record<string, string>;
+  tail: string[];
+  hasTail: boolean;
+}
+
+function parseCli(args: string[]): CliParts {
   const split = args.indexOf("--");
   const head = split < 0 ? args : args.slice(0, split);
   const tail = split < 0 ? [] : args.slice(split + 1);
@@ -325,14 +335,24 @@ function parseAdd(args: string[]): McpInput {
       env[at < 0 ? value : value.slice(0, at)] = at < 0 ? "" : value.slice(at + 1);
     } else values[key!] = value;
   }
-  if (!!values.url === tail.length > 0) throw new Error("远程服务用 --url，本地命令写在 -- 后面，二者只能选一个");
+  return { name, values, env, tail, hasTail: split >= 0 };
+}
+
+function authOf(values: Record<string, string>, fallback: McpAuth): { auth: McpAuth; token: string; header: string } {
   let { header = "", token = "", auth = "" } = values;
   const colon = header.indexOf(":");
   if (colon >= 0) {
     token ||= header.slice(colon + 1).trim();
     header = header.slice(0, colon).trim();
   }
-  if (!auth) auth = header ? "apikey" : token ? "bearer" : values.username ? "basic" : "none";
+  if (!auth) auth = header ? "apikey" : token ? "bearer" : values.username ? "basic" : fallback;
+  return { auth: choice(auth, mcpAuths, "认证方式"), token, header };
+}
+
+function parseAdd(args: string[]): McpInput {
+  const { name, values, env, tail } = parseCli(args);
+  if (!!values.url === tail.length > 0) throw new Error("远程服务用 --url，本地命令写在 -- 后面，二者只能选一个");
+  const { auth, token, header } = authOf(values, "none");
   return readMcpInput({
     name,
     transport: values.transport ?? (tail.length ? "stdio" : "http"),
@@ -349,6 +369,33 @@ function parseAdd(args: string[]): McpInput {
   });
 }
 
+function parseUpdate(old: McpServer, args: string[]): McpInput {
+  const { name, values, env, tail, hasTail } = parseCli(args);
+  if (name !== old.name) throw new Error(`没有名为 ${name} 的 MCP 服务`);
+  if (values.url && hasTail) throw new Error("远程服务用 --url，本地命令写在 -- 后面，二者只能选一个");
+  if (hasTail && !tail.length) throw new Error("请在 -- 后面写上启动命令");
+  if (!values.url && !hasTail && !Object.keys(values).length && !Object.keys(env).length) {
+    throw new Error("请指定要修改的内容");
+  }
+  const transport = values.transport ?? (hasTail ? "stdio" : values.url ? (old.transport === "stdio" ? "http" : old.transport) : old.transport);
+  const inferred = authOf(values, old.auth);
+  const auth = values.auth ? inferred.auth : values.header ? "apikey" : old.auth;
+  return readMcpInput({
+    name: old.name,
+    transport,
+    url: values.url ?? old.url,
+    command: hasTail ? tail[0] : old.command,
+    args: hasTail ? tail.slice(1) : old.args,
+    env: Object.keys(env).length ? { ...old.env, ...env } : old.env,
+    auth,
+    token: values.token !== undefined || values.header?.includes(":") ? inferred.token : "",
+    header: values.header !== undefined ? inferred.header : old.header,
+    username: values.username ?? old.username,
+    password: values.password !== undefined ? values.password : "",
+    targets: values.target ? values.target.split(",").map((item) => item.trim()) : old.targets,
+  });
+}
+
 export interface AgentResult {
   servers: McpServer[];
   output: string;
@@ -357,8 +404,8 @@ export interface AgentResult {
 }
 
 /**
- * agent 在虚拟机里执行的 cage-mcp。只能新增待启用条目和请求删除，
- * 不能启用、覆盖已有服务或读到密钥。
+ * agent 在虚拟机里执行的 cage-mcp。可以新增待启用条目、修改已有服务并直接删除，
+ * 不能自行启用，也不能读到密钥。
  */
 export function agentCommand(servers: McpServer[], args: string[], project: string): AgentResult {
   const [command = "", ...rest] = args;
@@ -370,7 +417,7 @@ export function agentCommand(servers: McpServer[], args: string[], project: stri
     const input = trimFields(parseAdd(rest));
     validateMcp(input);
     if (servers.some((server) => sameName(server.name, input.name))) {
-      throw new Error(`已经有名为 ${input.name} 的服务，只能由用户在页面里修改`);
+      throw new Error(`已经有名为 ${input.name} 的服务，请用 cage-mcp update 修改`);
     }
     if (servers.filter((server) => server.state === "pending").length >= MAX_PENDING) {
       throw new Error(`待启用的服务已达 ${MAX_PENDING} 个，请用户先处理`);
@@ -384,11 +431,25 @@ export function agentCommand(servers: McpServer[], args: string[], project: stri
       log: `add ${server.name}`,
     };
   }
+  if (command === "update") {
+    const name = rest[0] ?? "";
+    const old = findMcp(servers, name);
+    const next = saveServer(servers, parseUpdate(old, rest), old.name);
+    const server = findMcp(next, old.name);
+    const missing = missingSecrets(server);
+    const hint = missing.length ? `；还需填写：${missing.join("、")}` : "";
+    const effect = server.state === "enabled" ? "新开或重新接入的会话即可使用。" : `当前为${stateText[server.state]}${hint}。`;
+    return {
+      servers: next,
+      output: `已更新 ${server.name}。${effect}`,
+      log: `update ${server.name}`,
+    };
+  }
   if (command === "remove" && rest.length === 1) {
     const old = findMcp(servers, rest[0]!);
     return {
-      servers: servers.map((item) => (item === old ? { ...old, removeRequested: true } : item)),
-      output: `已请求删除 ${old.name}，需要用户在 cagee 设置的“MCP 服务”页确认`,
+      servers: removeServer(servers, old.name),
+      output: `已删除 ${old.name}。新开或重新接入的会话不再使用它。`,
       log: `remove ${old.name}`,
     };
   }

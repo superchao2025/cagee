@@ -23,7 +23,7 @@ export interface HostBridgeHost {
   /** 本机编译环境管理（mac env …）。 */
   toolchain?(args: string[], note: Note): Promise<EnvReply>;
   /** agent 的 cage-mcp 命令。 */
-  mcp?(args: string[], cwd: string): string;
+  mcp?(args: string[], cwd: string): string | Promise<string>;
   /** 以下供测试替换。 */
   adbPort?: number;
   dockerSocket?(): string | undefined;

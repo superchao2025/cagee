@@ -120,7 +120,7 @@ describe("Agent 方式添加", () => {
 describe("cage-mcp", () => {
   const add = (list: McpServer[], args: string[]) => agentCommand(list, ["add", ...args], "/Users/me/app");
 
-  it("只能新增待启用条目，不能覆盖或读到密钥", () => {
+  it("可以新增、修改和直接删除，但不能自行启用或读到密钥", () => {
     const remote = add([], ["search", "--url", "https://mcp.example.com/mcp?key=in-query", "--token", "tok-agent"]);
     expect(remote.servers[0]).toMatchObject({ auth: "bearer", state: "pending", source: "agent", project: "/Users/me/app" });
     expect(remote.log).toBe("add search");
@@ -134,12 +134,22 @@ describe("cage-mcp", () => {
     const listed = agentCommand(local.servers, ["list"], "/").output;
     expect(listed).toContain("https://mcp.example.com/mcp");
     for (const hidden of ["tok-agent", "in-query", "pkg"]) expect(listed).not.toContain(hidden);
-    expect(() => add(local.servers, ["SEARCH", "--url", "https://other.example.com"])).toThrow("已经有");
+    expect(() => add(local.servers, ["SEARCH", "--url", "https://other.example.com"])).toThrow("cage-mcp update");
     expect(() => agentCommand(local.servers, ["enable", "search"], "/")).toThrow("用法");
 
-    const removed = agentCommand(local.servers, ["remove", "search"], "/");
-    expect(removed.servers).toHaveLength(2);
-    expect(removed.servers[0]!.removeRequested).toBe(true);
+    const updated = agentCommand(local.servers, ["update", "search", "--url", "https://mcp.example.com/v2"], "/");
+    expect(updated.servers[0]).toMatchObject({ url: "https://mcp.example.com/v2", token: "tok-agent", state: "pending" });
+    expect(updated.log).toBe("update search");
+    expect(() => agentCommand(updated.servers, ["update", "search"], "/")).toThrow("要修改的内容");
+
+    const enabled = setServerEnabled(updated.servers, "search", true);
+    const rotated = agentCommand(enabled, ["update", "search", "--token", "tok-next"], "/");
+    expect(rotated.servers[0]).toMatchObject({ token: "tok-next", url: "https://mcp.example.com/v2", state: "enabled" });
+    expect(mcpPayload(rotated.servers).servers[0]?.headers).toEqual({ Authorization: "Bearer tok-next" });
+
+    const removed = agentCommand(rotated.servers, ["remove", "search"], "/");
+    expect(removed.servers.map((server) => server.name)).toEqual(["files"]);
+    expect(removed.output).toContain("已删除 search");
   });
 
   it("识别请求头写法，并限制待启用数量", () => {
@@ -303,9 +313,11 @@ describe("守护进程的 MCP 管理", () => {
       expect(calls.at(-1)!.input).toContain("Bearer tok-x");
       expect(JSON.stringify(daemon.status())).not.toContain("tok-x");
 
-      expect(daemon.agentMcp(["add", "local", "--", "npx", "pkg"], "/p")).toContain("待启用");
+      expect(await daemon.agentMcp(["add", "local", "--", "npx", "pkg"], "/p")).toContain("待启用");
       expect(daemon.status().mcp.map((server) => server.state)).toEqual(["enabled", "pending"]);
-      await daemon.removeMcp("demo");
+      expect(await daemon.agentMcp(["update", "demo", "--url", "https://mcp.example.com/v2"], "/p")).toContain("已更新 demo");
+      expect(JSON.parse(calls.at(-1)!.input!).servers[0].url).toBe("https://mcp.example.com/v2");
+      expect(await daemon.agentMcp(["remove", "demo"], "/p")).toContain("已删除 demo");
       await daemon.removeMcp("local");
       expect(JSON.parse(calls.at(-1)!.input!)).toEqual({ servers: [] });
     } finally {

@@ -20,8 +20,7 @@ const authName: Record<McpAuth, string> = {
 const options = <T extends string>(names: Record<T, string>): [string, string][] => Object.entries(names) as [string, string][];
 
 /** 需要用户处理的条目数，显示在标签上。 */
-export const mcpAttention = (status?: Status): number =>
-  status?.mcp?.filter((server) => server.state === "pending" || server.removeRequested).length ?? 0;
+export const mcpAttention = (status?: Status): number => status?.mcp?.filter((server) => server.state === "pending").length ?? 0;
 
 const commandLine = (server: McpView): string =>
   server.transport === "stdio"
@@ -110,14 +109,6 @@ function serverRow(server: McpView): HTMLElement {
     ),
     h("div", { class: "mcp-target", textContent: commandLine(server) }),
     h("div", { class: "muted", textContent: details.join(" · ") }),
-    server.removeRequested &&
-      h(
-        "div",
-        { class: "mcp-actions" },
-        h("span", { class: "chip warn", textContent: "agent 请求删除" }),
-        textButton("确认删除", () => void change("/mcp/remove", { name: server.name })),
-        textButton("保留", () => void change("/mcp/dismiss-remove", { name: server.name })),
-      ),
     authorizeButtons(server),
   );
 }
@@ -310,7 +301,7 @@ export function mcpTab(status: Status): HTMLElement {
     { class: "settings-form settings-section" },
     heading(
       "MCP 服务",
-      "cagee 把这里启用的服务写进虚拟机里 Claude Code、Codex、Cursor 和 Grok 的配置，新开的会话生效；你在虚拟机里自己添加的服务保持原样。流量经过检查网关，只能连公网地址或虚拟机内的 127.0.0.1。密钥保存在本机数据库和虚拟机的工具配置里，虚拟机里的 agent 读得到。添加时可以填表，也可以选 Agent 方式并粘贴安装说明。会话里的 agent 可以用 cage-mcp add 安装服务，需要在这里启用后才生效。Codex 不支持 SSE。",
+      "cagee 把这里启用的服务写进虚拟机里 Claude Code、Codex、Cursor 和 Grok 的配置，新开的会话生效；你在虚拟机里自己添加的服务保持原样。流量经过检查网关，只能连公网地址或虚拟机内的 127.0.0.1。密钥保存在本机数据库和虚拟机的工具配置里，虚拟机里的 agent 读得到。添加时可以填表，也可以选 Agent 方式并粘贴安装说明。会话里的 agent 可以用 cage-mcp add 安装服务，需要在这里启用后才生效；也可以用 cage-mcp update 修改、用 cage-mcp remove 直接删除。Codex 不支持 SSE。",
     ),
     ...servers.map(serverRow),
     !servers.length && h("p", { class: "muted", textContent: "还没有 MCP 服务" }),

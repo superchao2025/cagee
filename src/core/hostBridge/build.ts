@@ -48,8 +48,8 @@ export interface BuildContext {
   log(message: string): void;
   /** 处理 mac env …：本机编译环境的查询、查找和安装。 */
   toolchain?(args: string[], note: Note): Promise<EnvReply>;
-  /** 处理 cage-mcp …：agent 安装或申请删除 MCP 服务。 */
-  mcp?(args: string[], cwd: string): string;
+  /** 处理 cage-mcp …：agent 安装、修改或删除 MCP 服务。 */
+  mcp?(args: string[], cwd: string): string | Promise<string>;
   /** 供测试替换。 */
   env?(): Promise<NodeJS.ProcessEnv>;
 }
@@ -288,10 +288,10 @@ export function handleBuild(socket: net.Socket, context: BuildContext): void {
 
   const start = async (line: string) => {
     const request = parseBuildRequest(line);
-    // 只在宿主记一条待启用记录，不在本机执行任何东西，不受本机构建开关限制。
+    // 只改宿主上的 MCP 记录，不在本机执行服务命令，不受本机构建开关限制。
     if (request.tool === "mcp") {
       if (!context.mcp) throw new Error("MCP 管理尚未就绪");
-      send({ out: Buffer.from(`${context.mcp(request.args, request.cwd)}\n`).toString("base64") });
+      send({ out: Buffer.from(`${await context.mcp(request.args, request.cwd)}\n`).toString("base64") });
       return finish(0);
     }
     const blocked = context.blocked();

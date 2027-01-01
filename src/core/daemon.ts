@@ -1331,12 +1331,19 @@ export class Daemon extends EventEmitter {
     return this.changeMcp((servers) => dismissRemove(servers, name));
   }
 
-  /** 虚拟机里的 cage-mcp。只会新增待启用条目或请求删除，不需要改写虚拟机配置。 */
-  agentMcp(args: string[], cwd: string): string {
+  /** 虚拟机里的 cage-mcp。新增仍是待启用；修改和删除立即写回各工具配置。 */
+  async agentMcp(args: string[], cwd: string): Promise<string> {
+    const runtime = this.needsMcpRuntime();
     let reply: AgentResult | undefined;
     const changed = updateMcp((servers) => (reply = agentCommand(servers, args, cwd)).servers);
     this.log(`agent MCP：${reply!.log}`);
-    if (changed) this.emit("status");
+    if (!changed) return reply!.output;
+    this.emit("status");
+    if (runtime !== this.needsMcpRuntime()) this.extrasChanged();
+    await this.syncMcpGuest().catch((err: Error) => {
+      this.log(`MCP 配置写入虚拟机失败：${err.message}`);
+      throw new Error(`已保存，但写入虚拟机失败：${err.message}`);
+    });
     return reply!.output;
   }
 
