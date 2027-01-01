@@ -66,6 +66,15 @@ describe("快捷操作的启动参数", () => {
     }
   });
 
+  it("提交范围按忽略文件处理，由 agent 补全忽略项，不向用户确认", () => {
+    for (const action of ["commit", "push"] as QuickAction[]) {
+      const prompt = actionPrompt(action, true);
+      expect(prompt).toContain("没有 .gitignore 就创建");
+      expect(prompt).toContain("被忽略的一律不提交");
+      expect(prompt).not.toContain("先问我");
+    }
+  });
+
   it("每个固定流程的动作复用自己的脚本，报错才修改", () => {
     for (const action of (Object.keys(ACTION_TITLE) as QuickAction[]).filter((item) => item !== "resolve")) {
       const asks = action === "start";
