@@ -248,13 +248,10 @@ export function sessionMenu(
       disabled: !ready,
     });
   }
-  for (const agent of AGENTS.filter((item) => item !== session.agent)) {
-    const ready = agentInstalled(agent);
+  for (const agent of AGENTS.filter((item) => item !== session.agent && agentInstalled(item))) {
     items.push({
-      label: ready ? `用 ${agentName[agent]} 继续` : `用 ${agentName[agent]} 继续（${agentInstallLabel(agent) || "未安装"}）`,
+      label: `用 ${agentName[agent]} 继续`,
       action: () => void continueWith(agent, session, live),
-      disabled: !ready,
-      title: ready ? "" : `${agentName[agent]} 尚未安装完成`,
     });
   }
   if (ondelete) items.push({ label: deleteLabel, action: ondelete });
@@ -316,21 +313,28 @@ async function finishContinue(
 }
 
 function sessionCreateItems(cwd: string): { label: string; action: () => void; disabled?: boolean; title?: string }[] {
-  return sessionKinds().map(({ agent, cli }) => {
-    const ready = agentInstalled(agent);
-    const name = toolName(agent, cli);
-    return {
-      label: ready ? `新建 ${name} 会话` : `新建 ${name} 会话（${agentInstallLabel(agent) || "未安装"}）`,
-      action: () => openSession(agent, cwd, undefined, undefined, cli),
-      disabled: !ready,
-      title: ready ? "" : `${agentName[agent]} 尚未安装完成`,
-    };
-  });
+  return sessionKinds()
+    .filter(({ agent }) => agentInstalled(agent))
+    .map(({ agent, cli }) => {
+      const name = toolName(agent, cli);
+      return {
+        label: `新建 ${name} 会话`,
+        action: () => openSession(agent, cwd, undefined, undefined, cli),
+      };
+    });
 }
 
 function newSessionMenu(anchor: HTMLElement, cwd: string): void {
   const items = sessionCreateItems(cwd);
-  menu(anchor, items.length ? items : [{ label: "请先添加账号", action: () => show("settings", { settingsTab: "claude" }), disabled: true }]);
+  if (items.length) {
+    menu(anchor, items);
+    return;
+  }
+  menu(anchor, [
+    sessionKinds().length
+      ? { label: "没有已安装的工具", action: () => show("network"), disabled: true }
+      : { label: "请先添加账号", action: () => show("settings", { settingsTab: "claude" }), disabled: true },
+  ]);
 }
 
 function pendingRow(session: Status["sessions"][number]): HTMLElement {

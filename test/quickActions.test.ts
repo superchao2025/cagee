@@ -21,6 +21,7 @@ import {
   quickTaskOf,
   repairQuickTasks,
   scriptPath,
+  type DeviceAction,
   type QuickAction,
 } from "../src/core/quickActions";
 import { buildCommand } from "../src/guest/run";
@@ -86,6 +87,16 @@ describe("快捷操作的启动参数", () => {
     expect(promptError("--yolo")).not.toBe("");
     expect(promptError("a\u001bb")).not.toBe("");
     expect(promptError("第一行\n第二行")).toBe("");
+  });
+
+  it("一次部署多个设备目标时合成一条指令，各目标保留自己的提示词", () => {
+    const options = { prompts: { "deploy-ios": "装到我的手机" }, devices: ["deploy-android", "deploy-ios"] as DeviceAction[] };
+    const prompt = actionPrompt("deploy-android", true, options);
+    expect(prompt).toContain("【目标 1：部署到 Android 真机】");
+    expect(prompt).toContain("bash .cagee/scripts/deploy-android.sh");
+    expect(prompt).toContain("【目标 2：部署到 iOS 真机】\n装到我的手机");
+    expect(followUpInput("deploy-android", true, options)).not.toContain("\n");
+    expect(actionPrompt("deploy-ios", true, { ...options, devices: ["deploy-ios"] })).toBe("装到我的手机");
   });
 
   it("配置的工具没有可用账号时改配置", () => {
@@ -195,6 +206,10 @@ describe("快捷操作会话", () => {
     const resumed = await daemon.startSession({ agent: "claude", cwd: workspace, args: [], resume: run.sessionId, action: "deploy-ios" });
     expect(resumed.sessionId).toBe(run.sessionId);
     expect(argsOf(resumed).slice(-3)).toEqual(["--resume", run.sessionId, actionPrompt("deploy-ios", true)]);
+
+    const devices: DeviceAction[] = ["deploy-android", "deploy-ios"];
+    const both = await daemon.startSession({ agent: "claude", cwd: workspace, args: [], action: "deploy-android", target: { devices } });
+    expect(argsOf(both).at(-1)).toBe(actionPrompt("deploy-android", true, { devices }));
   });
 
   it("可以单独修改一项快捷任务，拒绝无效的模型名", async () => {
@@ -211,7 +226,7 @@ describe("快捷操作会话", () => {
     await expect(daemon.updateConfig({ quickTasks: { start: { agent: "cursor", model: "" } } as never })).rejects.toThrow(/已登录账号/);
   });
 
-  it("部署到环境要有存在的环境和 kubeconfig；提示词可以改和恢复默认", async () => {
+  it("部署到服务端要有存在的环境和 kubeconfig；提示词可以改和恢复默认", async () => {
     daemon.config.hostBridge.hostBuild = true;
     const deploy = (envId: string) =>
       daemon.startSession({ agent: "claude", cwd: workspace, args: [], action: "deploy-env", target: { envId, profile: "qa" } });

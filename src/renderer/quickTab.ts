@@ -133,7 +133,7 @@ function promptCard(status: Status): HTMLElement {
     { class: "card settings-form" },
     heading(
       "提示词",
-      "每个快捷操作发给 Agent 的内容。没改过的用内置默认值（随“在 Mac 上编译和安装”开关变化）；部署到环境时，环境名、kubeconfig、namespace 和 profile 会自动接在后面。保存后从下一次执行起生效。",
+      "每个快捷操作发给 Agent 的内容。没改过的用内置默认值（随“在 Mac 上编译和安装”开关变化）；部署到服务端时，环境名、kubeconfig、namespace 和 profile 会自动接在后面。保存后从下一次执行起生效。",
     ),
     h("div", { class: "field" }, h("span", { textContent: "操作" }), picker),
     text,

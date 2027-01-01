@@ -25,12 +25,11 @@ import {
   quickTaskOf,
   sessionTitle,
   type DeployTarget,
-  type K8sEnv,
   type QuickAction,
 } from "../core/quickActions";
 import type { SessionCli } from "../core/sessions";
 import type { TerminalInfo } from "../main/terminals";
-import { askConfirm, askText, dialog, dropdown, h, toast } from "./dom";
+import { askConfirm, askText, toast } from "./dom";
 
 export type View = "home" | "terminal" | "browser" | "files" | "network" | "vm" | "settings";
 export type SettingsTab = "claude" | "cursor" | "codex" | "network" | "session" | "quick" | "mcp" | "projects" | "dependencies" | "devices" | "vm";
@@ -269,92 +268,27 @@ const RESEND_AFTER_MS = 20_000;
 
 export const hasLogin = (agent: Agent): boolean => !!state.status?.accounts.some((item) => item.agent === agent && item.loggedIn);
 
-/** 部署到环境时菜单带来的选择：目标环境和项目里识别到的 profile。 */
-export interface EnvChoice {
-  envId: string;
-  profiles: string[];
-}
-
-interface Confirmed {
+/** 确认后实际执行的动作和部署目标。 */
+export interface Confirmed {
+  action: QuickAction;
   target?: DeployTarget;
 }
 
-const runnerText = (action: QuickAction): string => {
+/** 部署对话框：选好目标返回，取消返回 undefined。 */
+export type ChooseDeploy = () => Promise<Confirmed | undefined>;
+
+export const runnerText = (action: QuickAction): string => {
   const { agent, model } = state.status!.config.quickTasks[quickTaskOf(action)];
   return `由 ${agentName[agent]}${model ? `（${model}）` : ""} 执行，过程中的命令免确认。`;
 };
 
-/** 部署到环境的确认框；项目有 profile 时在这里选，改过的按项目记住。 */
-function confirmEnvDeploy(cwd: string, env: K8sEnv, profiles: string[]): Promise<Confirmed | undefined> {
-  const saved = env.projectProfiles[cwd] ?? env.profile;
-  const known = [...new Set([...profiles, ...(saved ? [saved] : [])])];
-  const preset = saved || (profiles.includes(env.name) ? env.name : "");
-  const picker = known.length ? dropdown(preset, [["", "不指定"], ...known.map((item): [string, string] => [item, item])]) : undefined;
-  const lines = [
-    `项目：${cwd}`,
-    `环境：${env.name}`,
-    `kubeconfig：${env.kubeconfig}`,
-    `context：${env.context || "文件的当前 context"}`,
-    `namespace：${env.namespace || "按项目清单"}`,
-    runnerText("deploy-env"),
-  ];
-  return new Promise((resolve) => {
-    const finish = async () => {
-      const profile = picker?.value ?? "";
-      if (!profile && profiles.length > 1) {
-        toast("这个项目有多套 profile，请选择一个");
-        return;
-      }
-      close();
-      if (profile !== saved) {
-        await act(() =>
-          editConfig((config) => ({
-            k8sEnvs: config.k8sEnvs.map((item) =>
-              item.id === env.id ? { ...item, projectProfiles: { ...item.projectProfiles, [cwd]: profile } } : item,
-            ),
-          })),
-        );
-      }
-      resolve({ target: { envId: env.id, profile } });
-    };
-    const close = dialog(
-      `部署到 ${env.name}`,
-      h(
-        "div",
-        { class: "info-text" },
-        ...lines.map((textContent) => h("p", { textContent })),
-        picker && h("div", { class: "field" }, h("span", { textContent: "应用 profile" }), picker),
-      ),
-      [
-        h("button", {
-          type: "button",
-          textContent: "取消",
-          onclick: () => {
-            close();
-            resolve(undefined);
-          },
-        }),
-        h("button", { type: "button", class: "primary", textContent: "部署", onclick: () => void finish() }),
-      ],
-      () => resolve(undefined),
-    );
-  });
-}
-
-/** 启动和部署先确认；Git 操作要先在下拉菜单里选，不再确认。取消返回 undefined。 */
-async function confirmAction(action: QuickAction, cwd: string, again: boolean, choice?: EnvChoice): Promise<Confirmed | undefined> {
-  if (action === "deploy-env") {
-    const env = state.status!.config.k8sEnvs.find((item) => item.id === choice?.envId);
-    if (!env) {
-      toast("找不到这个部署环境");
-      return undefined;
-    }
-    return confirmEnvDeploy(cwd, env, choice!.profiles);
-  }
-  if (action !== "start" && !isDeployAction(action)) return {};
-  const note = action === "start" ? `${again ? "再次执行：" : ""}会在后台启动项目的服务。` : "会用当前代码重新编译、安装。";
-  const ok = await askConfirm(ACTION_TITLE[action], [`项目：${cwd}`, note, runnerText(action)], action === "start" ? "开始" : "部署");
-  return ok ? {} : undefined;
+/** 启动先确认，部署的对话框就是确认；Git 操作要先在下拉菜单里选，不再确认。取消返回 undefined。 */
+async function confirmAction(action: QuickAction, cwd: string, again: boolean, choose?: ChooseDeploy): Promise<Confirmed | undefined> {
+  if (choose) return choose();
+  if (action !== "start") return { action };
+  const note = `${again ? "再次执行：" : ""}会在后台启动项目的服务。`;
+  const ok = await askConfirm(ACTION_TITLE[action], [`项目：${cwd}`, note, runnerText(action)], "开始");
+  return ok ? { action } : undefined;
 }
 
 const actionOf = (info: TerminalInfo): QuickAction | undefined =>
@@ -391,7 +325,7 @@ async function resumeDeploy(action: QuickAction, cwd: string, agent: Agent, key:
  * 项目快捷按钮：已有运行中的同类会话就切过去，空闲的再发一次指令；否则新开一个。
  * 各部署目标算同一类，一个项目的部署都在一个会话里，部署中不能再发起。
  */
-export async function runAction(action: QuickAction, cwd: string, choice?: EnvChoice): Promise<void> {
+export async function runAction(action: QuickAction, cwd: string, choose?: ChooseDeploy): Promise<void> {
   if ((isDeployAction(action) || action === "push") && state.status && !state.status.config.hostBridge.hostBuild) {
     toast(`${action === "push" ? "推送" : "部署"}需要先开启“在 Mac 上编译和安装”`);
     show("settings", { settingsTab: "devices" });
@@ -424,7 +358,7 @@ export async function runAction(action: QuickAction, cwd: string, choice?: EnvCh
       toast(task === "deploy" ? "正在部署，完成后才能重新部署" : `“${sessionTitle(action)}”的会话还在进行中，已切换过去`);
       return;
     }
-    const confirmed = await confirmAction(action, cwd, true, choice);
+    const confirmed = await confirmAction(action, cwd, true, choose);
     if (!confirmed) return;
     // 确认框开着时会话可能已经忙起来了。
     if (state.terminals.some((t) => t.id === running.id && isWorking(t))) {
@@ -434,8 +368,12 @@ export async function runAction(action: QuickAction, cwd: string, choice?: EnvCh
     actionSentAt.set(key, Date.now());
     const { config } = state.status;
     const env = config.k8sEnvs.find((item) => item.id === confirmed.target?.envId);
-    const options = { prompts: config.quickPrompts, target: env && { env, profile: confirmed.target!.profile } };
-    window.cage.terminals.input(running.id, followUpInput(action, config.hostBridge.hostBuild, options));
+    const options = {
+      prompts: config.quickPrompts,
+      target: env && { env, profile: confirmed.target?.profile ?? "" },
+      devices: confirmed.target?.devices,
+    };
+    window.cage.terminals.input(running.id, followUpInput(confirmed.action, config.hostBridge.hostBuild, options));
     // 文本和回车分开发送，避免被当成粘贴。
     await new Promise((resolve) => setTimeout(resolve, 200));
     window.cage.terminals.input(running.id, "\r");
@@ -449,16 +387,16 @@ export async function runAction(action: QuickAction, cwd: string, choice?: EnvCh
     return;
   }
   if (!requireOpen(agent)) return;
-  const confirmed = await confirmAction(action, cwd, false, choice);
+  const confirmed = await confirmAction(action, cwd, false, choose);
   if (!confirmed) return;
   const { target } = confirmed;
   // 确认框被别的对话框顶掉时不会返回结果，所以到这里才占位。
   if (launching.has(key)) return;
   launching.add(key);
   try {
-    if (task === "deploy" && (await resumeDeploy(action, cwd, agent, key, target))) return;
+    if (task === "deploy" && (await resumeDeploy(confirmed.action, cwd, agent, key, target))) return;
     actionSentAt.set(key, Date.now());
-    await openTerminal({ kind: "session", agent, cli: agent === "cursor" ? "cursor" : undefined, cwd, action, target });
+    await openTerminal({ kind: "session", agent, cli: agent === "cursor" ? "cursor" : undefined, cwd, action: confirmed.action, target });
   } finally {
     launching.delete(key);
   }

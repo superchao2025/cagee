@@ -79,7 +79,13 @@ export function createApi(daemon: Daemon, shutdown: () => Promise<void>): http.S
         owner: body.owner === "cli" ? "cli" : "desktop",
         cli: body.cli === "grok" ? "grok" : body.cli === "cursor" ? "cursor" : undefined,
         action: isQuickAction(body.action) ? body.action : undefined,
-        target: body.target ? { envId: String(body.target.envId), profile: String(body.target.profile ?? "") } : undefined,
+        target: body.target
+          ? {
+              envId: String(body.target.envId ?? ""),
+              profile: String(body.target.profile ?? ""),
+              devices: Array.isArray(body.target.devices) ? body.target.devices : undefined,
+            }
+          : undefined,
       }),
     "POST /sessions/discard": (body) => daemon.discardSession(String(body.sessionId)),
     "POST /sessions/result": (body) => daemon.runResult(String(body.runId), String(body.sessionId)),

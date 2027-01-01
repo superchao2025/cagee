@@ -21,7 +21,6 @@ import {
   projectGroupChoices,
   renameProjectAlias,
   renameProjectGroupById,
-  agentInstallLabel,
   agentInstalled,
   agentHasAccount,
   agentName,
@@ -62,24 +61,22 @@ export function renderHome(): void {
     const newTerminal = button(
       "新建终端",
       () => {
-        const kinds = sessionKinds();
+        const kinds = sessionKinds().filter(({ agent }) => agentInstalled(agent));
         const items = kinds.length
           ? status.config.workspaces.flatMap((dir) =>
               kinds.map(({ agent, cli }) => {
-                const ready = agentInstalled(agent);
-                const suffix = ready ? "" : `（${agentInstallLabel(agent) || "未安装"}）`;
                 const tree = syncProjectTree(status.config.projectTree, status.config.workspaces);
                 const group = groupLabelOfProject(tree, dir);
                 const project = projectDisplayName(tree, dir);
                 return {
-                  label: `${toolName(agent, cli)} · ${group ? `${group} / ${project}` : project}${suffix}`,
+                  label: `${toolName(agent, cli)} · ${group ? `${group} / ${project}` : project}`,
                   action: () => openSession(agent, dir, undefined, undefined, cli),
-                  disabled: !ready,
-                  title: ready ? "" : `${agentName[agent]} 尚未安装完成`,
                 };
               }),
             )
-          : [{ label: "请先添加账号", action: () => show("settings"), disabled: true }];
+          : sessionKinds().length
+            ? [{ label: "没有已安装的工具", action: () => show("network"), disabled: true }]
+            : [{ label: "请先添加账号", action: () => show("settings"), disabled: true }];
         menu(newTerminal, items);
       },
       { class: "primary" },

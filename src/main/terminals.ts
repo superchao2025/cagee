@@ -24,7 +24,7 @@ export interface TerminalRequest {
   from?: string;
   /** 项目快捷按钮开的会话。 */
   action?: QuickAction;
-  /** 部署到环境的目标。 */
+  /** 部署到服务端的目标。 */
   target?: DeployTarget;
   /** 按确认框的选择接手，作为本次启动。 */
   continue?: ContinueRequest;

@@ -15,10 +15,10 @@ export const ACTION_TITLE: Record<QuickAction, string> = {
   "deploy-android-emulator": "部署到 Android 模拟器",
   "deploy-ios": "部署到 iOS 真机",
   "deploy-ios-simulator": "部署到 iOS 模拟器",
-  "deploy-env": "部署到环境",
+  "deploy-env": "部署到服务端",
 };
 
-/** “部署到设备”菜单里的顺序。 */
+/** 部署对话框里的顺序。 */
 export const DEVICE_ACTIONS: DeviceAction[] = ["deploy-mac", "deploy-android", "deploy-android-emulator", "deploy-ios", "deploy-ios-simulator"];
 export const DEPLOY_ACTIONS: DeployAction[] = [...DEVICE_ACTIONS, "deploy-env"];
 
@@ -37,9 +37,11 @@ export interface K8sEnv {
   projectProfiles: Record<string, string>;
 }
 
+/** 部署对话框里的选择：服务端部署带环境和 profile，设备部署带这次选的全部目标。 */
 export interface DeployTarget {
-  envId: string;
-  profile: string;
+  envId?: string;
+  profile?: string;
+  devices?: DeviceAction[];
 }
 
 export const ENV_NAME = /^[^\u0000-\u001f]{1,40}$/;
@@ -121,6 +123,10 @@ export function isQuickAction(value: unknown): value is QuickAction {
 
 export function isDeployAction(value: unknown): value is DeployAction {
   return (DEPLOY_ACTIONS as unknown[]).includes(value);
+}
+
+export function isDeviceAction(value: unknown): value is DeviceAction {
+  return (DEVICE_ACTIONS as unknown[]).includes(value);
 }
 
 export function quickTaskOf(action: QuickAction): QuickTask {
@@ -278,8 +284,10 @@ export function defaultPrompt(action: QuickAction, hostBuild: boolean): string {
 
 export interface PromptOptions {
   prompts?: QuickPrompts;
-  /** 部署到环境时的目标。 */
+  /** 部署到服务端时的目标环境。 */
   target?: { env: K8sEnv; profile: string };
+  /** 设备部署时这次选的全部目标。 */
+  devices?: DeviceAction[];
 }
 
 /** 目标环境接在提示词后面，用户改提示词时不用写占位符。 */
@@ -295,8 +303,16 @@ function targetLines({ env, profile }: NonNullable<PromptOptions["target"]>): st
 }
 
 export function actionPrompt(action: QuickAction, hostBuild: boolean, options: PromptOptions = {}): string {
-  const text = options.prompts?.[action]?.trim() || defaultPrompt(action, hostBuild);
-  return action === "deploy-env" && options.target ? [text, ...targetLines(options.target)].join("\n") : text;
+  const promptOf = (item: QuickAction) => options.prompts?.[item]?.trim() || defaultPrompt(item, hostBuild);
+  const { devices = [], target } = options;
+  if (isDeviceAction(action) && devices.length > 1) {
+    return [
+      `本次要部署到 ${devices.length} 个目标：${devices.map((item) => ACTION_TITLE[item]).join("、")}。按顺序逐个完成下面各目标的要求；某个目标失败或需要处理时记下原因，继续下一个，最后汇总每个目标的结果。`,
+      ...devices.flatMap((item, index) => [`【目标 ${index + 1}：${ACTION_TITLE[item]}】`, promptOf(item)]),
+    ].join("\n");
+  }
+  const text = promptOf(action);
+  return action === "deploy-env" && target ? [text, ...targetLines(target)].join("\n") : text;
 }
 
 /** 发进已打开会话的单行指令。同一会话里可能换了目标（部署目标、是否推送），所以带上完整要求。 */

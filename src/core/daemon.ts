@@ -75,6 +75,7 @@ import {
   actionPrompt,
   GIT_TASKS,
   isDeployAction,
+  isDeviceAction,
   isQuickAction,
   QUICK_TASKS,
   quickTaskOf,
@@ -180,7 +181,7 @@ export interface SessionRequest {
   cli?: SessionCli;
   /** 项目快捷按钮：新建会话时带内置指令。 */
   action?: QuickAction;
-  /** action 为 deploy-env 时的目标环境。 */
+  /** 部署对话框里选的目标。 */
   target?: DeployTarget;
 }
 
@@ -1615,14 +1616,14 @@ export class Daemon extends EventEmitter {
     }
   }
 
-  /** 快捷操作这次用的提示词选项；部署到环境时核对目标。 */
+  /** 快捷操作这次用的提示词选项；部署到服务端时核对目标。 */
   private promptOptions(request: SessionRequest): PromptOptions {
     const prompts = this.config.quickPrompts;
-    if (request.action !== "deploy-env") return { prompts };
+    if (request.action !== "deploy-env") return { prompts, devices: [...new Set(request.target?.devices?.filter(isDeviceAction))] };
     const env = this.config.k8sEnvs.find((item) => item.id === request.target?.envId);
     if (!env) throw new Error("找不到这个部署环境");
     if (!fs.existsSync(env.kubeconfig)) throw new Error(`找不到 kubeconfig 文件：${env.kubeconfig}`);
-    const profile = request.target!.profile;
+    const profile = request.target?.profile ?? "";
     if (!APP_PROFILE.test(profile)) throw new Error("profile 无效");
     return { prompts, target: { env, profile } };
   }
