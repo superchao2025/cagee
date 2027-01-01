@@ -33,6 +33,7 @@ const paths = {
   close: '<path d="M6 6l12 12M18 6L6 18"/>',
   trash: '<path d="M5 7h14M10 7V5h4v2M8 7l1 12h6l1-12"/>',
   gear: '<circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M4.900 4.900L7 7M17 17l2.100 2.100M19.100 4.900L17 7M7 17l-2.100 2.100"/>',
+  edit: '<path d="M4 20h4L19 9l-4-4L4 16z"/><path d="M13 7l4 4"/>',
   power: '<path d="M12 3v8M6.300 7a8 8 0 1011.400 0"/>',
   chevron: '<path d="M7 9.500l5 5 5-5"/>',
   branch: '<circle cx="6" cy="5" r="2.500"/><circle cx="6" cy="19" r="2.500"/><circle cx="18" cy="7" r="2.500"/><path d="M6 7.500v9M18 9.500c0 5-7 3.500-11.500 7"/>',

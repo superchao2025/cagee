@@ -4,6 +4,7 @@ import type { LimitChoice, Status } from "../core/daemon";
 import type { Agent } from "../core/gateway/agents";
 import {
   addProjectGroup,
+  groupIdOfProject,
   insertProject,
   listProjectGroups,
   moveGroupToParent,
@@ -29,7 +30,7 @@ import {
 } from "../core/quickActions";
 import type { SessionCli } from "../core/sessions";
 import type { TerminalInfo } from "../main/terminals";
-import { askConfirm, askText, toast } from "./dom";
+import { askConfirm, askText, dialog, dropdown, h, toast } from "./dom";
 
 export type View = "home" | "terminal" | "browser" | "files" | "network" | "vm" | "settings";
 export type SettingsTab = "claude" | "cursor" | "codex" | "network" | "session" | "quick" | "mcp" | "projects" | "dependencies" | "devices" | "vm";
@@ -448,7 +449,7 @@ export function openMcpLogin(agent: Agent, mcpServer: string): void {
 
 export function closeTerminal(info: TerminalInfo): void {
   // 已结束的会话删除同样要确认；只有已结束的登录记录直接移除。
-  if ((info.running || info.kind === "session") && !confirm(info.mcpServer ? "结束授权流程？" : info.kind === "login" ? "结束登录流程？" : "删除这个会话？之后可以在项目右键菜单的回收站里续接。")) return;
+  if ((info.running || info.kind === "session") && !confirm(info.mcpServer ? "结束授权流程？" : info.kind === "login" ? "结束登录流程？" : "删除这个会话？之后可以在该项目的回收站里续接。")) return;
   window.cage.terminals.close(info.id);
   if (state.terminalId === info.id) show("home", { terminalId: "", split: false });
 }
@@ -459,7 +460,7 @@ export function closeOpenSession(session: { id: string; agent: Agent; cwd: strin
     closeTerminal(live);
     return;
   }
-  if (!confirm("删除这个会话？之后可以在项目右键菜单的回收站里续接。")) return;
+  if (!confirm("删除这个会话？之后可以在该项目的回收站里续接。")) return;
   window.cage.terminals.closeSession(session.id);
   void refresh();
 }
@@ -513,6 +514,45 @@ export async function renameProjectAlias(path: string): Promise<void> {
   const name = await askText("修改项目别名", "留空则使用目录名", current, PROJECT_ALIAS_MAX, true);
   if (name === undefined || name === current) return;
   await saveProjectTree((tree) => setProjectAlias(tree, path, name));
+}
+
+/** 修改项目显示名称和所在分组。 */
+export function editProject(path: string): void {
+  if (!state.status) return;
+  const tree = currentProjectTree();
+  const name = h("input", {
+    value: projectAliasOf(tree, path),
+    placeholder: "留空则使用目录名",
+    maxLength: PROJECT_ALIAS_MAX,
+  });
+  const choices = projectGroupChoices();
+  const group = dropdown(
+    groupIdOfProject(tree, path) ?? "",
+    choices.map((item) => [item.id ?? "", item.label]),
+    undefined,
+    choices.length > 8,
+  );
+  const save = async () => {
+    const alias = name.value.trim();
+    const groupId = group.value || undefined;
+    close();
+    await saveProjectTree((next) => moveProjectToGroup(setProjectAlias(next, path, alias), path, groupId));
+  };
+  const close = dialog(
+    "修改项目",
+    h(
+      "div",
+      { class: "settings-form" },
+      h("label", { class: "field" }, h("span", { textContent: "名称" }), name),
+      h("label", { class: "field" }, h("span", { textContent: "分组" }), group),
+    ),
+    [
+      h("button", { type: "button", textContent: "取消", onclick: () => close() }),
+      h("button", { type: "button", class: "primary", textContent: "保存", onclick: () => void save() }),
+    ],
+  );
+  name.focus();
+  name.select();
 }
 
 export function dissolveProjectGroup(id: string, name: string): void {
