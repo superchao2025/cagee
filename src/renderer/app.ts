@@ -202,7 +202,6 @@ window.cage.terminals.subscribe((event) => {
 });
 
 window.cage.onNavigate((view) => show(view as View));
-$("brand").onclick = () => show("home");
 $("toggle-browser").append(icon("chrome"));
 $("toggle-browser").onclick = () => show("terminal", { split: !state.split });
 $("session-info").append(icon("info"));

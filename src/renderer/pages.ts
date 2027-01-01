@@ -46,7 +46,7 @@ import {
   type SettingsTab,
 } from "./store";
 import { mcpAttention, mcpTab, openMcpForm } from "./mcpTab";
-import { quickTab, quickTabStamp } from "./quickTab";
+import { quickTab, quickTabStamp, saveQuickPrompt } from "./quickTab";
 
 const button = (textContent: string, onclick: () => void, options: { class?: string; disabled?: boolean; title?: string } = {}) =>
   h("button", { type: "button", textContent, onclick, ...options });
@@ -685,7 +685,6 @@ function networkTab(status: Status): HTMLElement {
     h(
       "div",
       { class: "toolbar-row" },
-      h("button", { class: "primary", textContent: "保存" }),
       button("按当前出口重新绑定", () =>
         void act(() => {
           const exit = status.exit;
@@ -777,7 +776,6 @@ function vmResourcesCard(status: Status): HTMLElement {
     field("内存上限（G）", memory),
     field("硬盘大小（G）", disk),
     field("交换区大小（G）", swap),
-    h("div", { class: "toolbar-row" }, h("button", { class: "primary", textContent: "保存" })),
   );
 }
 
@@ -816,11 +814,6 @@ function sessionTab(status: Status): HTMLElement {
         "cagee 会自动告诉每个会话接入了哪些目录、各项目怎么编译安装。这里填写要额外告诉所有会话的内容。保存后对新开或重新接入的会话生效。",
       ),
       context,
-      h(
-        "div",
-        { class: "toolbar-row" },
-        h("button", { class: "primary", textContent: "保存", onclick: () => void act(() => putConfig({ sessionContext: context.value })) }),
-      ),
     ),
     h(
       "div",
@@ -998,8 +991,24 @@ function settingsActions(tab: SettingsTab): HTMLElement[] {
       ),
     );
   }
-  actions.push(button("打开日志目录", () => void window.cage.showLogs()));
+  if (tab === "network" || tab === "session" || tab === "quick" || tab === "vm") {
+    actions.push(iconButton("save", "保存", () => saveCurrentSettings(tab)));
+  }
+  actions.push(iconButton("folder", "打开日志目录", () => void window.cage.showLogs()));
   return actions;
+}
+
+function saveCurrentSettings(tab: SettingsTab): void {
+  if (tab === "network" || tab === "vm") {
+    $("settings-body").querySelector("form")?.requestSubmit();
+    return;
+  }
+  if (tab === "session") {
+    const context = $("settings-body").querySelector<HTMLTextAreaElement>(".context-input");
+    if (context) void act(() => putConfig({ sessionContext: context.value }));
+    return;
+  }
+  if (tab === "quick" && state.status) saveQuickPrompt(state.status);
 }
 
 export function renderSettings(): void {

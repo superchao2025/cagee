@@ -96,26 +96,15 @@ function promptCard(status: Status): HTMLElement {
   );
   picker.classList.add("quick-action");
 
-  const store = (value: string) =>
-    act(async () => {
-      await putConfig({ quickPrompts: { [action]: value } });
-      drafts.delete(action);
-    });
-  const save = () => {
-    const value = text.value.trim();
-    const error = promptError(value);
-    if (error) {
-      toast(error);
-      return;
-    }
-    // 和默认值一样就不存，以后跟着默认值更新。
-    void store(value === fallback.trim() ? "" : value);
-  };
   const reset = async () => {
     if (saved && !(await askConfirm("恢复默认提示词", [`“${ACTION_TITLE[action]}”改过的提示词会被删除。`], "恢复默认"))) return;
     drafts.delete(action);
     text.value = fallback;
-    if (saved) await store("");
+    if (saved) {
+      await act(async () => {
+        await putConfig({ quickPrompts: { [action]: "" } });
+      });
+    }
   };
 
   return h(
@@ -125,11 +114,27 @@ function promptCard(status: Status): HTMLElement {
       "提示词",
       "每个快捷操作发给 Agent 的内容。没改过的用内置默认值（随“在 Mac 上编译和安装”开关变化）；部署到服务端时，环境名、kubeconfig、namespace 和 profile 会自动接在后面。保存后从下一次执行起生效。",
       picker,
-      iconButton("save", "保存", save),
       iconButton("refresh", "恢复默认", () => void reset()),
     ),
     text,
   );
+}
+
+/** 保存当前正在编辑的提示词。和默认值一样就不存，以后跟着默认值更新。 */
+export function saveQuickPrompt(status: Status): void {
+  const action = selected;
+  const fallback = defaultPrompt(action, status.config.hostBridge.hostBuild);
+  const input = document.querySelector<HTMLTextAreaElement>(".quick-prompt .prompt-input");
+  const value = (input?.value ?? drafts.get(action) ?? status.config.quickPrompts[action] ?? fallback).trim();
+  const error = promptError(value);
+  if (error) {
+    toast(error);
+    return;
+  }
+  void act(async () => {
+    await putConfig({ quickPrompts: { [action]: value === fallback.trim() ? "" : value } });
+    drafts.delete(action);
+  });
 }
 
 export function quickTab(status: Status): HTMLElement {

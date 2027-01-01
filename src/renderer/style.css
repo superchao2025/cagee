@@ -162,28 +162,21 @@ input {
   border-right: 1px solid var(--line);
 }
 .sidebar-top {
-  height: 78px;
-  padding: 40px 12px 0;
+  height: 36px;
   flex: none;
 }
-#brand {
-  border: 0;
-  background: transparent;
-  font-size: 17px;
-  font-weight: 650;
-  padding: 2px 8px;
-}
 nav {
-  padding: 4px 8px;
+  padding: 2px 8px 0;
 }
 .nav-item {
   display: flex;
   align-items: center;
   gap: 10px;
   width: 100%;
+  height: 28px;
   border: 0;
   background: transparent;
-  padding: 6px 10px;
+  padding: 0 10px;
   text-align: left;
 }
 .nav-item.active {
@@ -204,8 +197,8 @@ nav {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 12px 6px 4px 10px;
-  font-size: 11px;
+  padding: 6px 6px 4px 10px;
+  font-size: 12px;
   font-weight: 600;
   color: var(--muted);
 }
@@ -889,6 +882,13 @@ pre {
   align-items: center;
   gap: 8px;
   flex: none;
+}
+#settings-tools .icon-button {
+  padding: 3px;
+}
+#settings-tools .icon {
+  width: 18px;
+  height: 18px;
 }
 #browser-tools button,
 #settings-tools button,
