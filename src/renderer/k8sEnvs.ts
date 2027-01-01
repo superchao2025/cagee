@@ -14,7 +14,7 @@ function envForm(env?: K8sEnv): void {
   const profile = input(env?.profile ?? "", "如 prod");
   const pick = h("button", {
     type: "button",
-    textContent: "选择文件",
+    textContent: "选择",
     onclick: () =>
       void window.cage.pickKubeconfig().then((file) => {
         if (file) kubeconfig.value = file;

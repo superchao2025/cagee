@@ -2213,8 +2213,13 @@ button.select .icon {
 }
 .env-form .field input,
 .env-form .field .select {
-  width: 100%;
+  flex: 1;
+  width: auto;
   min-width: 0;
+}
+.env-form .field button {
+  flex: none;
+  white-space: nowrap;
 }
 .env-actions {
   display: flex;
