@@ -1,12 +1,17 @@
-// 从 CLI 写进终端的 OSC 标题判断会话是否正在执行。
+// 按终端此刻显示的标题和屏幕判断会话是否正在执行。
 
-const OSC_TITLE = /\x1b\][02];([^\x07\x1b]*)(?:\x07|\x1b\\)/g;
 const BUSY_PREFIX = /^(?:[◐◑◒◓]|[\u2800-\u28FF]|[⏳⌛])/u;
 const IDLE_PREFIX = /^(?:[✳✱*✅])/u;
-const BUSY_WORDS = /\b(?:working|thinking|starting|running shell|planning|queued|reviewing|reconnecting|loading conversation)\b|工作中|正在执行|运行中/i;
-const IDLE_WORDS = /\b(?:ready|waiting for you|waiting for confirmation)\b|等待(?:你|确认)|已就绪/i;
-const ANSI = /\x1b(?:\[[0-9;?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)|.)/g;
-const SCREEN_ACTIVE = [
+/** 状态词要单独成段才算，会话摘要里提到“正在执行”之类不算。 */
+const BUSY_STATUS = /^(?:working|thinking|starting|running shell|planning|queued|reviewing|reconnecting|loading conversation|工作中|正在执行|运行中)[\s.…]*$/i;
+const IDLE_STATUS = /^(?:ready|waiting for you|waiting for confirmation|等待你|等待确认|已就绪)[\s.…]*$/i;
+
+/** 最下面这些行是状态行和输入框；再往上是对话内容，里面出现的提示文字不算。 */
+const LIVE_LINES = 12;
+/** 只在回合进行时显示：Claude Code、Codex 的 esc to interrupt，Cursor 的 ctrl+c to stop，Grok 状态行的 [stop]。 */
+const TURN_HINT = /\b(?:esc|ctrl\+c) to (?:interrupt|stop)\b|\[stop\]/i;
+/** Cursor 主回合结束后后台任务仍可能在跑。 */
+const BACKGROUND_ACTIVE = [
   /Running\s+\d+\s+agents?…/gi,
   /Running in background/gi,
   /Running subagent/gi,
@@ -14,16 +19,8 @@ const SCREEN_ACTIVE = [
   /Running:\s+\S/gi,
   /Working…/gi,
   /Working\s+\d+\s+tokens/gi,
-  /Working\s+\(/gi,
 ];
-const SCREEN_IDLE = [/agents? completed/gi, /No active tasks/gi, /Worked for\s+/gi];
-const FOLLOW_UP = /Add a follow-up|Plan, search, build anything|Ask Codex to do anything|Ask a follow-up question/gi;
-const STOP_HINT = /ctrl\+c to stop|to interrupt/gi;
-
-/** 取出一段输出里的 OSC 0/2 标题，按出现顺序。 */
-export function oscTitles(data: string): string[] {
-  return [...data.matchAll(OSC_TITLE)].map((match) => match[1] ?? "");
-}
+const BACKGROUND_DONE = [/agents? completed/gi, /No active tasks/gi, /Worked for\s+/gi];
 
 /** 去掉标题前的状态符号，得到会话摘要。 */
 export function cleanTitle(raw: string): string {
@@ -35,40 +32,34 @@ export function cleanTitle(raw: string): string {
  * true 忙碌，false 空闲，undefined 表示这条标题看不出状态。
  */
 export function titleBusy(raw: string): boolean | undefined {
-  const text = raw.trim();
-  if (!text) return undefined;
-  if (BUSY_PREFIX.test(text) || BUSY_WORDS.test(text)) return true;
-  if (IDLE_PREFIX.test(text) || IDLE_WORDS.test(text)) return false;
+  for (const part of raw.trim().split(/\s+[-|·]\s+/)) {
+    if (BUSY_PREFIX.test(part) || BUSY_STATUS.test(part)) return true;
+    if (IDLE_PREFIX.test(part) || IDLE_STATUS.test(part)) return false;
+  }
   return undefined;
 }
 
-function lastIndexOf(text: string, pattern: RegExp): number {
+function lastIndexOf(text: string, patterns: RegExp[]): number {
   let last = -1;
-  for (const match of text.matchAll(pattern)) last = match.index ?? last;
+  for (const pattern of patterns) for (const match of text.matchAll(pattern)) last = Math.max(last, match.index);
   return last;
 }
 
-function visibleText(raw: string): string {
-  return raw.replace(ANSI, "").replace(/\r/g, "\n").slice(-2500);
+/** lines 是屏幕上的非空行；background 时后台任务也算执行中。 */
+export function screenBusy(lines: string[], background = false): boolean {
+  const text = lines.slice(-LIVE_LINES).join("\n");
+  if (TURN_HINT.test(text)) return true;
+  return background && lastIndexOf(text, BACKGROUND_ACTIVE) > lastIndexOf(text, BACKGROUND_DONE);
 }
 
 /**
- * 主回合结束后标题会变成 Ready，但后台任务仍可能继续。
- * 只看最近一屏可见文字，避免历史里的 Running 一直把会话标成忙碌。
- * 执行中的输入栏会带 ctrl+c to stop 或 to interrupt；它出现在最新一条 follow-up 之后才算当前忙碌。
+ * 只看当前画面上有没有正在执行的证据，没有就是空闲，不沿用上一次的状态。
+ * Codex 空闲时标题只剩项目名，没有空闲标记。
  */
-export function screenBusy(raw: string): boolean {
-  const text = visibleText(raw);
-  const activeAt = Math.max(-1, ...SCREEN_ACTIVE.map((pattern) => lastIndexOf(text, pattern)));
-  const idleAt = Math.max(-1, ...SCREEN_IDLE.map((pattern) => lastIndexOf(text, pattern)));
-  if (activeAt > idleAt) return true;
-  const followAt = lastIndexOf(text, FOLLOW_UP);
-  const stopAt = lastIndexOf(text, STOP_HINT);
-  return stopAt >= 0 && stopAt > followAt;
-}
-
-/** 当前屏幕停在 follow-up 输入，且没有执行中或后台任务标记。 */
-export function screenIdle(raw: string): boolean {
-  if (screenBusy(raw)) return false;
-  return lastIndexOf(visibleText(raw), FOLLOW_UP) >= 0;
+export function sessionWorking(agent: string, title: string, lines: string[]): boolean {
+  const titled = titleBusy(title);
+  if (titled) return true;
+  // Claude Code 空闲时标题有明确标记，以它为准。
+  if (agent === "claude" && titled === false) return false;
+  return screenBusy(lines, agent === "cursor");
 }

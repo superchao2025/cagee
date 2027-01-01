@@ -23,6 +23,8 @@ export interface SessionRecord {
   titleLocked?: boolean;
   /** 由项目快捷按钮开的会话，续接时要带回同样的模型和权限参数。 */
   action?: QuickAction;
+  /** 设置页用 Agent 方式添加 MCP 时开的会话，续接时同样带回模型和权限参数。 */
+  mcpInstall?: boolean;
   accountId: string;
   /** 跨工具接力的另一方会话，切回时续接它。三个工具时改用 chainId。 */
   peerId?: string;

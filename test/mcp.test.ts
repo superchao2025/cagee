@@ -1,14 +1,17 @@
 import fs from "node:fs";
 import net from "node:net";
 import path from "node:path";
-import { describe, expect, it } from "vitest";
-import { Daemon } from "../src/core/daemon";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { Daemon, type Run } from "../src/core/daemon";
 import { Gate } from "../src/core/gateway/gate";
 import { handleBuild } from "../src/core/hostBridge/build";
 import {
   agentCommand,
   maskMcp,
   MAX_PENDING,
+  MCP_INSTALL_TITLE,
+  mcpInstallError,
+  mcpInstallPrompt,
   mcpPayload,
   readMcpInput,
   saveServer,
@@ -18,11 +21,12 @@ import {
 } from "../src/core/mcp";
 import { ensureDirs } from "../src/core/paths";
 import { NoopPortForwarder } from "../src/core/ports";
+import { builtinFlags } from "../src/core/quickActions";
 import { requiredExtras } from "../src/core/vm/bridgeGuest";
-import { defaultConfig } from "../src/core/config";
+import { checkWorkspace, defaultConfig, saveConfig } from "../src/core/config";
 import { cursorApprovals, mergeJsonServers, mergeTomlServers, syncMcp, tomlServer, type McpEntry } from "../src/guest/mcp";
 import { mcpLoginCommand } from "../src/guest/run";
-import { FakeVm, tempDir } from "./helpers";
+import { EXIT_IP, FakeVm, location, tempDir } from "./helpers";
 
 // 不读写本机真实的 ~/.cagee。
 process.env.CAGEE_HOME = tempDir("mcp-");
@@ -97,6 +101,19 @@ describe("MCP 校验与存储", () => {
       { "X-API-Key": "tok-b" },
       { Authorization: `Basic ${Buffer.from("u:pw-c").toString("base64")}` },
     ]);
+  });
+});
+
+describe("Agent 方式添加", () => {
+  it("检查说明并生成安装指令", () => {
+    expect(mcpInstallError("")).toBe("请填写安装说明");
+    expect(mcpInstallError("装 github")).toBe("");
+    expect(mcpInstallError("a".repeat(8001))).toContain("最多");
+    expect(mcpInstallError("ok\u0001")).toContain("控制字符");
+    const prompt = mcpInstallPrompt("npx -y @modelcontextprotocol/server-github\n");
+    expect(prompt).toContain("cage-mcp add");
+    expect(prompt).toContain("npx -y @modelcontextprotocol/server-github");
+    expect(prompt.startsWith("-")).toBe(false);
   });
 });
 
@@ -300,5 +317,53 @@ describe("守护进程的 MCP 管理", () => {
     const bridge = defaultConfig().hostBridge;
     expect(requiredExtras(bridge)).not.toContain("mcp");
     expect(requiredExtras(bridge, true)).toContain("mcp");
+  });
+});
+
+describe("设置页用 Agent 安装 MCP", () => {
+  let workspace: string;
+  let daemon: Daemon;
+
+  beforeEach(async () => {
+    ensureDirs();
+    workspace = checkWorkspace(tempDir("mcp-ws-"));
+    const config = defaultConfig();
+    config.workspaces = [workspace];
+    config.quickTasks = { agent: "claude", model: "haiku" };
+    saveConfig(config);
+    const gate = new Gate();
+    daemon = new Daemon({
+      gate,
+      vm: new FakeVm(gate),
+      probes: {
+        sampleExit: async () => EXIT_IP,
+        locate: async (_dialer, ip) => location(ip),
+        sampleTarget: async (_dialer, host) => ({ url: `https://${host}/`, ip: EXIT_IP, country: "US" }),
+      },
+      exec: async () => JSON.stringify({ loggedIn: true, windows: [] }),
+      ports: new NoopPortForwarder(),
+    });
+    const account = daemon.accounts.add("claude", "A");
+    daemon.accounts.update(account.id, { loggedIn: true, identity: "a" });
+    await daemon.up();
+  });
+
+  afterEach(async () => {
+    await daemon.dispose();
+  });
+
+  const argsOf = (run: Run): string[] =>
+    JSON.parse(Buffer.from(/'--args' '([^']*)'/.exec(run.remoteCommand)![1]!, "base64").toString("utf8")) as string[];
+
+  it("按说明启动内置会话，续接时保留权限参数", async () => {
+    const text = "安装 github mcp，命令是 npx -y @modelcontextprotocol/server-github";
+    await expect(daemon.startSession({ agent: "claude", cwd: workspace, args: [], mcpInstall: "" })).rejects.toThrow("安装说明");
+    const run = await daemon.startSession({ agent: "claude", cwd: workspace, args: [], mcpInstall: text });
+    const flags = builtinFlags("claude", daemon.config.quickTasks);
+    expect(argsOf(run)).toEqual([...flags, mcpInstallPrompt(text)]);
+    expect(daemon.sessions.get(run.sessionId)).toMatchObject({ mcpInstall: true, title: MCP_INSTALL_TITLE, titleLocked: true });
+
+    const resumed = await daemon.startSession({ agent: "claude", cwd: workspace, args: [], resume: run.sessionId });
+    expect(argsOf(resumed)).toEqual([...flags, "--resume", run.sessionId]);
   });
 });

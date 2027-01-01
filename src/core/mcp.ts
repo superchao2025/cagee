@@ -394,3 +394,37 @@ export function agentCommand(servers: McpServer[], args: string[], project: stri
   }
   throw new Error(MCP_USAGE);
 }
+
+/** 设置页用 Agent 方式添加时，用户粘贴的说明上限。 */
+export const MCP_INSTALL_MAX = 8000;
+export const MCP_INSTALL_TITLE = "添加 MCP 服务";
+
+/** 说明会进命令行参数：去掉回车，不能带其他控制字符。 */
+export function mcpInstallError(text: string): string {
+  const value = text.replace(/\r\n/g, "\n").replace(/\r/g, "\n").trim();
+  if (!value) return "请填写安装说明";
+  if (value.length > MCP_INSTALL_MAX) return `说明最多 ${MCP_INSTALL_MAX} 个字符`;
+  return /[\u0000-\u0008\u000b-\u001f\u007f]/.test(value) ? "说明不能包含控制字符" : "";
+}
+
+/** 发给内置 Agent 的安装指令。用户原文放在最后，按说明用 cage-mcp 添加。 */
+export function mcpInstallPrompt(text: string): string {
+  const value = text.replace(/\r\n/g, "\n").replace(/\r/g, "\n").trim();
+  return [
+    "用户要添加 MCP 服务。请只根据下面的说明安装，不要做其他事情。",
+    "",
+    "规则：",
+    "- 必须用 cage-mcp add 安装，不要改各工具自己的配置文件。",
+    "- 可以先执行 cage-mcp list 查看已有服务。",
+    "- 远程服务：cage-mcp add <名称> --url <地址> [--transport http|sse] [--auth none|bearer|apikey|basic|oauth]",
+    "- 本地命令：cage-mcp add <名称> [--env 变量名]... -- <命令> [参数...]",
+    "- 说明里写了密钥可以填进命令；没写就留空，让用户稍后在页面里填。",
+    "- 添加后处于“待启用”，请告诉用户到 cagee 设置的“MCP 服务”页启用。",
+    "- 说明不清楚或无法安装时，说明原因，不要猜测危险命令。",
+    "",
+    "用户提供的说明：",
+    "---",
+    value,
+    "---",
+  ].join("\n");
+}

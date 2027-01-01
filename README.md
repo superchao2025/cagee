@@ -101,7 +101,7 @@ cage env [list|scan]               # 查看本机编译环境，或重新扫描
 
 ## MCP 服务
 
-在“账号与设置 → MCP 服务”里添加、启用和删除，cagee 把启用的服务写进虚拟机里 Claude Code、Codex、Cursor 和 Grok 的配置。支持无认证、Bearer、API Key、Basic 和 OAuth 2.0。会话里的 agent 可以用 `cage-mcp add` 安装，安装后是“待启用”状态，需要在页面里确认。远程服务只能是公网地址或虚拟机内的回环地址；密钥在虚拟机里可读。
+在“账号与设置 → MCP 服务”里添加、启用和删除，cagee 把启用的服务写进虚拟机里 Claude Code、Codex、Cursor 和 Grok 的配置。添加可以按字段填写，也可以选 Agent 方式并粘贴安装说明。支持无认证、Bearer、API Key、Basic 和 OAuth 2.0。会话里的 agent 可以用 `cage-mcp add` 安装，安装后是“待启用”状态，需要在页面里确认。远程服务只能是公网地址或虚拟机内的回环地址；密钥在虚拟机里可读。
 
 完整说明见 [功能与使用说明](docs/功能与使用说明.md#mcp-服务)。
 

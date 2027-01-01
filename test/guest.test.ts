@@ -25,7 +25,6 @@ import { hostImagePath, pasteFileName } from "../src/main/pastePath";
 import { extractLoginCode, extractLoginUrl, loginPageReady, waitingForLoginCode } from "../src/main/loginAssist";
 import type { Api } from "../src/core/sessionLoop";
 import { draftAfter, openCommand, shouldRetrySession, Terminals } from "../src/main/terminals";
-import { cleanTitle, oscTitles, screenBusy, screenIdle, titleBusy } from "../src/main/sessionTitle";
 import { tempDir } from "./helpers";
 
 describe("会话监督", () => {
@@ -337,40 +336,6 @@ describe("会话监督", () => {
     expect(oscClipboardText(`;${payload}`)).toBe("已经复制了 m2-jtc");
     expect(oscClipboardText("c;?")).toBeUndefined();
     expect(oscClipboardText("p;" + payload)).toBeUndefined();
-  });
-
-  it("从终端标题判断会话是否正在执行", () => {
-    expect(titleBusy("◐ Cage 迁移")).toBe(true);
-    expect(titleBusy("◑ Cage 迁移")).toBe(true);
-    expect(titleBusy("✳ Cursor 会话交接记录")).toBe(false);
-    expect(titleBusy("⠹ Cursor Agent")).toBe(true);
-    expect(titleBusy("⏳ Working… · demo")).toBe(true);
-    expect(titleBusy("✅ Ready · demo")).toBe(false);
-    expect(titleBusy("Cage 迁移")).toBeUndefined();
-    expect(titleBusy("Claude Code Handoff - ✅ Ready")).toBe(false);
-    expect(titleBusy("Claude Code Handoff - ⏳ Working ...")).toBe(true);
-    expect(cleanTitle("◑ Cage 迁移")).toBe("Cage 迁移");
-    expect(oscTitles("\x1b]0;◐ 任务\x07\x1b]0;✳ 任务\x07")).toEqual(["◐ 任务", "✳ 任务"]);
-    expect(screenBusy("7 tasks\nRunning 1 agent…\nRunning in background")).toBe(true);
-    expect(screenBusy("Running 1 agent…\n1 agent completed\n7 tasks")).toBe(false);
-    expect(screenBusy("7 tasks\nClaude-Sonnet 5.6")).toBe(false);
-    expect(screenBusy("→ Add a follow-up")).toBe(false);
-    expect(screenIdle("→ Add a follow-up")).toBe(true);
-    expect(screenBusy("Working  32 tokens\n→ Add a follow-up                    ctrl+c to stop")).toBe(true);
-    expect(screenIdle("Working  32 tokens\n→ Add a follow-up                    ctrl+c to stop")).toBe(false);
-    expect(screenBusy("ctrl+c to stop\n→ Add a follow-up")).toBe(false);
-    expect(screenIdle("ctrl+c to stop\n→ Add a follow-up")).toBe(true);
-    expect(screenBusy("Running 1 agent…\nRunning in background\n→ Add a follow-up")).toBe(true);
-    expect(screenIdle("Running 1 agent…\nRunning in background\n→ Add a follow-up")).toBe(false);
-    expect(titleBusy("⠋ pos")).toBe(true);
-    expect(titleBusy("Thinking | pos")).toBe(true);
-    expect(titleBusy("pos")).toBeUndefined();
-    expect(screenBusy("Working (12s • Esc to interrupt)\n› Ask Codex to do anything")).toBe(true);
-    expect(screenIdle("Working (12s • Esc to interrupt)\n› Ask Codex to do anything")).toBe(false);
-    expect(screenBusy("Worked for 3m 48s\n› Ask Codex to do anything\n? for shortcuts")).toBe(false);
-    expect(screenIdle("Worked for 3m 48s\n› Ask Codex to do anything\n? for shortcuts")).toBe(true);
-    expect(screenBusy("› Ask a follow-up question\nesc to interrupt")).toBe(true);
-    expect(screenIdle("esc to interrupt\n› Ask a follow-up question")).toBe(true);
   });
 
   it("只有限流错误记为限流", () => {

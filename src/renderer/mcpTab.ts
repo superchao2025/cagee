@@ -3,7 +3,7 @@ import type { Status } from "../core/daemon";
 import type { Agent } from "../core/gateway/agents";
 import type { McpAuth, McpTarget, McpTransport, McpView } from "../core/mcp";
 import { askConfirm, dialog, dropdown, h, heading, iconButton, toast } from "./dom";
-import { act, agentName, openMcpLogin, post, refresh } from "./store";
+import { act, agentName, openMcpLogin, post, refresh, startMcpInstall } from "./store";
 
 const targetName: Record<McpTarget, string> = { ...agentName, grok: "Grok" };
 const targets: McpTarget[] = ["claude", "codex", "cursor", "grok"];
@@ -230,26 +230,74 @@ export function openMcpForm(server?: McpView): void {
     await refresh();
   };
 
-  const form = h(
-    "form",
-    {
-      class: "settings-form mcp-form",
-      onsubmit: (event: Event) => {
-        event.preventDefault();
-        void submit();
-      },
-    },
+  const structured = h(
+    "div",
+    { class: "settings-form" },
     row("名称", name),
     row("传输方式", transport),
     remote,
     local,
     h("span", { textContent: "适用工具" }),
     h("div", { class: "mcp-targets" }, ...boxes.map((item) => h("label", {}, item.box, targetName[item.target]))),
+  );
+  const instructions = h("textarea", {
+    class: "context-input mcp-agent-input",
+    rows: 10,
+    placeholder: "粘贴安装说明、配置或命令，例如：\ncage-mcp add github -- npx -y @modelcontextprotocol/server-github\n或 README 里的 mcpServers JSON",
+  });
+  const agentPane = h(
+    "div",
+    { class: "settings-form", hidden: true },
+    h("p", {
+      class: "muted",
+      textContent: "由快捷任务里配置的工具按说明安装。添加后是待启用，需要在列表里确认。",
+    }),
+    instructions,
+  );
+  const method = server
+    ? undefined
+    : dropdown("structured", [
+        ["structured", "结构化"],
+        ["agent", "Agent"],
+      ], () => syncMethod());
+  const start = h("button", { type: "button", class: "primary", textContent: "开始添加", hidden: true, onclick: () => submitAgent() });
+  function syncMethod(): void {
+    const agent = method?.value === "agent";
+    structured.hidden = agent;
+    agentPane.hidden = !agent;
+    save.hidden = agent;
+    start.hidden = !agent;
+    error.textContent = "";
+    if (agent) instructions.focus();
+    else name.focus();
+  }
+  const submitAgent = () => {
+    if (!instructions.value.trim()) {
+      error.textContent = "请填写安装说明";
+      return;
+    }
+    close();
+    startMcpInstall(instructions.value);
+  };
+  const form = h(
+    "form",
+    {
+      class: "settings-form mcp-form",
+      onsubmit: (event: Event) => {
+        event.preventDefault();
+        if (method?.value === "agent") submitAgent();
+        else void submit();
+      },
+    },
+    method && row("添加方式", method),
+    structured,
+    !server && agentPane,
     error,
   );
   const close = dialog(server ? "编辑 MCP 服务" : "添加 MCP 服务", form, [
     h("button", { type: "button", textContent: "取消", onclick: () => close() }),
     save,
+    ...(server ? [] : [start]),
   ]);
   document.querySelector(".dialog")?.classList.add("mcp-dialog");
   if (!server) name.focus();
@@ -262,7 +310,7 @@ export function mcpTab(status: Status): HTMLElement {
     { class: "settings-form settings-section" },
     heading(
       "MCP 服务",
-      "cagee 把这里启用的服务写进虚拟机里 Claude Code、Codex、Cursor 和 Grok 的配置，新开的会话生效；你在虚拟机里自己添加的服务保持原样。流量经过检查网关，只能连公网地址或虚拟机内的 127.0.0.1。密钥保存在本机数据库和虚拟机的工具配置里，虚拟机里的 agent 读得到。会话里的 agent 可以用 cage-mcp add 安装服务，需要在这里启用后才生效。Codex 不支持 SSE。",
+      "cagee 把这里启用的服务写进虚拟机里 Claude Code、Codex、Cursor 和 Grok 的配置，新开的会话生效；你在虚拟机里自己添加的服务保持原样。流量经过检查网关，只能连公网地址或虚拟机内的 127.0.0.1。密钥保存在本机数据库和虚拟机的工具配置里，虚拟机里的 agent 读得到。添加时可以填表，也可以选 Agent 方式并粘贴安装说明。会话里的 agent 可以用 cage-mcp add 安装服务，需要在这里启用后才生效。Codex 不支持 SSE。",
     ),
     ...servers.map(serverRow),
     !servers.length && h("p", { class: "muted", textContent: "还没有 MCP 服务" }),

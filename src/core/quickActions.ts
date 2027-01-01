@@ -177,10 +177,15 @@ export function quickTaskOf(action: QuickAction): QuickTask {
   return action === "push" ? "commit" : action;
 }
 
-/** 会话实际用的工具与配置一致时用配置的模型；额度用完换工具接手时用那个工具的低档模型。 */
-export function actionFlags(_action: QuickAction, agent: Agent, setting: QuickTaskSetting): string[] {
+/** 内置任务用的模型和免确认参数。会话工具与配置一致时用配置的模型，否则用该工具的低档模型。 */
+export function builtinFlags(agent: Agent, setting: QuickTaskSetting): string[] {
   const model = setting.agent === agent ? setting.model : LOW_MODEL[agent];
   return [...(model ? ["--model", model] : []), ...PERMISSION_FLAGS[agent]];
+}
+
+/** 会话实际用的工具与配置一致时用配置的模型；额度用完换工具接手时用那个工具的低档模型。 */
+export function actionFlags(_action: QuickAction, agent: Agent, setting: QuickTaskSetting): string[] {
+  return builtinFlags(agent, setting);
 }
 
 /** 脚本失败后：script 只修脚本；ask 先问我；resolve 由 agent 解决问题直到部署成功。 */

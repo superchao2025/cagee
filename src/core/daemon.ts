@@ -59,6 +59,9 @@ import {
   loadMcp,
   maskMcp,
   MCP_DOCUMENT,
+  MCP_INSTALL_TITLE,
+  mcpInstallError,
+  mcpInstallPrompt,
   mcpPayload,
   readMcpInput,
   removeServer,
@@ -73,6 +76,7 @@ import { PortForwarder, type PortForwarderLike } from "./ports";
 import {
   actionFlags,
   actionPrompt,
+  builtinFlags,
   cleanSerials,
   GIT_TASKS,
   isDeployAction,
@@ -184,6 +188,8 @@ export interface SessionRequest {
   action?: QuickAction;
   /** 部署对话框里选的目标。 */
   target?: DeployTarget;
+  /** 设置页 Agent 方式添加 MCP：用户粘贴的安装说明。 */
+  mcpInstall?: string;
 }
 
 export interface Run {
@@ -1441,7 +1447,11 @@ export class Daemon extends EventEmitter {
     const { handoff } = options;
     const record = this.sessions.get(options.sessionId);
     const cli = this.sessionCli(request, record);
-    const args = record?.action ? [...actionFlags(record.action, record.agent, this.config.quickTasks), ...request.args] : request.args;
+    const args = record?.action
+      ? [...actionFlags(record.action, record.agent, this.config.quickTasks), ...request.args]
+      : record?.mcpInstall
+        ? [...builtinFlags(record.agent, this.config.quickTasks), ...request.args]
+        : request.args;
     const extra = [
       "--session", options.sessionId,
       "--run", runId,
@@ -1535,6 +1545,7 @@ export class Daemon extends EventEmitter {
           title: from.title,
           // 换工具接手后仍归在“内置 Agent”，并沿用低档模型。
           ...(from.action ? { action: from.action, titleLocked: true } : {}),
+          ...(from.mcpInstall ? { mcpInstall: true, titleLocked: true } : {}),
           accountId: account.id,
           chainId,
           receivedHandoff: true,
@@ -1643,6 +1654,11 @@ export class Daemon extends EventEmitter {
     if (request.cli === "grok" && request.agent !== "cursor") throw new Error("Grok 会话使用 Cursor 账号");
     if (request.action && !isQuickAction(request.action)) throw new Error("快捷操作无效");
     if (isDeployAction(request.action) && !this.config.hostBridge.hostBuild) throw new Error("部署需要先开启“在 Mac 上编译和安装”");
+    if (request.mcpInstall !== undefined) {
+      if (request.action) throw new Error("快捷操作和 MCP 安装不能同时进行");
+      const error = mcpInstallError(request.mcpInstall);
+      if (error) throw new Error(error);
+    }
     const promptOptions = this.promptOptions(request);
     await this.serial(() => this.syncAccountTargets());
     this.requireOpen(request.agent);
@@ -1723,6 +1739,7 @@ export class Daemon extends EventEmitter {
     }
     const { action } = request;
     if (action) args = [actionPrompt(action, this.config.hostBridge.hostBuild, promptOptions)];
+    else if (request.mcpInstall) args = [mcpInstallPrompt(request.mcpInstall)];
     transaction(() => {
       this.accounts.use(account.id);
       this.sessions.add({
@@ -1730,8 +1747,9 @@ export class Daemon extends EventEmitter {
         agent: request.agent,
         cli: this.sessionCli(request),
         cwd,
-        title: action ? sessionTitle(action) : "",
+        title: action ? sessionTitle(action) : request.mcpInstall ? MCP_INSTALL_TITLE : "",
         ...(action ? { action, titleLocked: true } : {}),
+        ...(request.mcpInstall ? { mcpInstall: true, titleLocked: true } : {}),
         accountId: account.id,
         chainId: chain,
       });

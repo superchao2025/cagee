@@ -318,9 +318,10 @@ function pendingRow(session: Status["sessions"][number]): HTMLElement {
   });
 }
 
-/** 快捷按钮开的会话归到“内置 Agent”。重启恢复的终端没带 action，从会话记录里取。 */
+/** 快捷按钮或 MCP 安装开的会话归到“内置 Agent”。重启恢复的终端没带标记，从会话记录里取。 */
 function isBuiltin(info: TerminalInfo): boolean {
-  return !!(info.action ?? state.status?.sessions.find((item) => item.id === info.sessionId)?.action);
+  const record = state.status?.sessions.find((item) => item.id === info.sessionId);
+  return !!(info.action ?? record?.action ?? record?.mcpInstall);
 }
 
 /** 选中该项目的会话后才展示“内置 Agent”。 */
@@ -415,9 +416,9 @@ function project(dir: string, depth = 0): HTMLElement {
   const open = !collapsed.has(dir);
   const live = state.terminals.filter((t) => t.kind === "session" && inside(t.cwd, dir));
   const pending = state.status ? pendingSessions(state.status, dir) : [];
-  const rows = [...live.filter((t) => !isBuiltin(t)).map(liveRow), ...pending.filter((s) => !s.action).map(pendingRow)];
+  const rows = [...live.filter((t) => !isBuiltin(t)).map(liveRow), ...pending.filter((s) => !s.action && !s.mcpInstall).map(pendingRow)];
   const builtinLive = live.filter(isBuiltin);
-  const builtinPending = pending.filter((s) => s.action);
+  const builtinPending = pending.filter((s) => s.action || s.mcpInstall);
   const builtin = builtinGroup(dir, builtinLive, builtinPending);
   const trash = trashGroup(dir);
   const label = projectDisplayName(currentTree(), dir);

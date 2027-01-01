@@ -9,7 +9,8 @@ import { runSessionLoop, type Api, type LimitDecision } from "../core/sessionLoo
 import { AUTO_RESUME_PROMPT } from "../guest/common";
 import { quote, sshArgs, sshExec } from "../core/vm/ssh";
 import { extractLoginCode, extractLoginUrl, loginPageReady, readBrowserPage, waitingForLoginCode } from "./loginAssist";
-import { cleanTitle, oscTitles, screenBusy, screenIdle, titleBusy } from "./sessionTitle";
+import { SessionScreen } from "./sessionScreen";
+import { cleanTitle, sessionWorking } from "./sessionTitle";
 
 export interface TerminalRequest {
   kind: "session" | "login";
@@ -26,6 +27,8 @@ export interface TerminalRequest {
   action?: QuickAction;
   /** 部署到服务端的目标。 */
   target?: DeployTarget;
+  /** 设置页用 Agent 方式添加 MCP 时，用户粘贴的安装说明。 */
+  mcpInstall?: string;
   /** 按确认框的选择接手，作为本次启动。 */
   continue?: ContinueRequest;
   /** 重启后接着等额度恢复，不重新启动 CLI。 */
@@ -65,16 +68,16 @@ export interface TerminalInfo {
 interface Terminal {
   info: TerminalInfo;
   output: string;
-  /** 未拼完的 OSC 标题，避免转义序列被拆到两次输出里。 */
-  osc: string;
+  /** 会话画面，用来判断是否正在执行。 */
+  screen?: SessionScreen;
   cols: number;
   rows: number;
   pty?: pty.IPty;
   decide?: (decision: LimitDecision) => void;
   closed: boolean;
   idleTimer?: ReturnType<typeof setTimeout>;
-  /** 最近一条标题已经能判断忙碌或空闲。 */
-  titleKnown: boolean;
+  /** 已经看不到执行中的标记，正在等确认后判为空闲。 */
+  settling: boolean;
   /** 正在把会话切到新账号，当前循环应立刻退出。 */
   rebinding: boolean;
   abortWait?: () => void;
@@ -98,6 +101,10 @@ const AUTO_RESUME_LIMIT = 3;
 const AUTO_RESUME_WAIT_MS = 10 * 60_000;
 /** 回合结束后稍等再读运行状态，让 hook 先写完。 */
 const INTERRUPT_CHECK_MS = 2_000;
+/** 执行中的 CLI 会一直刷新转圈和计时；这么久没有任何输出就不可能还在执行。 */
+const QUIET_MS = 10_000;
+/** 重绘到一半时状态行可能暂时缺失，稍等再判为空闲。 */
+const SETTLE_MS = 1_000;
 
 /** 按键之后输入框里是否还有没提交的内容。 */
 export function draftAfter(draft: boolean, data: string): boolean {
@@ -171,11 +178,10 @@ export class Terminals {
     const item: Terminal = {
       info,
       output: "",
-      osc: "",
       cols: request.cols,
       rows: request.rows,
       closed: false,
-      titleKnown: false,
+      settling: false,
       rebinding: false,
       runId: "",
       draft: false,
@@ -203,6 +209,7 @@ export class Terminals {
     item.cols = cols;
     item.rows = rows;
     item.pty?.resize(cols, rows);
+    item.screen?.resize(cols, rows);
   }
 
   decide(id: string, decision: LimitDecision): void {
@@ -344,14 +351,18 @@ export class Terminals {
         env: { PATH: "/usr/bin:/bin", HOME: process.env.HOME ?? "", TERM: "xterm-256color" },
       });
       item.pty = child;
-      item.osc = "";
-      item.titleKnown = false;
+      const screen = item.info.kind === "session" ? new SessionScreen(item.cols, item.rows) : undefined;
+      item.screen = screen;
       item.draft = false;
       this.setBusy(item, false);
       child.onData((data) => {
-        this.readTitle(item, data);
         this.write(item, data);
-        this.syncBusy(item);
+        screen?.write(data, () => {
+          // 解析完成时这个进程可能已经退出或被替换。
+          if (item.closed || item.pty !== child) return;
+          this.readTitle(item, screen.title);
+          this.syncBusy(item, screen);
+        });
       });
       child.onExit(({ exitCode }) => {
         item.pty = undefined;
@@ -361,43 +372,28 @@ export class Terminals {
     });
   }
 
-  /** CLI 用 OSC 0/2 把会话摘要写进终端标题；前缀符号表示忙碌或空闲。 */
-  private readTitle(item: Terminal, data: string): void {
-    if (item.info.kind !== "session") return;
-    item.osc = `${item.osc}${data}`.slice(-8000);
-    const raw = oscTitles(item.osc).at(-1);
-    if (raw === undefined) return;
-    if (titleBusy(raw) !== undefined) item.titleKnown = true;
+  /** CLI 用终端标题写会话摘要；前缀符号表示忙碌或空闲。 */
+  private readTitle(item: Terminal, raw: string): void {
     const title = cleanTitle(raw);
-    if (!title || /^(claude( code)?|cursor( agent)?|codex)$/i.test(title) || title === item.info.title) return;
+    if (!title || /^(claude( code)?|cursor( agent)?|codex)$|action required/i.test(title) || title === item.info.title) return;
     item.info.title = title.slice(0, 80);
     this.changed();
   }
 
-  /** 标题空闲但屏幕仍显示后台任务时，会话列表继续显示 loading。 */
-  private syncBusy(item: Terminal): void {
-    if (item.info.kind !== "session" || !item.info.running) return;
-    const raw = oscTitles(item.osc).at(-1);
-    const titled = raw === undefined ? undefined : titleBusy(raw);
-    const watchScreen = item.info.agent === "cursor" || item.info.agent === "codex";
-    const screen = watchScreen && screenBusy(item.output);
-    const idleScreen = watchScreen && screenIdle(item.output);
-    if (screen || titled === true) {
-      this.clearIdle(item);
+  private syncBusy(item: Terminal, screen: SessionScreen): void {
+    if (!item.info.running) return;
+    if (sessionWorking(item.info.agent, screen.title, screen.lines())) {
+      this.idleAfter(item, QUIET_MS);
       this.setBusy(item, true);
-      return;
+    } else if (item.info.busy && !item.settling) {
+      this.idleAfter(item, SETTLE_MS);
+      item.settling = true;
     }
-    if (idleScreen || titled === false) {
-      this.clearIdle(item);
-      this.setBusy(item, false);
-      return;
-    }
-    if (!watchScreen || item.titleKnown) return;
-    this.setBusy(item, true);
+  }
+
+  private idleAfter(item: Terminal, ms: number): void {
     this.clearIdle(item);
-    item.idleTimer = setTimeout(() => {
-      if (!screenBusy(item.output)) this.setBusy(item, false);
-    }, 2_000);
+    item.idleTimer = setTimeout(() => this.setBusy(item, false), ms);
   }
 
   private setBusy(item: Terminal, busy: boolean): void {
@@ -440,6 +436,7 @@ export class Terminals {
   }
 
   private clearIdle(item: Terminal): void {
+    item.settling = false;
     if (!item.idleTimer) return;
     clearTimeout(item.idleTimer);
     item.idleTimer = undefined;
@@ -580,7 +577,17 @@ export class Terminals {
     }
     return runSessionLoop(
       this.api,
-      { agent: request.agent, cli: request.cli, cwd: request.cwd ?? "", args: [], resume: request.resume, from: request.from, action: request.action, target: request.target },
+      {
+        agent: request.agent,
+        cli: request.cli,
+        cwd: request.cwd ?? "",
+        args: [],
+        resume: request.resume,
+        from: request.from,
+        action: request.action,
+        target: request.target,
+        mcpInstall: request.mcpInstall,
+      },
       {
         owner: "desktop",
         exec: (run: Run) => {

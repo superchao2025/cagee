@@ -1098,6 +1098,9 @@ pre {
   max-height: calc(100vh - 48px);
   overflow-y: auto;
 }
+.mcp-agent-input {
+  min-height: 180px;
+}
 .mcp-targets {
   display: flex;
   flex-wrap: wrap;

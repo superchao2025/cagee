@@ -978,7 +978,7 @@ function settingsActions(tab: SettingsTab): HTMLElement[] {
     actions.push(button("添加依赖目录", () => void addDependency()));
     actions.push(button("添加本机常见缓存", () => void addCommonDependencies(), { class: "primary" }));
   }
-  if (tab === "mcp") actions.push(button("添加 MCP 服务", () => openMcpForm(), { class: "primary" }));
+  if (tab === "mcp") actions.push(iconButton("plus", "添加 MCP 服务", () => openMcpForm()));
   if (tab === "devices") {
     actions.push(
       button(

@@ -238,6 +238,36 @@ export function resumeEndedSession(info: TerminalInfo): void {
     .catch((err: Error) => toast(err.message));
 }
 
+/** 设置页用 Agent 方式添加 MCP：在第一个项目里开内置会话，按用户粘贴的说明安装。 */
+export function startMcpInstall(text: string): void {
+  const status = state.status;
+  if (!status) {
+    toast("守护进程未连接");
+    return;
+  }
+  const cwd = status.config.workspaces[0];
+  if (!cwd) {
+    toast("请先添加项目目录，Agent 需要在项目里执行安装");
+    show("settings", { settingsTab: "projects" });
+    return;
+  }
+  const preferred = status.config.quickTasks.agent;
+  const agent = hasLogin(preferred) ? preferred : (["claude", "codex", "cursor"] as Agent[]).find((item) => hasLogin(item));
+  if (!agent) {
+    toast("需要至少一个已登录的工具账号，请先添加并登录");
+    show("settings", { settingsTab: preferred });
+    return;
+  }
+  if (!requireOpen(agent)) return;
+  void openTerminal({
+    kind: "session",
+    agent,
+    cli: agent === "cursor" ? "cursor" : undefined,
+    cwd,
+    mcpInstall: text,
+  });
+}
+
 export function openSession(agent: Agent, cwd: string, resume?: string, from?: string, cli?: SessionCli): void {
   if (!requireOpen(agent)) return;
   const record = resume ? state.status?.sessions.find((item) => item.id === resume) : undefined;

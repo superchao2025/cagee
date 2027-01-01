@@ -79,6 +79,7 @@ export function createApi(daemon: Daemon, shutdown: () => Promise<void>): http.S
         owner: body.owner === "cli" ? "cli" : "desktop",
         cli: body.cli === "grok" ? "grok" : body.cli === "cursor" ? "cursor" : undefined,
         action: isQuickAction(body.action) ? body.action : undefined,
+        mcpInstall: typeof body.mcpInstall === "string" ? body.mcpInstall : undefined,
         target: body.target
           ? {
               envId: String(body.target.envId ?? ""),
