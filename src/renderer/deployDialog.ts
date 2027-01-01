@@ -63,9 +63,9 @@ function appPicker(cwd: string, apps: DeployApp[], onchange: (app: DeployApp) =>
   return h("div", { class: "field" }, h("span", { textContent: "应用" }), select);
 }
 
-/** 主机总能选；移动端目标按应用里有的工程列出。 */
+/** 只列应用有的平台：纯 Android / iOS 工程不能部署到主机。 */
 const targetsOf = (app: DeployApp): DeviceAction[] =>
-  DEVICE_ACTIONS.filter((action) => action === "deploy-mac" || (action.startsWith("deploy-android") ? app.android : app.ios));
+  DEVICE_ACTIONS.filter((action) => (action === "deploy-mac" ? app.mac : action.startsWith("deploy-android") ? app.android : app.ios));
 
 interface Target {
   icon: IconName;

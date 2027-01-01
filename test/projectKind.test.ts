@@ -24,6 +24,7 @@ describe("可部署应用识别", () => {
       project({
         "app/pubspec.yaml": "dependencies:\n  flutter:\n    sdk: flutter\n",
         "app/lib/main.dart": "",
+        "app/android/app/build.gradle": "",
         "app/android/app/src/main/AndroidManifest.xml": LAUNCHER,
         "app/ios/Runner.xcodeproj/project.pbxproj": XCODE_IOS,
         "service/pom.xml": "<artifactId>spring-boot-starter-web</artifactId>",
@@ -37,7 +38,7 @@ describe("可部署应用识别", () => {
         "web/node_modules/x/Dockerfile": "",
       }),
     );
-    expect(apps.map(flags)).toEqual(["app android ios mac", "service server", "web server"]);
+    expect(apps.map(flags)).toEqual(["app android ios", "service server", "web server"]);
     expect(apps.map((app) => app.profiles)).toEqual([[], ["dev", "prod"], ["staging"]]);
   });
 
@@ -73,18 +74,40 @@ describe("可部署应用识别", () => {
     expect(detectApps(project({ "package.json": '{"devDependencies":{"electron":"1"}}' })).map(flags)).toEqual([" mac"]);
   });
 
-  it("跨平台框架的工程 Mac、Android、iOS 都能选，原生目录归到它", () => {
-    for (const name of ["@tauri-apps/cli", "expo"]) {
-      expect(detectApps(project({ "package.json": `{"devDependencies":{"${name}":"1"}}` })).map(flags)).toEqual([" android ios mac"]);
-    }
-    const apps = detectApps(
-      project({
+  it("跨平台工程只列实际有的平台，还没有原生工程时按框架支持的来", () => {
+    const only = (files: Record<string, string>) => detectApps(project(files)).map(flags);
+    expect(only({ "package.json": '{"dependencies":{"expo":"1"}}' })).toEqual([" android ios"]);
+    expect(only({ "package.json": '{"devDependencies":{"@tauri-apps/cli":"1"}}' })).toEqual([" mac"]);
+    const flutter = { "pubspec.yaml": "sdk: flutter", "lib/main.dart": "" };
+    expect(only({ ...flutter, "macos/Runner.xcodeproj/project.pbxproj": 'productType = "com.apple.product-type.application"; SDKROOT = macosx;' })).toEqual([" mac"]);
+    expect(
+      only({
         "package.json": '{"workspaces":["apps/*"],"devDependencies":{"react-native":"1"}}',
         "apps/mobile/package.json": '{"dependencies":{"react-native":"1"}}',
+        "apps/mobile/android/app/build.gradle": "",
         "apps/mobile/android/app/src/main/AndroidManifest.xml": LAUNCHER,
         "packages/ui/pubspec.yaml": "sdk: flutter",
       }),
+    ).toEqual(["apps/mobile android"]);
+  });
+
+  it("同一个工程的两端合成一项，纯移动端不能部署到主机", () => {
+    const apps = detectApps(
+      project({
+        "next/settings.gradle.kts": "",
+        "next/androidApp/build.gradle.kts": "alias(libs.plugins.androidApplication)",
+        "next/shared/build.gradle.kts": "implementation(libs.ktor.server.cio)",
+        "next/iosApp/iosApp.xcodeproj/project.pbxproj": `${XCODE_IOS} MACOSX_DEPLOYMENT_TARGET = 14.0;`,
+        "desk/settings.gradle.kts": "",
+        "desk/composeApp/build.gradle.kts": "alias(libs.plugins.androidApplication)\ncompose.desktop {",
+        "desk/server/build.gradle.kts": "plugins {\n    application\n}\nimplementation(libs.ktor.server.netty)",
+        "native/android/build.gradle": "plugins { id 'com.android.application' }",
+        "native/ios/App.xcodeproj/project.pbxproj": XCODE_IOS,
+        "next/spike/demo/build.gradle": "plugins { id 'com.android.application' }",
+        "decompiled/resources/AndroidManifest.xml": LAUNCHER,
+        "sdk/Example/App.xcodeproj/project.pbxproj": XCODE_IOS,
+      }),
     );
-    expect(apps.map(flags)).toEqual(["apps/mobile android ios mac"]);
+    expect(apps.map(flags)).toEqual(["desk android mac", "desk/server server", "native android ios", "next android ios"]);
   });
 });
