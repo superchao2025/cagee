@@ -20,6 +20,7 @@ import {
   isAppDir,
   isDeployAction,
   isQuickAction,
+  k8sStageOf,
   listedK8sEnvs,
   LOW_MODEL,
   promptError,
@@ -93,11 +94,13 @@ describe("快捷操作的启动参数", () => {
 
   it("部署环境按类型和名称排列，同一类型可以有多套", () => {
     const env = (name: string, stage: string) => ({ id: name, name, stage, kubeconfig: "/k/config", context: "", namespace: "", profile: "", projectProfiles: {} });
-    expect(listedK8sEnvs([env("线上-主站", "线上"), env("测试-华东", "测试"), env("测试-华北", "测试")]).map((item) => item.name)).toEqual([
+    expect(listedK8sEnvs([env("生产-主站", "生产"), env("测试-华东", "测试"), env("测试-华北", "测试")]).map((item) => item.name)).toEqual([
       "测试-华北",
       "测试-华东",
-      "线上-主站",
+      "生产-主站",
     ]);
+    expect(k8sStageOf({ name: "线上-主站", stage: "线上" })).toBe("生产");
+    expect(k8sStageOf({ name: "线上" })).toBe("生产");
   });
 
   it("改过的提示词优先，部署环境的信息接在后面", () => {

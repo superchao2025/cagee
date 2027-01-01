@@ -72,7 +72,7 @@ export function k8sEnvCard(status: Status): HTMLElement {
     { class: "settings-form quick-section" },
     heading(
       "部署环境（k8s）",
-      "“启动与部署 → 部署到服务端”对话框里可选的环境。每套配置有自己的名称，并选择测试、预发、生产或线上；同一类型可以添加多套。kubeconfig 只记文件路径，kubectl 在 Mac 上执行，内容不进虚拟机。项目有多套 profile 时，在部署对话框里选择，并按项目记住。",
+      "“启动与部署 → 部署到服务端”对话框里可选的环境。每套配置有自己的名称，并选择测试、预发或生产；同一类型可以添加多套。kubeconfig 只记文件路径，kubectl 在 Mac 上执行，内容不进虚拟机。项目有多套 profile 时，在部署对话框里选择，并按项目记住。",
     ),
     ...envs.map((env) =>
       h(

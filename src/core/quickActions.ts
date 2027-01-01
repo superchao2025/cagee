@@ -35,20 +35,29 @@ export interface K8sEnv {
   profile: string;
   /** 个别项目用别的 profile 时按项目目录记住。 */
   projectProfiles: Record<string, string>;
-  /** 环境类型：测试、预发、生产、线上。同一类型可以有多套配置。 */
+  /** 环境类型：测试、预发、生产。同一类型可以有多套配置。 */
   stage: string;
 }
 
-/** 添加 k8s 配置时可选的环境类型，部署列表也按这个顺序。 */
-export const K8S_STAGES = ["测试", "预发", "生产", "线上"] as const;
+/** 添加 k8s 配置时可选的环境类型，部署列表也按这个顺序。生产和线上是同一类。 */
+export const K8S_STAGES = ["测试", "预发", "生产"] as const;
 export type K8sStage = (typeof K8S_STAGES)[number];
 
 export const isK8sStage = (value: string): value is K8sStage => (K8S_STAGES as readonly string[]).includes(value);
 
+/** 旧配置里的“线上”当作生产。 */
+function stageAlias(value: string): string {
+  return value === "线上" ? "生产" : value;
+}
+
 /** 旧配置没有环境类型时，名称正好是类型就用名称，否则当作测试。 */
 export function k8sStageOf(env: { name: string; stage?: string }): K8sStage {
-  if (env.stage && isK8sStage(env.stage)) return env.stage;
-  if (isK8sStage(env.name)) return env.name;
+  if (env.stage) {
+    const stage = stageAlias(env.stage);
+    if (isK8sStage(stage)) return stage;
+  }
+  const named = stageAlias(env.name);
+  if (isK8sStage(named)) return named;
   return "测试";
 }
 
