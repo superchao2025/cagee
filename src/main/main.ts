@@ -17,7 +17,7 @@ import {
   renameWorkspacePath,
   resolveWorkspacePath,
 } from "../core/files";
-import { gitBranches, gitPull, gitRepos, gitSwitch } from "../core/git";
+import { gitBranches, gitInit, gitInitDefaults, gitPull, gitRepos, gitSwitch, type GitInitOptions } from "../core/git";
 import { detectProject } from "../core/projectKind";
 import { listRealDevices } from "../core/realDevices";
 import { paths } from "../core/paths";
@@ -145,6 +145,19 @@ function registerIpc(): void {
   ipcMain.handle("git-repos", async (_event, dir: string) => gitRepos(String(dir ?? ""), await workspaceRoots()));
   ipcMain.handle("git-branches", async (_event, repo: string) => gitBranches(String(repo ?? ""), await workspaceRoots()));
   ipcMain.handle("git-switch", async (_event, repo: string, branch: string) => gitSwitch(String(repo ?? ""), String(branch ?? ""), await workspaceRoots()));
+  ipcMain.handle("git-init-defaults", () => gitInitDefaults());
+  ipcMain.handle("git-init", async (_event, dir: string, options: GitInitOptions) =>
+    gitInit(
+      String(dir ?? ""),
+      {
+        branch: String(options?.branch ?? ""),
+        remote: String(options?.remote ?? ""),
+        userName: String(options?.userName ?? ""),
+        userEmail: String(options?.userEmail ?? ""),
+      },
+      await workspaceRoots(),
+    ),
+  );
   ipcMain.handle("git-pull", async (_event, repo: string) => gitPull(String(repo ?? ""), await workspaceRoots()));
   ipcMain.handle("project-kind", async (_event, dir: string) =>
     detectProject(resolveWorkspacePath(String(dir ?? ""), await workspaceRoots())),

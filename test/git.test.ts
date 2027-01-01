@@ -2,7 +2,7 @@ import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
-import { gitBranches, gitPull, gitRepos, gitSwitch, parseStatus } from "../src/core/git";
+import { gitBranches, gitInit, gitPull, gitRepos, gitSwitch, parseStatus } from "../src/core/git";
 import { tempDir } from "./helpers";
 
 const sh = (cwd: string, ...args: string[]) => execFileSync("git", ["-C", cwd, ...args], { stdio: "pipe", encoding: "utf8" });
@@ -77,6 +77,22 @@ describe("git 面板", () => {
     commit(mine, "a.txt", "3\n");
     const pulled = await gitPull(mine, [root]);
     expect(pulled).toMatchObject({ operation: "merge", conflicts: ["a.txt"] });
+  });
+
+  it("初始化仓库时设置分支、远程和提交者，不提交文件", async () => {
+    const project = fs.realpathSync(tempDir("init-"));
+    fs.writeFileSync(path.join(project, "a.txt"), "1\n");
+    const options = { branch: "trunk", remote: "git@example.com:org/repo.git", userName: "Init Tester", userEmail: "init@example.com" };
+    await expect(gitInit(project, { ...options, branch: "-x" }, [project])).rejects.toThrow(/分支名无效/);
+    await expect(gitInit(project, { ...options, remote: "ext::sh -c id" }, [project])).rejects.toThrow(/远程仓库地址无效/);
+    await expect(gitInit(project, { ...options, remote: "ext::id" }, [project])).rejects.toThrow(/远程仓库地址无效/);
+    expect(await gitRepos(project, [project])).toEqual([]);
+
+    await gitInit(project, options, [project]);
+    expect((await gitRepos(project, [project]))[0]).toMatchObject({ branch: "trunk", changed: 1 });
+    expect(sh(project, "remote", "get-url", "origin").trim()).toBe(options.remote);
+    expect(sh(project, "config", "user.email").trim()).toBe(options.userEmail);
+    await expect(gitInit(project, options, [project])).rejects.toThrow(/已经有 \.git/);
   });
 
   it("项目目录不是仓库时列出子目录里的仓库", async () => {

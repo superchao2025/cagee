@@ -23,6 +23,8 @@ interface CageBridge {
     branches(repo: string): Promise<import("../core/git").GitBranch[]>;
     switch(repo: string, branch: string): Promise<void>;
     pull(repo: string): Promise<import("../core/git").GitRepo>;
+    initDefaults(): Promise<import("../core/git").GitInitOptions>;
+    init(dir: string, options: import("../core/git").GitInitOptions): Promise<void>;
   };
   projectKind(dir: string): Promise<import("../core/projectKind").ProjectKind>;
   realDevices(platform: import("../core/realDevices").DevicePlatform): Promise<import("../core/realDevices").RealDevice[]>;

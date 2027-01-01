@@ -21,6 +21,8 @@ contextBridge.exposeInMainWorld("cage", {
     branches: (repo: string) => ipcRenderer.invoke("git-branches", repo),
     switch: (repo: string, branch: string) => ipcRenderer.invoke("git-switch", repo, branch),
     pull: (repo: string) => ipcRenderer.invoke("git-pull", repo),
+    initDefaults: () => ipcRenderer.invoke("git-init-defaults"),
+    init: (dir: string, options: unknown) => ipcRenderer.invoke("git-init", dir, options),
   },
   projectKind: (dir: string) => ipcRenderer.invoke("project-kind", dir),
   realDevices: (platform: string) => ipcRenderer.invoke("real-devices", platform),

@@ -48,10 +48,10 @@ import { openContinueDialog } from "./terminalView";
 
 const collapsed = new Set<string>(JSON.parse(localStorage.getItem("collapsed") ?? "[]") as string[]);
 const collapsedGroups = new Set<string>(JSON.parse(localStorage.getItem("collapsedGroups") ?? "[]") as string[]);
-/** 收起了“内置 Agent”列表的项目。 */
-const builtinClosed = new Set<string>();
-/** 收起了回收站列表的项目。 */
-const trashClosed = new Set<string>();
+/** 展开了“内置 Agent”列表的项目。默认只显示文件夹。 */
+const builtinOpen = new Set<string>();
+/** 展开了回收站列表的项目。默认只显示文件夹。 */
+const trashOpen = new Set<string>();
 
 /** 当前选中会话所属的项目；没有选中会话时不展示回收站和内置 Agent。 */
 function selectedProject(): string | undefined {
@@ -328,20 +328,24 @@ function builtinGroup(dir: string, live: TerminalInfo[], pending: Status["sessio
   if (selectedProject() !== dir) return [];
   const count = live.length + pending.length;
   if (!count) return [];
-  const open = !builtinClosed.has(dir);
+  const open = builtinOpen.has(dir);
+  const warn = live.some((t) => t.limit || t.limitWait);
+  const busy = live.some((t) => t.busy);
+  const current = state.view === "terminal" && live.some((t) => t.id === state.terminalId);
   const head = h(
     "div",
     {
-      class: "row builtin",
+      class: !open && current ? "row builtin active" : "row builtin",
       title: "快捷按钮开的会话",
       onclick: () => {
-        if (open) builtinClosed.add(dir);
-        else builtinClosed.delete(dir);
+        if (open) builtinOpen.delete(dir);
+        else builtinOpen.add(dir);
         changed();
       },
     },
     h("span", { class: open ? "tree-twist open" : "tree-twist" }, icon("chevron")),
     h("span", { class: "label", textContent: "内置 Agent" }),
+    !open && warn ? h("span", { class: "dot warn" }) : !open && busy && h("span", { class: "spinner", title: "正在执行" }),
     h("span", { class: "meta", textContent: String(count) }),
   );
   return open ? [head, h("div", { class: "builtin-list" }, ...live.map(liveRow), ...pending.map(pendingRow))] : [head];
@@ -375,15 +379,15 @@ function trashGroup(dir: string): HTMLElement[] {
   if (selectedProject() !== dir) return [];
   const sessions = state.status ? trashSessions(state.status, dir) : [];
   if (!sessions.length) return [];
-  const open = !trashClosed.has(dir);
+  const open = trashOpen.has(dir);
   const head = h(
     "div",
     {
       class: "row trash",
       title: "已删除的会话",
       onclick: () => {
-        if (open) trashClosed.add(dir);
-        else trashClosed.delete(dir);
+        if (open) trashOpen.delete(dir);
+        else trashOpen.add(dir);
         changed();
       },
     },
@@ -533,7 +537,7 @@ export function renderSidebar(): void {
   const logins = state.terminals.filter((t) => t.kind === "login");
   keyed(
     $("projects"),
-    [status?.config.workspaces, status?.config.projectTree, status?.sessions, state.terminals, state.view, state.terminalId, [...collapsed], [...collapsedGroups], [...builtinClosed], [...trashClosed], filesScope()],
+    [status?.config.workspaces, status?.config.projectTree, status?.sessions, state.terminals, state.view, state.terminalId, [...collapsed], [...collapsedGroups], [...builtinOpen], [...trashOpen], filesScope()],
     () => [
       logins.length > 0 && h("div", { class: "section-label" }, "账号登录"),
       ...logins.map(liveRow),

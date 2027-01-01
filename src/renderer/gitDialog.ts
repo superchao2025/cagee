@@ -43,6 +43,83 @@ function fileRow(file: GitFile): HTMLElement {
   );
 }
 
+/** 填初始化信息的对话框；完成或取消后回到 Git 面板。 */
+function openInitDialog(project: string): void {
+  const input = (placeholder: string) => h("input", { placeholder, disabled: true });
+  const fields = {
+    branch: input("main"),
+    remote: input("git@github.com:org/repo.git，可留空"),
+    userName: input("留空用全局配置"),
+    userEmail: input("留空用全局配置"),
+  };
+  const error = h("div", { class: "git-error" });
+  const back = () => {
+    close();
+    openGitDialog(project);
+  };
+  const submit = async () => {
+    if (confirm.disabled) return;
+    confirm.disabled = true;
+    error.textContent = "";
+    try {
+      await window.cage.git.init(project, {
+        branch: fields.branch.value,
+        remote: fields.remote.value,
+        userName: fields.userName.value,
+        userEmail: fields.userEmail.value,
+      });
+    } catch (err) {
+      error.textContent = message(err);
+      confirm.disabled = false;
+      return;
+    }
+    toast("已初始化 Git 仓库");
+    // 等待期间对话框可能已经被关掉，这时不再弹出面板。
+    if (error.isConnected) back();
+  };
+  const confirm = h("button", { type: "button", class: "primary", textContent: "初始化", disabled: true, onclick: () => void submit() });
+  const field = (label: string, node: HTMLElement) =>
+    h("label", { class: "field" }, h("span", { class: "field-label", textContent: label }), h("span", {}, node));
+
+  const close: () => void = dialog(
+    "初始化 Git 仓库",
+    h(
+      "div",
+      { class: "panel-body" },
+      h("div", { class: "panel-project", textContent: project, title: project }),
+      h(
+        "div",
+        {
+          class: "env-form",
+          onkeydown: (event: KeyboardEvent) => {
+            if (event.key === "Enter" && !event.isComposing) void submit();
+          },
+        },
+        field("初始分支", fields.branch),
+        field("远程仓库", fields.remote),
+        field("提交者姓名", fields.userName),
+        field("提交者邮箱", fields.userEmail),
+        error,
+      ),
+      h("div", { class: "panel-note", textContent: "只创建仓库，不提交文件。之后在 Git 面板里点“提交代码”。" }),
+    ),
+    [h("button", { type: "button", textContent: "取消", onclick: back }), confirm],
+  );
+  document.querySelector(".dialog")?.classList.add("panel-dialog");
+
+  void window.cage.git.initDefaults().then(
+    (defaults) => {
+      for (const key of Object.keys(fields) as (keyof typeof fields)[]) {
+        fields[key].value = defaults[key];
+        fields[key].disabled = false;
+      }
+      confirm.disabled = false;
+      fields.branch.focus();
+    },
+    (err: Error) => (error.textContent = message(err)),
+  );
+}
+
 export function openGitDialog(project: string): void {
   let repos: GitRepo[] | undefined;
   let failure = "";
@@ -236,6 +313,7 @@ export function openGitDialog(project: string): void {
     const blocked = list.some(conflicted) ? "先处理冲突" : list.some((repo) => running.has(repo.path)) ? "等当前操作结束" : "";
     const clean = list.every((repo) => !repo.error && !repo.changed);
     const pushed = clean && list.every((repo) => repo.upstream && !repo.ahead);
+    commit.hidden = push.hidden = !list.length;
     commit.disabled = !list.length || !!blocked || clean;
     commit.title = blocked || (clean ? "没有改动" : "");
     push.disabled = !list.length || !!blocked || pushed;
@@ -245,7 +323,25 @@ export function openGitDialog(project: string): void {
   const body = (): (HTMLElement | false | undefined)[] => {
     if (!repos) return [failure ? h("div", { class: "git-error", textContent: failure }) : empty("clock", "正在读取…")];
     const repo = repos.find((item) => item.path === selected) ?? repos[0];
-    if (!repo) return [empty("info", "这个项目里没有 git 仓库")];
+    if (!repo) {
+      return [
+        h(
+          "div",
+          { class: "git-init" },
+          icon("branch"),
+          h("strong", { textContent: "这个项目还不是 git 仓库" }),
+          h("button", {
+            type: "button",
+            class: "primary",
+            textContent: "初始化 Git",
+            onclick: () => {
+              close();
+              openInitDialog(project);
+            },
+          }),
+        ),
+      ];
+    }
     selected = repo.path;
     const session = gitWorking(project);
     return [

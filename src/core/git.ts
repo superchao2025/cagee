@@ -182,6 +182,42 @@ export async function gitRepos(project: string, workspaces: string[]): Promise<G
   return Promise.all(children.map((name) => inspect(path.join(dir, name), name, roots)));
 }
 
+export interface GitInitOptions {
+  branch: string;
+  /** 下面三项留空表示不设置。 */
+  remote: string;
+  userName: string;
+  userEmail: string;
+}
+
+const globalConfig = (key: string) => optional(os.homedir(), ["config", "--global", "--get", key]);
+
+/** 初始化表单的默认值，取自本机的全局 git 配置。 */
+export async function gitInitDefaults(): Promise<GitInitOptions> {
+  const [branch, userName, userEmail] = await Promise.all(["init.defaultBranch", "user.name", "user.email"].map(globalConfig));
+  return { branch: branch || "main", remote: "", userName: userName!, userEmail: userEmail! };
+}
+
+/** 把项目目录初始化为仓库，只建仓库和配置，不提交文件。 */
+export async function gitInit(project: string, options: GitInitOptions, workspaces: string[]): Promise<void> {
+  const dir = fs.realpathSync(project);
+  if (!workspaceFor(dir, existingWorkspaces(workspaces))) throw new Error("只能访问已添加的项目目录");
+  // lstat 连指向别处的悬空链接也算已存在。
+  if (fs.lstatSync(path.join(dir, ".git"), { throwIfNoEntry: false })) throw new Error("这个目录已经有 .git");
+  const [branch, remote, userName, userEmail] = [options.branch, options.remote, options.userName, options.userEmail].map((value) => value.trim()) as [string, string, string, string];
+  const validBranch = !!branch && !branch.startsWith("-") && (await git(dir, ["check-ref-format", `refs/heads/${branch}`]).then(() => true, () => false));
+  if (!validBranch) throw new Error("分支名无效");
+  // “名称::地址”会调用远程助手程序，例如 ext:: 能执行任意命令。
+  if (remote && (!/^[^-\s\u0000-\u001f][^\s\u0000-\u001f]{0,499}$/.test(remote) || /^[\w+.-]+::/.test(remote))) throw new Error("远程仓库地址无效");
+  if (/[\u0000-\u001f]/.test(userName + userEmail)) throw new Error("姓名和邮箱不能包含控制字符");
+
+  await git(dir, ["-c", "core.hooksPath=/dev/null", "init", "-q", "-b", branch]);
+  if (remote) await git(dir, ["remote", "add", "origin", remote]);
+  for (const [key, value] of [["user.name", userName], ["user.email", userEmail]] as const) {
+    if (value && value !== (await globalConfig(key))) await git(dir, ["config", key, value]);
+  }
+}
+
 /** 本地分支，以及还没有同名本地分支的远程分支；按最近提交排序。 */
 export async function gitBranches(dir: string, workspaces: string[]): Promise<GitBranch[]> {
   const { repo } = await assertSafe(dir, existingWorkspaces(workspaces));
