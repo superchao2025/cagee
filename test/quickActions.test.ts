@@ -106,7 +106,8 @@ describe("快捷操作的启动参数", () => {
     expect(actionPrompt("start", true, options)).toBe("只启动后端");
     const prompt = actionPrompt("deploy-env", true, options);
     expect(prompt.startsWith("按我的流程部署\n")).toBe(true);
-    for (const value of ["staging", "/k/config", "web", "qa"]) expect(prompt).toContain(value);
+    for (const value of ["staging", "/k/config", "qa"]) expect(prompt).toContain(value);
+    expect(prompt).not.toContain("web");
     expect(followUpInput("deploy-env", true, options)).not.toContain("\n");
     expect(promptError("--yolo")).not.toBe("");
     expect(promptError("a\u001bb")).not.toBe("");

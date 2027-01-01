@@ -9,9 +9,6 @@ function envForm(env?: K8sEnv): void {
   const name = input(env?.name ?? "", "如 测试-华东");
   const stage = dropdown(env ? k8sStageOf(env) : "测试", K8S_STAGES.map((item) => [item, item]));
   const kubeconfig = input(env?.kubeconfig ?? "", "kubeconfig 文件的完整路径");
-  const context = input(env?.context ?? "", "留空用文件的当前 context");
-  const namespace = input(env?.namespace ?? "", "留空按项目的部署清单");
-  const profile = input(env?.profile ?? "", "如 prod");
   const pick = h("button", {
     type: "button",
     textContent: "选择",
@@ -29,9 +26,9 @@ function envForm(env?: K8sEnv): void {
       name: name.value.trim(),
       stage: stage.value,
       kubeconfig: kubeconfig.value.trim(),
-      context: context.value.trim(),
-      namespace: namespace.value.trim(),
-      profile: profile.value.trim(),
+      context: "",
+      namespace: "",
+      profile: "",
       projectProfiles: env?.projectProfiles ?? {},
     };
     try {
@@ -54,9 +51,6 @@ function envForm(env?: K8sEnv): void {
       field("名称", name),
       field("环境", stage),
       field("kubeconfig", kubeconfig, pick),
-      field("context", context),
-      field("namespace", namespace),
-      field("应用 profile", profile),
     ),
     [
       h("button", { type: "button", textContent: "取消", onclick: () => close() }),
@@ -78,7 +72,7 @@ export function k8sEnvCard(status: Status): HTMLElement {
     { class: "settings-form quick-section" },
     heading(
       "部署环境（k8s）",
-      "“启动与部署 → 部署到服务端”对话框里可选的环境。每套配置有自己的名称，并选择测试、预发、生产或线上；同一类型可以添加多套。还要填写 kubeconfig 文件路径、context 和 namespace（可留空）、应用 profile。kubectl 在 Mac 上执行，kubeconfig 只记路径，内容不进虚拟机。应用 profile 是项目的运行配置（如 Spring 的 prod）；项目有多套 profile 时，部署前可以改选，按项目记住。",
+      "“启动与部署 → 部署到服务端”对话框里可选的环境。每套配置有自己的名称，并选择测试、预发、生产或线上；同一类型可以添加多套。kubeconfig 只记文件路径，kubectl 在 Mac 上执行，内容不进虚拟机。项目有多套 profile 时，在部署对话框里选择，并按项目记住。",
     ),
     ...envs.map((env) =>
       h(
@@ -88,7 +82,7 @@ export function k8sEnvCard(status: Status): HTMLElement {
           "span",
           { title: env.kubeconfig },
           h("strong", { textContent: env.name }),
-          h("span", { class: "muted", textContent: ` ${[k8sStageOf(env), env.profile, env.namespace, env.kubeconfig].filter(Boolean).join(" · ")}` }),
+          h("span", { class: "muted", textContent: ` ${[k8sStageOf(env), env.kubeconfig].filter(Boolean).join(" · ")}` }),
         ),
         h(
           "span",

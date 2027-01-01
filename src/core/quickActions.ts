@@ -399,8 +399,7 @@ function targetLines({ env, profile }: NonNullable<PromptOptions["target"]>): st
     `环境名：${env.name}`,
     `环境类型：${k8sStageOf(env)}`,
     `kubeconfig：${env.kubeconfig}`,
-    `context：${env.context || "未指定，用 kubeconfig 的当前 context"}`,
-    `namespace：${env.namespace || "未指定，按项目的部署清单"}`,
+    `context 和 namespace 用 kubeconfig 与项目部署清单里的当前值。`,
     `profile：${profile || "未指定，项目有多套 profile 时先问我用哪套"}`,
   ];
 }

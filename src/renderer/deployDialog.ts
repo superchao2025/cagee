@@ -262,7 +262,7 @@ export function chooseEnv(cwd: string, apps: DeployApp[]): Promise<Confirmed | u
         radio.checked = true;
         env = item;
       }
-      const note = [k8sStageOf(item), item.profile && `profile ${item.profile}`, item.namespace, item.context, item.kubeconfig].filter(Boolean).join(" · ");
+      const note = [k8sStageOf(item), item.kubeconfig].filter(Boolean).join(" · ");
       return row("server", item.name, note, radio);
     });
     syncProfile();
