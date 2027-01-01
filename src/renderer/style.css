@@ -2211,7 +2211,8 @@ button.select .icon {
   gap: 8px;
   width: 320px;
 }
-.env-form .field input {
+.env-form .field input,
+.env-form .field .select {
   width: 100%;
   min-width: 0;
 }

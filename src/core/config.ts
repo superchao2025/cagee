@@ -10,6 +10,8 @@ import {
   defaultQuickTask,
   ENV_NAME,
   isQuickAction,
+  isK8sStage,
+  k8sStageOf,
   KUBE_CONTEXT,
   KUBE_NAMESPACE,
   MODEL_NAME,
@@ -266,7 +268,7 @@ export function loadConfig(): Config {
     envModel: saved.envModel ?? base.envModel,
     quickTasks: normalizeQuickTask(saved.quickTasks ?? base.quickTasks),
     quickPrompts: saved.quickPrompts ?? base.quickPrompts,
-    k8sEnvs: saved.k8sEnvs ?? base.k8sEnvs,
+    k8sEnvs: (saved.k8sEnvs ?? base.k8sEnvs).map((env) => ({ ...env, stage: k8sStageOf(env) })),
     handoffOrder: saved.handoffOrder ?? base.handoffOrder,
     // 旧配置的 auto 改为弹框确认。
     switchMode: savedMode === "off" ? "off" : "ask",
@@ -383,6 +385,8 @@ function validateK8sEnvs(envs: K8sEnv[]): void {
     }
     if (typeof env.context !== "string" || !KUBE_CONTEXT.test(env.context)) throw new Error(`环境“${env.name}”的 context 无效`);
     if (typeof env.namespace !== "string" || !KUBE_NAMESPACE.test(env.namespace)) throw new Error(`环境“${env.name}”的 namespace 无效`);
+    if (env.stage && !isK8sStage(env.stage)) throw new Error(`环境“${env.name}”的类型只能是测试、预发、生产或线上`);
+    env.stage = k8sStageOf(env);
     const profiles = [env.profile, ...Object.values(env.projectProfiles ?? {})];
     if (!env.projectProfiles || profiles.some((item) => typeof item !== "string" || !APP_PROFILE.test(item))) {
       throw new Error(`环境“${env.name}”的 profile 无效`);

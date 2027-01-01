@@ -91,13 +91,17 @@ describe("快捷操作的启动参数", () => {
     expect(actionPrompt("resolve", true)).not.toContain(".cagee/scripts");
   });
 
-  it("部署环境按生产、预发、线上排列", () => {
-    const env = (name: string) => ({ id: name, name, kubeconfig: "/k/config", context: "", namespace: "", profile: "", projectProfiles: {} });
-    expect(listedK8sEnvs([env("线上"), env("staging"), env("生产")]).map((item) => item.name)).toEqual(["生产", "线上", "staging"]);
+  it("部署环境按类型和名称排列，同一类型可以有多套", () => {
+    const env = (name: string, stage: string) => ({ id: name, name, stage, kubeconfig: "/k/config", context: "", namespace: "", profile: "", projectProfiles: {} });
+    expect(listedK8sEnvs([env("线上-主站", "线上"), env("测试-华东", "测试"), env("测试-华北", "测试")]).map((item) => item.name)).toEqual([
+      "测试-华北",
+      "测试-华东",
+      "线上-主站",
+    ]);
   });
 
   it("改过的提示词优先，部署环境的信息接在后面", () => {
-    const env = { id: "e1", name: "staging", kubeconfig: "/k/config", context: "", namespace: "web", profile: "qa", projectProfiles: {} };
+    const env = { id: "e1", name: "staging", stage: "测试", kubeconfig: "/k/config", context: "", namespace: "web", profile: "qa", projectProfiles: {} };
     const options = { prompts: { "deploy-env": "按我的流程部署", start: "只启动后端" }, target: { env, profile: "qa" } };
     expect(actionPrompt("start", true, options)).toBe("只启动后端");
     const prompt = actionPrompt("deploy-env", true, options);
@@ -273,7 +277,7 @@ describe("快捷操作会话", () => {
 
     const kubeconfig = path.join(tempDir("kube-"), "config");
     fs.writeFileSync(kubeconfig, "apiVersion: v1\n");
-    const env = { id: "e1", name: "staging", kubeconfig, context: "", namespace: "", profile: "qa", projectProfiles: {} };
+    const env = { id: "e1", name: "staging", stage: "测试", kubeconfig, context: "", namespace: "", profile: "qa", projectProfiles: {} };
     await daemon.updateConfig({ k8sEnvs: [env], quickPrompts: { "deploy-env": "自定义部署" } });
     const run = await deploy("e1");
     expect(argsOf(run).at(-1)).toContain("自定义部署\n本次目标环境：");

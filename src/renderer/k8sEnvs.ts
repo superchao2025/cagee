@@ -1,11 +1,13 @@
-// 设置页：维护生产、预发、线上三套 k8s 部署环境。
+// 设置页：维护可以部署到的 k8s 配置。同一环境类型可以有多套，靠名称区分。
 import type { Status } from "../core/daemon";
-import { isK8sEnvName, K8S_ENV_NAMES, listedK8sEnvs, type K8sEnv } from "../core/quickActions";
-import { askConfirm, dialog, h, heading, iconButton, toast } from "./dom";
+import { K8S_STAGES, k8sStageOf, listedK8sEnvs, type K8sEnv } from "../core/quickActions";
+import { askConfirm, dialog, dropdown, h, heading, iconButton, toast } from "./dom";
 import { act, editConfig } from "./store";
 
-function envForm(name: string, env?: K8sEnv): void {
+function envForm(env?: K8sEnv): void {
   const input = (value: string, placeholder: string) => h("input", { value, placeholder });
+  const name = input(env?.name ?? "", "如 测试-华东");
+  const stage = dropdown(env ? k8sStageOf(env) : "测试", K8S_STAGES.map((item) => [item, item]));
   const kubeconfig = input(env?.kubeconfig ?? "", "kubeconfig 文件的完整路径");
   const context = input(env?.context ?? "", "留空用文件的当前 context");
   const namespace = input(env?.namespace ?? "", "留空按项目的部署清单");
@@ -24,7 +26,8 @@ function envForm(name: string, env?: K8sEnv): void {
   const save = async () => {
     const next: K8sEnv = {
       id: env?.id ?? crypto.randomUUID(),
-      name,
+      name: name.value.trim(),
+      stage: stage.value,
       kubeconfig: kubeconfig.value.trim(),
       context: context.value.trim(),
       namespace: namespace.value.trim(),
@@ -33,9 +36,7 @@ function envForm(name: string, env?: K8sEnv): void {
     };
     try {
       await editConfig((config) => ({
-        k8sEnvs: config.k8sEnvs.some((item) => item.id === next.id || item.name === name)
-          ? config.k8sEnvs.map((item) => (item.id === next.id || item.name === name ? next : item))
-          : [...config.k8sEnvs, next],
+        k8sEnvs: env ? config.k8sEnvs.map((item) => (item.id === env.id ? next : item)) : [...config.k8sEnvs, next],
       }));
     } catch (err) {
       toast((err as Error).message);
@@ -46,11 +47,12 @@ function envForm(name: string, env?: K8sEnv): void {
   };
 
   const close = dialog(
-    env ? `修改${name}` : `配置${name}`,
+    env ? "修改环境" : "添加环境",
     h(
       "div",
       { class: "env-form" },
-      field("名称", h("span", { textContent: name })),
+      field("名称", name),
+      field("环境", stage),
       field("kubeconfig", kubeconfig, pick),
       field("context", context),
       field("namespace", namespace),
@@ -61,47 +63,41 @@ function envForm(name: string, env?: K8sEnv): void {
       h("button", { type: "button", class: "primary", textContent: "保存", onclick: () => void save() }),
     ],
   );
-  kubeconfig.focus();
+  name.focus();
 }
 
-async function clearEnv(env: K8sEnv): Promise<void> {
-  const title = isK8sEnvName(env.name) ? "清除环境" : "删除环境";
-  const action = isK8sEnvName(env.name) ? "清除" : "删除";
-  if (!(await askConfirm(title, [`${action}环境“${env.name}”的配置？kubeconfig 文件本身不会删除。`], action))) return;
+async function removeEnv(env: K8sEnv): Promise<void> {
+  if (!(await askConfirm("删除环境", [`删除环境“${env.name}”？kubeconfig 文件本身不会删除。`], "删除"))) return;
   await act(() => editConfig((config) => ({ k8sEnvs: config.k8sEnvs.filter((item) => item.id !== env.id) })));
 }
 
-function envRow(name: string, env?: K8sEnv): HTMLElement {
-  const detail = env ? [env.profile, env.namespace, env.kubeconfig].filter(Boolean).join(" · ") : "未配置";
-  return h(
-    "div",
-    { class: "workspace" },
-    h(
-      "span",
-      { title: env?.kubeconfig ?? "" },
-      h("strong", { textContent: name }),
-      h("span", { class: "muted", textContent: ` ${detail}` }),
-    ),
-    h(
-      "span",
-      { class: "env-actions" },
-      h("button", { type: "button", textContent: env ? "修改" : "配置", onclick: () => envForm(name, env) }),
-      env && iconButton("trash", isK8sEnvName(name) ? "清除环境" : "删除环境", () => void clearEnv(env)),
-    ),
-  );
-}
-
 export function k8sEnvCard(status: Status): HTMLElement {
-  const envs = status.config.k8sEnvs;
-  const extras = listedK8sEnvs(envs).filter((item) => !isK8sEnvName(item.name));
+  const envs = listedK8sEnvs(status.config.k8sEnvs);
   return h(
     "div",
     { class: "settings-form quick-section" },
     heading(
       "部署环境（k8s）",
-      "“启动与部署 → 部署到服务端”可选生产、预发、线上。每套环境分别填写 kubeconfig 文件路径、context、namespace 和应用 profile。kubectl 在 Mac 上执行，kubeconfig 只记路径，内容不进虚拟机。应用 profile 是项目的运行配置（如 Spring 的 prod）；项目有多套 profile 时，部署前可以改选，按项目记住。",
+      "“启动与部署 → 部署到服务端”对话框里可选的环境。每套配置有自己的名称，并选择测试、预发、生产或线上；同一类型可以添加多套。还要填写 kubeconfig 文件路径、context 和 namespace（可留空）、应用 profile。kubectl 在 Mac 上执行，kubeconfig 只记路径，内容不进虚拟机。应用 profile 是项目的运行配置（如 Spring 的 prod）；项目有多套 profile 时，部署前可以改选，按项目记住。",
     ),
-    ...K8S_ENV_NAMES.map((name) => envRow(name, envs.find((item) => item.name === name))),
-    ...extras.map((env) => envRow(env.name, env)),
+    ...envs.map((env) =>
+      h(
+        "div",
+        { class: "workspace" },
+        h(
+          "span",
+          { title: env.kubeconfig },
+          h("strong", { textContent: env.name }),
+          h("span", { class: "muted", textContent: ` ${[k8sStageOf(env), env.profile, env.namespace, env.kubeconfig].filter(Boolean).join(" · ")}` }),
+        ),
+        h(
+          "span",
+          { class: "env-actions" },
+          h("button", { type: "button", textContent: "修改", onclick: () => envForm(env) }),
+          iconButton("trash", "删除环境", () => void removeEnv(env)),
+        ),
+      ),
+    ),
+    h("div", { class: "toolbar-row" }, h("button", { type: "button", textContent: "添加环境", onclick: () => envForm() })),
   );
 }

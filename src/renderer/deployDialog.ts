@@ -1,6 +1,6 @@
 // 部署对话框：在这里选部署目标，点“部署”即开始，不再另外二次确认。
 import type { DeployApp } from "../core/projectKind";
-import { DEVICE_ACTIONS, listedK8sEnvs, type DeviceAction, type DeviceSerials, type K8sEnv } from "../core/quickActions";
+import { DEVICE_ACTIONS, k8sStageOf, listedK8sEnvs, type DeviceAction, type DeviceSerials, type K8sEnv } from "../core/quickActions";
 import type { DevicePlatform, RealDevice } from "../core/realDevices";
 import { dialog, dropdown, h, icon, iconButton, toast, type IconName } from "./dom";
 import { act, editConfig, runnerText, show, state, type Confirmed } from "./store";
@@ -262,7 +262,7 @@ export function chooseEnv(cwd: string, apps: DeployApp[]): Promise<Confirmed | u
         radio.checked = true;
         env = item;
       }
-      const note = [item.profile && `profile ${item.profile}`, item.namespace, item.context, item.kubeconfig].filter(Boolean).join(" · ");
+      const note = [k8sStageOf(item), item.profile && `profile ${item.profile}`, item.namespace, item.context, item.kubeconfig].filter(Boolean).join(" · ");
       return row("server", item.name, note, radio);
     });
     syncProfile();
@@ -281,12 +281,12 @@ export function chooseEnv(cwd: string, apps: DeployApp[]): Promise<Confirmed | u
         picker,
         group(
           "k8s 环境",
-          rows.length ? rows : [row("server", "还没有可部署的环境", "在设置里配置生产、预发或线上后再部署")],
+          rows.length ? rows : [row("server", "还没有可部署的环境", "在设置里添加 k8s 配置后再部署")],
           rows.length ? iconButton("gear", "管理环境", manage) : undefined,
         ),
         profileRow,
       ),
-      [button("取消", cancel), rows.length ? submit : button("配置环境", manage, true)],
+      [button("取消", cancel), rows.length ? submit : button("添加环境", manage, true)],
       () => resolve(undefined),
     );
   });

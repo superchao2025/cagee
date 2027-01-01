@@ -35,18 +35,27 @@ export interface K8sEnv {
   profile: string;
   /** 个别项目用别的 profile 时按项目目录记住。 */
   projectProfiles: Record<string, string>;
+  /** 环境类型：测试、预发、生产、线上。同一类型可以有多套配置。 */
+  stage: string;
 }
 
-/** 设置里固定维护的三套环境，部署对话框也按这个顺序。 */
-export const K8S_ENV_NAMES = ["生产", "预发", "线上"] as const;
-export type K8sEnvName = (typeof K8S_ENV_NAMES)[number];
+/** 添加 k8s 配置时可选的环境类型，部署列表也按这个顺序。 */
+export const K8S_STAGES = ["测试", "预发", "生产", "线上"] as const;
+export type K8sStage = (typeof K8S_STAGES)[number];
 
-export const isK8sEnvName = (name: string): name is K8sEnvName => (K8S_ENV_NAMES as readonly string[]).includes(name);
+export const isK8sStage = (value: string): value is K8sStage => (K8S_STAGES as readonly string[]).includes(value);
 
-/** 已配置的环境：先按生产、预发、线上，再保留以前自定义名称的条目。 */
+/** 旧配置没有环境类型时，名称正好是类型就用名称，否则当作测试。 */
+export function k8sStageOf(env: { name: string; stage?: string }): K8sStage {
+  if (env.stage && isK8sStage(env.stage)) return env.stage;
+  if (isK8sStage(env.name)) return env.name;
+  return "测试";
+}
+
+/** 部署和设置列表：先按环境类型，再按名称。 */
 export function listedK8sEnvs(envs: readonly K8sEnv[]): K8sEnv[] {
-  const named = K8S_ENV_NAMES.map((name) => envs.find((item) => item.name === name)).filter((item): item is K8sEnv => !!item);
-  return [...named, ...envs.filter((item) => !isK8sEnvName(item.name))];
+  const order = Object.fromEntries(K8S_STAGES.map((stage, index) => [stage, index]));
+  return [...envs].sort((a, b) => (order[k8sStageOf(a)] ?? 99) - (order[k8sStageOf(b)] ?? 99) || a.name.localeCompare(b.name, "zh"));
 }
 
 /** 真机部署时每个目标选中的设备编号。 */
@@ -388,6 +397,7 @@ function targetLines({ env, profile }: NonNullable<PromptOptions["target"]>): st
   return [
     "本次目标环境：",
     `环境名：${env.name}`,
+    `环境类型：${k8sStageOf(env)}`,
     `kubeconfig：${env.kubeconfig}`,
     `context：${env.context || "未指定，用 kubeconfig 的当前 context"}`,
     `namespace：${env.namespace || "未指定，按项目的部署清单"}`,
