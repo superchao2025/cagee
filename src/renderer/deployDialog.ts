@@ -1,5 +1,6 @@
 // 部署对话框：在这里选部署目标，点“部署”即开始，不再另外二次确认。
-import type { DeviceAction, DeviceSerials, K8sEnv } from "../core/quickActions";
+import type { DeployApp } from "../core/projectKind";
+import { DEVICE_ACTIONS, type DeviceAction, type DeviceSerials, type K8sEnv } from "../core/quickActions";
 import type { DevicePlatform, RealDevice } from "../core/realDevices";
 import { dialog, dropdown, h, icon, iconButton, toast, type IconName } from "./dom";
 import { act, editConfig, runnerText, show, state, type Confirmed } from "./store";
@@ -46,6 +47,26 @@ function deployDialog(title: string, cwd: string, action: DeviceAction | "deploy
   return close;
 }
 
+/** 应用的选择：只有一个时不用选，在子目录里时写明位置。 */
+function appPicker(cwd: string, apps: DeployApp[], onchange: (app: DeployApp) => void): HTMLElement | false {
+  const nameOf = (app: DeployApp) => app.dir || (cwd.split("/").filter(Boolean).pop() ?? cwd);
+  if (apps.length === 1) return !!apps[0]!.dir && h("div", { class: "panel-label" }, h("span", { textContent: `应用：${apps[0]!.dir}` }));
+  const select: HTMLButtonElement = dropdown(
+    apps[0]!.dir,
+    apps.map((app) => {
+      const kinds = [app.android && "Android", app.ios && "iOS", app.mac && "macOS", app.server && "服务端"].filter(Boolean).join("、");
+      return [app.dir, `${nameOf(app)} · ${kinds}`];
+    }),
+    () => onchange(apps.find((app) => app.dir === select.value)!),
+    true,
+  );
+  return h("div", { class: "field" }, h("span", { textContent: "应用" }), select);
+}
+
+/** 主机总能选；移动端目标按应用里有的工程列出。 */
+const targetsOf = (app: DeployApp): DeviceAction[] =>
+  DEVICE_ACTIONS.filter((action) => action === "deploy-mac" || (action.startsWith("deploy-android") ? app.android : app.ios));
+
 interface Target {
   icon: IconName;
   name: string;
@@ -68,10 +89,11 @@ const GROUPS: [string, DeviceAction[]][] = [
   ["模拟器", ["deploy-android-emulator", "deploy-ios-simulator"]],
 ];
 
-/** 主机、真机和模拟器目标，可多选；真机逐台列出。取消返回 undefined。 */
-export function chooseDevices(cwd: string, actions: DeviceAction[]): Promise<Confirmed | undefined> {
-  const real = actions.filter((action) => TARGETS[action].real);
+/** 先选应用，再选主机、真机和模拟器目标，可多选；真机逐台列出。取消返回 undefined。 */
+export function chooseDevices(cwd: string, apps: DeployApp[]): Promise<Confirmed | undefined> {
+  const real = [...new Set(apps.flatMap(targetsOf))].filter((action) => TARGETS[action].real);
   return new Promise((resolve) => {
+    let app = apps[0]!;
     /** undefined 表示还在检测，字符串是检测失败的原因。 */
     const found: Partial<Record<DeviceAction, RealDevice[] | string>> = {};
     const checked = new Set<string>();
@@ -89,7 +111,7 @@ export function chooseDevices(cwd: string, actions: DeviceAction[]): Promise<Con
         const serials: DeviceSerials = {};
         for (const { action, id } of picked) if (id) (serials[action] ??= []).push(id);
         close();
-        resolve({ action: devices[0]!, target: { devices, serials } });
+        resolve({ action: devices[0]!, target: { devices, serials, app: app.dir || undefined } });
       },
       true,
     );
@@ -121,6 +143,7 @@ export function chooseDevices(cwd: string, actions: DeviceAction[]): Promise<Con
     };
 
     const render = () => {
+      const actions = targetsOf(app);
       boxes = [];
       list.replaceChildren(
         ...GROUPS.flatMap(([label, members]) => {
@@ -132,7 +155,7 @@ export function chooseDevices(cwd: string, actions: DeviceAction[]): Promise<Con
       );
       // 只有一个可选项时直接勾上。
       const usable = boxes.filter((item) => !item.box.disabled);
-      if (usable.length === 1 && real.every((action) => found[action] !== undefined)) {
+      if (usable.length === 1 && real.every((action) => !actions.includes(action) || found[action] !== undefined)) {
         usable[0]!.box.checked = true;
         checked.add(`${usable[0]!.action} ${usable[0]!.id ?? ""}`);
       }
@@ -156,21 +179,29 @@ export function chooseDevices(cwd: string, actions: DeviceAction[]): Promise<Con
       render();
     };
 
-    const close = deployDialog("部署到设备", cwd, actions[0]!, list, [button("取消", cancel), submit], () => resolve(undefined));
+    const picker = appPicker(cwd, apps, (next) => {
+      app = next;
+      checked.clear();
+      render();
+    });
+    const content = h("div", { class: "deploy-groups" }, picker, list);
+    const close = deployDialog("部署到设备", cwd, "deploy-mac", content, [button("取消", cancel), submit], () => resolve(undefined));
     detect();
   });
 }
 
-/** 这个项目在该环境下用哪套 profile。 */
-const savedProfile = (env: K8sEnv, cwd: string): string => env.projectProfiles[cwd] ?? env.profile;
+/** 这个应用在该环境下用哪套 profile；按应用目录记住。 */
+const savedProfile = (env: K8sEnv, appPath: string): string => env.projectProfiles[appPath] ?? env.profile;
 
-/** 服务端部署选一个 k8s 环境；项目有多套 profile 时一并选，按项目记住。取消返回 undefined。 */
-export function chooseEnv(cwd: string, profiles: string[]): Promise<Confirmed | undefined> {
+/** 服务端部署先选应用再选 k8s 环境；应用有多套 profile 时一并选。取消返回 undefined。 */
+export function chooseEnv(cwd: string, apps: DeployApp[]): Promise<Confirmed | undefined> {
   const envs = state.status?.config.k8sEnvs ?? [];
   return new Promise((resolve) => {
+    let app = apps[0]!;
     let env: K8sEnv | undefined;
     let profile = "";
     const profileRow = h("div");
+    const appPath = () => (app.dir ? `${cwd}/${app.dir}` : cwd);
     const cancel = () => {
       close();
       resolve(undefined);
@@ -184,31 +215,35 @@ export function chooseEnv(cwd: string, profiles: string[]): Promise<Confirmed | 
     submit.disabled = true;
     const deploy = async () => {
       if (!env) return;
-      if (!profile && profiles.length > 1) {
-        toast("这个项目有多套 profile，请选择一个");
+      if (!profile && app.profiles.length > 1) {
+        toast("这个应用有多套 profile，请选择一个");
         return;
       }
       const { id } = env;
       const chosen = profile;
-      const saved = savedProfile(env, cwd);
+      const key = appPath();
+      const saved = savedProfile(env, key);
+      const dir = app.dir || undefined;
       close();
       if (chosen !== saved) {
         await act(() =>
           editConfig((config) => ({
-            k8sEnvs: config.k8sEnvs.map((item) => (item.id === id ? { ...item, projectProfiles: { ...item.projectProfiles, [cwd]: chosen } } : item)),
+            k8sEnvs: config.k8sEnvs.map((item) => (item.id === id ? { ...item, projectProfiles: { ...item.projectProfiles, [key]: chosen } } : item)),
           })),
         );
       }
-      resolve({ action: "deploy-env", target: { envId: id, profile: chosen } });
+      resolve({ action: "deploy-env", target: { envId: id, profile: chosen, app: dir } });
     };
 
-    const pick = (next: K8sEnv) => {
-      env = next;
-      const saved = savedProfile(next, cwd);
-      profile = saved || (profiles.includes(next.name) ? next.name : "");
-      submit.disabled = false;
-      if (profiles.length <= 1) return;
-      const known = [...new Set([...profiles, ...(saved ? [saved] : [])])];
+    /** 换应用或环境后重新定默认 profile。 */
+    const syncProfile = () => {
+      submit.disabled = !env;
+      profileRow.replaceChildren();
+      if (!env) return;
+      const saved = savedProfile(env, appPath());
+      profile = saved || (app.profiles.includes(env.name) ? env.name : "");
+      if (app.profiles.length <= 1) return;
+      const known = [...new Set([...app.profiles, ...(saved ? [saved] : [])])];
       const select: HTMLButtonElement = dropdown(
         profile,
         [["", "请选择"], ...known.map((item): [string, string] => [item, item])],
@@ -219,15 +254,23 @@ export function chooseEnv(cwd: string, profiles: string[]): Promise<Confirmed | 
 
     const rows = envs.map((item) => {
       const radio = h("input", { type: "radio", name: "deploy-env" });
-      radio.onchange = () => pick(item);
+      radio.onchange = () => {
+        env = item;
+        syncProfile();
+      };
       if (envs.length === 1) {
         radio.checked = true;
-        pick(item);
+        env = item;
       }
       const note = [item.profile && `profile ${item.profile}`, item.namespace, item.context, item.kubeconfig].filter(Boolean).join(" · ");
       return row("server", item.name, note, radio);
     });
+    syncProfile();
 
+    const picker = appPicker(cwd, apps, (next) => {
+      app = next;
+      syncProfile();
+    });
     const close: () => void = deployDialog(
       "部署到服务端",
       cwd,
@@ -235,6 +278,7 @@ export function chooseEnv(cwd: string, profiles: string[]): Promise<Confirmed | 
       h(
         "div",
         { class: "deploy-groups" },
+        picker,
         group(
           "k8s 环境",
           rows.length ? rows : [row("server", "还没有可部署的环境", "在设置里添加 kubeconfig 后再部署")],

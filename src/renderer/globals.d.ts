@@ -26,7 +26,7 @@ interface CageBridge {
     initDefaults(): Promise<import("../core/git").GitInitOptions>;
     init(dir: string, options: import("../core/git").GitInitOptions): Promise<void>;
   };
-  projectKind(dir: string): Promise<import("../core/projectKind").ProjectKind>;
+  deployApps(dir: string): Promise<import("../core/projectKind").DeployApp[]>;
   realDevices(platform: import("../core/realDevices").DevicePlatform): Promise<import("../core/realDevices").RealDevice[]>;
   pickKubeconfig(): Promise<string | null>;
   pasteImage(): Promise<string | null>;

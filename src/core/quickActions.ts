@@ -49,6 +49,19 @@ export interface DeployTarget {
   profile?: string;
   devices?: DeviceAction[];
   serials?: DeviceSerials;
+  /** 应用所在的子目录；项目目录本身不填。 */
+  app?: string;
+}
+
+/** 应用子目录会进提示词和脚本路径：只认项目内的相对路径，不带引号、反斜杠和控制字符。 */
+export function isAppDir(value: unknown): value is string {
+  return (
+    typeof value === "string" &&
+    value.length <= 200 &&
+    !value.startsWith("-") &&
+    !/[\u0000-\u001f'"`$\\]/.test(value) &&
+    value.split("/").every((part) => part !== "" && part !== "." && part !== "..")
+  );
 }
 
 /** 只留下真机目标里格式正确的设备编号。 */
@@ -125,10 +138,13 @@ const PERMISSION_FLAGS: Record<Agent, string[]> = {
   cursor: ["--force", "--sandbox", "disabled"],
 };
 
-/** 每个动作固定复用的脚本，相对项目目录。 */
-export function scriptPath(action: QuickAction): string {
-  return `.cagee/scripts/${action}.sh`;
+/** 每个动作固定复用的脚本，相对项目目录；子目录里的应用各用各的。 */
+export function scriptPath(action: QuickAction, app = ""): string {
+  return `.cagee/scripts/${app ? `${app}/` : ""}${action}.sh`;
 }
+
+/** 命令行里带空格的路径加引号。 */
+const quoted = (file: string): string => (/\s/.test(file) ? `'${file}'` : file);
 
 /** 会改动 git 仓库的任务：同一个项目里一次只跑一个，虚拟机里要带上提交身份。 */
 export const GIT_TASKS: QuickTask[] = ["commit", "resolve"];
@@ -171,9 +187,9 @@ export function actionFlags(_action: QuickAction, agent: Agent, setting: QuickTa
 type OnFailure = "script" | "ask" | "resolve";
 
 /** 各动作通用的脚本约定。macSteps 表示脚本里可能有只能在本机做的步骤。 */
-function scriptRules(action: QuickAction, macSteps: boolean, onFailure: OnFailure = "script"): string[] {
-  const script = scriptPath(action);
-  const macScript = script.replace(/\.sh$/, ".mac.sh");
+function scriptRules(action: QuickAction, macSteps: boolean, onFailure: OnFailure = "script", app = ""): string[] {
+  const script = quoted(scriptPath(action, app));
+  const macScript = quoted(scriptPath(action, app).replace(/\.sh$/, ".mac.sh"));
   return [
     `脚本优先：这个操作固定用项目目录下的 ${script} 完成。`,
     `- 脚本已存在就直接用 bash ${script} 执行，不要重新分析项目；执行成功时不要改脚本。`,
@@ -256,11 +272,11 @@ function resolveRules(mustAsk: string): string[] {
   ];
 }
 
-function envPrompt(): string {
-  const script = scriptPath("deploy-env");
+function envPrompt(app: string): string {
+  const script = quoted(scriptPath("deploy-env", app));
   return [
     "请把当前项目部署到本次指定的 k8s 环境。这是我主动发起并确认过的部署请求。",
-    ...scriptRules("deploy-env", true, "resolve"),
+    ...scriptRules("deploy-env", true, "resolve", app),
     `- 环境信息全部用参数传入：bash ${script} <环境名> <kubeconfig> <profile> <namespace> <context>，没指定的传 -，脚本里不写死任何环境的值。`,
     "脚本需要做到（每次都用当前代码重新构建）：",
     "1. kubeconfig 在 Mac 上，kubectl、镜像构建和推送都放在 .mac.sh 里执行。每条 kubectl 都带 --kubeconfig，指定了 context、namespace 时带上对应参数。不要复制 kubeconfig，不要打印它的内容。",
@@ -317,13 +333,13 @@ const DEPLOY_ASK: Record<DeviceAction, string> = {
   "deploy-ios-simulator": "要卸载模拟器上的其他应用或抹掉整个模拟器（清缓存、重装本应用、新建模拟器不用问）",
 };
 
-function devicePrompt(action: DeviceAction): string {
+function devicePrompt(action: DeviceAction, app: string): string {
   return [
     `请把当前项目${ACTION_TITLE[action]}。这是我主动发起的部署请求，不涉及任何远程服务器或线上环境。`,
-    ...scriptRules(action, true, "resolve"),
+    ...scriptRules(action, true, "resolve", app),
     "脚本需要做到（每次执行都用当前代码重新构建）：",
     ...DEPLOY_STEPS[action],
-    "写脚本前先按项目的 CLAUDE.md、AGENTS.md、README 和构建文件确认构建与安装方式；项目里没有适合这个目标的工程时直接说明，不要新建工程，也不用写脚本。",
+    "写脚本前先按项目的 CLAUDE.md、AGENTS.md、README 和构建文件确认构建与安装方式；跨平台项目缺这个平台的原生工程时，用框架自带的命令生成（如 flutter create、expo prebuild、cap add、tauri android init）；项目里没有能打出这个平台包的工程时直接说明，不要改造项目，也不用写脚本。",
     "编译、打包和安装都在 Mac 上执行。耗时长的命令设置足够的超时，或放后台后查看日志。",
     ...resolveRules(DEPLOY_ASK[action]),
     "项目代码导致编译、安装或启动失败时，做最小的修改让它通过，不要提交 git，汇报里列出改了哪些文件和原因。",
@@ -331,9 +347,9 @@ function devicePrompt(action: DeviceAction): string {
   ].join("\n");
 }
 
-export function defaultPrompt(action: QuickAction, hostBuild: boolean): string {
-  if (action === "deploy-env") return envPrompt();
-  if (isDeployAction(action)) return devicePrompt(action);
+export function defaultPrompt(action: QuickAction, hostBuild: boolean, app = ""): string {
+  if (action === "deploy-env") return envPrompt(app);
+  if (isDeployAction(action)) return devicePrompt(action, app);
   if (action === "resolve") return resolvePrompt();
   return action === "start" ? startPrompt(hostBuild) : commitPrompt(action === "push", hostBuild);
 }
@@ -345,6 +361,8 @@ export interface PromptOptions {
   /** 设备部署时这次选的全部目标和真机。 */
   devices?: DeviceAction[];
   serials?: DeviceSerials;
+  /** 部署的应用所在子目录。 */
+  app?: string;
 }
 
 /** 目标环境接在提示词后面，用户改提示词时不用写占位符。 */
@@ -360,20 +378,22 @@ function targetLines({ env, profile }: NonNullable<PromptOptions["target"]>): st
 }
 
 export function actionPrompt(action: QuickAction, hostBuild: boolean, options: PromptOptions = {}): string {
-  const { devices = [], serials = {}, target } = options;
+  const { devices = [], serials = {}, target, app = "" } = options;
   const promptOf = (item: QuickAction) => {
-    const text = options.prompts?.[item]?.trim() || defaultPrompt(item, hostBuild);
+    const text = options.prompts?.[item]?.trim() || defaultPrompt(item, hostBuild, app);
     const ids = isDeviceAction(item) ? serials[item] : undefined;
-    return ids?.length ? `${text}\n本次选中的真机：${ids.join("、")}。每台各执行一次 bash ${scriptPath(item)} <设备编号>。` : text;
+    return ids?.length ? `${text}\n本次选中的真机：${ids.join("、")}。每台各执行一次 bash ${quoted(scriptPath(item, app))} <设备编号>。` : text;
   };
+  // 用户改过的提示词里没有应用信息，所以接在最后。
+  const tail = app && isDeployAction(action) ? [`本次应用：项目子目录 ${quoted(app)}。只构建和部署这个应用，构建命令在该目录下执行，脚本仍放在项目目录的 .cagee 里。`] : [];
   if (isDeviceAction(action) && devices.length > 1) {
     return [
       `本次要部署到 ${devices.length} 个目标：${devices.map((item) => ACTION_TITLE[item]).join("、")}。按顺序逐个完成下面各目标的要求；某个目标要等我处理时记下原因，先做下一个，最后汇总每个目标的结果。`,
       ...devices.flatMap((item, index) => [`【目标 ${index + 1}：${ACTION_TITLE[item]}】`, promptOf(item)]),
+      ...tail,
     ].join("\n");
   }
-  const text = promptOf(action);
-  return action === "deploy-env" && target ? [text, ...targetLines(target)].join("\n") : text;
+  return [promptOf(action), ...(action === "deploy-env" && target ? targetLines(target) : []), ...tail].join("\n");
 }
 
 /** 发进已打开会话的单行指令。同一会话里可能换了目标（部署目标、是否推送），所以带上完整要求。 */

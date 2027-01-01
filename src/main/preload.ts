@@ -24,7 +24,7 @@ contextBridge.exposeInMainWorld("cage", {
     initDefaults: () => ipcRenderer.invoke("git-init-defaults"),
     init: (dir: string, options: unknown) => ipcRenderer.invoke("git-init", dir, options),
   },
-  projectKind: (dir: string) => ipcRenderer.invoke("project-kind", dir),
+  deployApps: (dir: string) => ipcRenderer.invoke("deploy-apps", dir),
   realDevices: (platform: string) => ipcRenderer.invoke("real-devices", platform),
   pickKubeconfig: () => ipcRenderer.invoke("pick-kubeconfig"),
   pasteImage: () => ipcRenderer.invoke("clipboard-paste-image"),

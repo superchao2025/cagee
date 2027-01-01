@@ -374,6 +374,7 @@ export async function runAction(action: QuickAction, cwd: string, choose?: Choos
       target: env && { env, profile: confirmed.target?.profile ?? "" },
       devices: confirmed.target?.devices,
       serials: confirmed.target?.serials,
+      app: confirmed.target?.app,
     };
     window.cage.terminals.input(running.id, followUpInput(confirmed.action, config.hostBridge.hostBuild, options));
     // 文本和回车分开发送，避免被当成粘贴。

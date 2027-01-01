@@ -18,7 +18,7 @@ import {
   resolveWorkspacePath,
 } from "../core/files";
 import { gitBranches, gitInit, gitInitDefaults, gitPull, gitRepos, gitSwitch, type GitInitOptions } from "../core/git";
-import { detectProject } from "../core/projectKind";
+import { detectApps } from "../core/projectKind";
 import { listRealDevices } from "../core/realDevices";
 import { paths } from "../core/paths";
 import { sshExec } from "../core/vm/ssh";
@@ -159,8 +159,8 @@ function registerIpc(): void {
     ),
   );
   ipcMain.handle("git-pull", async (_event, repo: string) => gitPull(String(repo ?? ""), await workspaceRoots()));
-  ipcMain.handle("project-kind", async (_event, dir: string) =>
-    detectProject(resolveWorkspacePath(String(dir ?? ""), await workspaceRoots())),
+  ipcMain.handle("deploy-apps", async (_event, dir: string) =>
+    detectApps(resolveWorkspacePath(String(dir ?? ""), await workspaceRoots())),
   );
   ipcMain.handle("real-devices", (_event, platform: string) => listRealDevices(platform === "ios" ? "ios" : "android"));
   ipcMain.handle("pick-kubeconfig", async () => {

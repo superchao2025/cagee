@@ -77,6 +77,7 @@ import {
   GIT_TASKS,
   isDeployAction,
   isDeviceAction,
+  isAppDir,
   isQuickAction,
   quickTaskOf,
   repairQuickTask,
@@ -1616,15 +1617,17 @@ export class Daemon extends EventEmitter {
   /** 快捷操作这次用的提示词选项；部署到服务端时核对目标。 */
   private promptOptions(request: SessionRequest): PromptOptions {
     const prompts = this.config.quickPrompts;
+    const app = request.target?.app || undefined;
+    if (app && !isAppDir(app)) throw new Error("应用目录无效");
     if (request.action !== "deploy-env") {
-      return { prompts, devices: [...new Set(request.target?.devices?.filter(isDeviceAction))], serials: cleanSerials(request.target?.serials) };
+      return { prompts, app, devices: [...new Set(request.target?.devices?.filter(isDeviceAction))], serials: cleanSerials(request.target?.serials) };
     }
     const env = this.config.k8sEnvs.find((item) => item.id === request.target?.envId);
     if (!env) throw new Error("找不到这个部署环境");
     if (!fs.existsSync(env.kubeconfig)) throw new Error(`找不到 kubeconfig 文件：${env.kubeconfig}`);
     const profile = request.target?.profile ?? "";
     if (!APP_PROFILE.test(profile)) throw new Error("profile 无效");
-    return { prompts, target: { env, profile } };
+    return { prompts, app, target: { env, profile } };
   }
 
   async startSession(request: SessionRequest): Promise<Run> {

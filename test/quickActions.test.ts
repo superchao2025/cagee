@@ -17,6 +17,7 @@ import {
   normalizeQuickTask,
   DEPLOY_ACTIONS,
   followUpInput,
+  isAppDir,
   isDeployAction,
   isQuickAction,
   LOW_MODEL,
@@ -108,6 +109,15 @@ describe("快捷操作的启动参数", () => {
     expect(serials).toEqual({ "deploy-android": ["abc123"] });
     const prompt = actionPrompt("deploy-android", true, { devices: ["deploy-android"], serials });
     expect(prompt).toContain("本次选中的真机：abc123。每台各执行一次 bash .cagee/scripts/deploy-android.sh <设备编号>");
+  });
+
+  it("子目录里的应用用自己的脚本，并在指令里写明只部署它", () => {
+    const prompt = actionPrompt("deploy-ios", true, { app: "apps/my app" });
+    expect(prompt).toContain("bash '.cagee/scripts/apps/my app/deploy-ios.sh'");
+    expect(prompt).toContain("项目子目录 'apps/my app'");
+    expect(actionPrompt("deploy-env", true, { app: "order" })).toContain(".cagee/scripts/order/deploy-env.sh");
+    for (const bad of ["../x", "/etc", "a//b", "-x", "a'b", "a$(id)"]) expect(isAppDir(bad)).toBe(false);
+    expect(isAppDir("服务/order")).toBe(true);
   });
 
   it("配置的工具没有可用账号时改配置", () => {
