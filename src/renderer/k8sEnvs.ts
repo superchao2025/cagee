@@ -2,7 +2,7 @@
 import type { Status } from "../core/daemon";
 import { K8S_STAGES, k8sStageOf, listedK8sEnvs, type K8sEnv } from "../core/quickActions";
 import { askConfirm, dialog, dropdown, h, heading, iconButton, toast } from "./dom";
-import { act, editConfig } from "./store";
+import { act, editConfig, post } from "./store";
 
 function envForm(env?: K8sEnv): void {
   const input = (value: string, placeholder: string) => h("input", { value, placeholder });
@@ -65,6 +65,17 @@ async function removeEnv(env: K8sEnv): Promise<void> {
   await act(() => editConfig((config) => ({ k8sEnvs: config.k8sEnvs.filter((item) => item.id !== env.id) })));
 }
 
+async function testEnv(env: K8sEnv): Promise<void> {
+  try {
+    const result = await post<string>("/k8s/test", { id: env.id });
+    const close = dialog(`测试连通性：${env.name}`, h("pre", { class: "info-text", textContent: result }), [
+      h("button", { type: "button", class: "primary", textContent: "关闭", onclick: () => close() }),
+    ]);
+  } catch (err) {
+    toast((err as Error).message);
+  }
+}
+
 export function k8sEnvCard(status: Status): HTMLElement {
   const envs = listedK8sEnvs(status.config.k8sEnvs);
   return h(
@@ -72,7 +83,7 @@ export function k8sEnvCard(status: Status): HTMLElement {
     { class: "settings-form quick-section" },
     heading(
       "部署环境（k8s）",
-      "“启动与部署 → 部署到服务端”对话框里可选的环境。每套配置有自己的名称，并选择测试、预发或生产；同一类型可以添加多套。kubeconfig 只记文件路径，kubectl 在 Mac 上执行，内容不进虚拟机。项目有多套 profile 时，在部署对话框里选择，并按项目记住。",
+      "“启动与部署 → 部署到服务端”对话框里可选的环境。每套配置有自己的名称，并选择测试、预发或生产；同一类型可以添加多套。k8s 客户端装在虚拟机里。配置完成后可测试连通性，测试时 kubeconfig 只临时进入虚拟机。项目有多套 profile 时，在部署对话框里选择，并按项目记住。",
     ),
     ...envs.map((env) =>
       h(
@@ -87,6 +98,7 @@ export function k8sEnvCard(status: Status): HTMLElement {
         h(
           "span",
           { class: "env-actions" },
+          h("button", { type: "button", textContent: "测试连通性", onclick: () => void testEnv(env) }),
           h("button", { type: "button", textContent: "修改", onclick: () => envForm(env) }),
           iconButton("trash", "删除环境", () => void removeEnv(env)),
         ),

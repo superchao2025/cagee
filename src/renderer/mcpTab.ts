@@ -1,7 +1,7 @@
 // 设置页：统一管理的 MCP 服务。
 import type { Status } from "../core/daemon";
 import type { Agent } from "../core/gateway/agents";
-import type { McpAuth, McpTarget, McpTransport, McpView } from "../core/mcp";
+import type { McpAuth, McpTarget, McpTool, McpTransport, McpView } from "../core/mcp";
 import { askConfirm, dialog, dropdown, h, heading, iconButton, toast } from "./dom";
 import { act, agentName, openMcpLogin, post, refresh, startMcpInstall } from "./store";
 
@@ -79,19 +79,43 @@ function authorizeButtons(server: McpView): HTMLElement | false {
   );
 }
 
+function toolList(tools: McpTool[]): HTMLElement {
+  if (!tools.length) return h("p", { class: "muted", textContent: "这个服务没有提供工具" });
+  return h(
+    "div",
+    { class: "mcp-tools" },
+    ...tools.map((tool) =>
+      h(
+        "div",
+        { class: "mcp-tool" },
+        h("strong", { textContent: tool.name }),
+        h("div", { class: "muted", textContent: tool.description || "无说明" }),
+      ),
+    ),
+  );
+}
+
+async function showTools(server: McpView): Promise<void> {
+  const body = h("div", { class: "mcp-tools" }, h("p", { class: "muted", textContent: "正在读取服务列表…" }));
+  const close = dialog(`${server.name} 的服务`, body, [
+    h("button", { type: "button", class: "primary", textContent: "关闭", onclick: () => close() }),
+  ]);
+  document.querySelector(".dialog")?.classList.add("mcp-dialog");
+  try {
+    const tools = await post<McpTool[]>("/mcp/tools", { name: server.name });
+    body.replaceChildren(toolList(tools));
+  } catch (err) {
+    const message = (err as Error).message.replace(/^Error invoking remote method '[^']+': Error: /, "");
+    body.replaceChildren(h("p", { class: "error", textContent: message }));
+  }
+}
+
 function serverRow(server: McpView): HTMLElement {
   const pending = server.state === "pending";
   const stateChip =
     server.state === "enabled"
       ? h("span", { class: "chip on", textContent: "已启用" })
       : h("span", { class: pending ? "chip warn" : "chip", textContent: pending ? "待启用" : "已停用" });
-  const details = [
-    transportName[server.transport],
-    ...(server.auth === "none" ? [] : [authName[server.auth]]),
-    server.targets.map((item) => targetName[item]).join("、"),
-    ...(server.env.length ? [`环境变量 ${server.env.map((item) => (item.set ? item.name : `${item.name}（未填）`)).join("、")}`] : []),
-    ...(server.source === "agent" ? [`agent 添加${server.project ? `，来自 ${server.project}` : ""}`] : []),
-  ];
   return h(
     "div",
     { class: "mcp-row" },
@@ -104,11 +128,11 @@ function serverRow(server: McpView): HTMLElement {
       server.state === "enabled"
         ? textButton("停用", () => void change("/mcp/toggle", { name: server.name, enabled: false }))
         : textButton("启用", () => void enable(server), pending ? "primary" : ""),
+      textButton("服务", () => void showTools(server)),
       textButton("编辑", () => openMcpForm(server)),
       iconButton("trash", "删除", () => void remove(server)),
     ),
     h("div", { class: "mcp-target", textContent: commandLine(server) }),
-    h("div", { class: "muted", textContent: details.join(" · ") }),
     authorizeButtons(server),
   );
 }

@@ -6,6 +6,7 @@ import { checkWorkspace, defaultConfig, saveConfig } from "../src/core/config";
 import { Daemon, type Run } from "../src/core/daemon";
 import { Gate } from "../src/core/gateway/gate";
 import { AGENTS } from "../src/core/gateway/policy";
+import { flattenKubeconfig } from "../src/core/kubeconfig";
 import { ensureDirs } from "../src/core/paths";
 import { NoopPortForwarder } from "../src/core/ports";
 import {
@@ -90,6 +91,15 @@ describe("快捷操作的启动参数", () => {
       expect(followUpInput(action, true)).toContain(script);
     }
     expect(actionPrompt("resolve", true)).not.toContain(".cagee/scripts");
+  });
+
+  it("kubeconfig 里的证书文件会收成内嵌数据", () => {
+    const dir = tempDir("kube-flat-");
+    const ca = path.join(dir, "ca.crt");
+    fs.writeFileSync(ca, "CA");
+    const text = ["apiVersion: v1", "clusters:", "- cluster:", "    certificate-authority: ca.crt", "    server: https://k.example.com"].join("\n");
+    expect(flattenKubeconfig(text, dir)).toContain(`certificate-authority-data: ${Buffer.from("CA").toString("base64")}`);
+    expect(flattenKubeconfig("    certificate-authority-data: abc\n", dir)).toContain("certificate-authority-data: abc");
   });
 
   it("部署环境按类型和名称排列，同一类型可以有多套", () => {

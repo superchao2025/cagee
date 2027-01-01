@@ -263,21 +263,31 @@ function headersOf(server: McpServer): Record<string, string> {
   return {};
 }
 
+export interface McpTool {
+  name: string;
+  description: string;
+}
+
+/** 把一条服务整理成下发格式，查看工具列表时也用它带上认证头。 */
+export function mcpEntryOf(server: McpServer): McpPayload["servers"][number] {
+  return {
+    name: server.name,
+    transport: server.transport,
+    url: server.url,
+    command: server.command,
+    args: server.args,
+    env: server.env,
+    headers: headersOf(server),
+    targets: server.targets,
+  };
+}
+
 /** 只下发已启用的服务。 */
 export function mcpPayload(servers: readonly McpServer[]): McpPayload {
   return {
     servers: servers
       .filter((server) => server.state === "enabled")
-      .map((server) => ({
-        name: server.name,
-        transport: server.transport,
-        url: server.url,
-        command: server.command,
-        args: server.args,
-        env: server.env,
-        headers: headersOf(server),
-        targets: server.targets,
-      })),
+      .map((server) => mcpEntryOf(server)),
   };
 }
 

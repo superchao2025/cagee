@@ -1132,7 +1132,16 @@ pre {
 .mcp-target {
   font-family: ui-monospace, "SF Mono", Menlo, monospace;
   font-size: 12px;
-  user-select: text;
+}
+.mcp-tools {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  max-height: 360px;
+  overflow: auto;
+}
+.mcp-tool strong {
+  display: block;
 }
 .dialog-title {
   display: block;

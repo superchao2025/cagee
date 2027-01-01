@@ -4,7 +4,7 @@ import type { HostBridgeConfig } from "../config";
 import { SHIM_TOOLS } from "../hostBridge/build";
 import { quote } from "./ssh";
 
-export const extras = ["adb", "docker", "dockerd", "mcp"] as const;
+export const extras = ["adb", "docker", "dockerd", "mcp", "kubectl"] as const;
 export type Extra = (typeof extras)[number];
 
 const LIB = "/usr/local/lib/cage";
@@ -22,6 +22,7 @@ const VM_DOCKER_ENV = [`DOCKER_HOST=${VM_DOCKER}`, "DOCKER_BUILDKIT=1"];
 export function requiredExtras(bridge: HostBridgeConfig, stdioMcp = false): Extra[] {
   return extras.filter((name) => {
     if (name === "mcp") return stdioMcp;
+    if (name === "kubectl") return true;
     if (name === "dockerd") return bridge.docker && bridge.dockerPrefer === "vm";
     // 本机构建开启后 adb 也在本机执行，虚拟机不用再装。
     return name === "adb" ? bridge.adb && !bridge.hostBuild : bridge[name];

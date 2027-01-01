@@ -25,6 +25,7 @@ import { builtinFlags } from "../src/core/quickActions";
 import { requiredExtras } from "../src/core/vm/bridgeGuest";
 import { checkWorkspace, defaultConfig, saveConfig } from "../src/core/config";
 import { cursorApprovals, mergeJsonServers, mergeTomlServers, syncMcp, tomlServer, type McpEntry } from "../src/guest/mcp";
+import { parseSseMessages, toolsOf } from "../src/guest/mcpTools";
 import { mcpLoginCommand } from "../src/guest/run";
 import { EXIT_IP, FakeVm, location, tempDir } from "./helpers";
 
@@ -196,6 +197,17 @@ describe("cage-mcp", () => {
   });
 });
 
+describe("MCP 工具列表", () => {
+  it("从 SSE 和 tools/list 结果里取出名称和说明", () => {
+    const messages = parseSseMessages('event: message\ndata: {"id":1,"result":{"tools":[{"name":"search","description":"查资料"}]}}\n\n');
+    expect(messages).toHaveLength(1);
+    expect(toolsOf({ tools: [{ name: "search", description: " 查资料 " }, { name: "" }, null], nextCursor: "n2" })).toEqual({
+      tools: [{ name: "search", description: "查资料" }],
+      nextCursor: "n2",
+    });
+  });
+});
+
 describe("虚拟机内同步", () => {
   it("JSON 只改自己管理的条目，解析不了的文件不动", () => {
     const text = JSON.stringify({ theme: "dark", mcpServers: { mine: { url: "u" }, old: { url: "o" } } });
@@ -320,6 +332,35 @@ describe("守护进程的 MCP 管理", () => {
       expect(await daemon.agentMcp(["remove", "demo"], "/p")).toContain("已删除 demo");
       await daemon.removeMcp("local");
       expect(JSON.parse(calls.at(-1)!.input!)).toEqual({ servers: [] });
+    } finally {
+      await daemon.dispose();
+    }
+  });
+
+  it("查看服务列表时密钥只走标准输入", async () => {
+    ensureDirs();
+    const vm = new FakeVm(new Gate());
+    const calls: { command: string; input?: string }[] = [];
+    const daemon = new Daemon({
+      gate: new Gate(),
+      vm,
+      exec: async (command, options) => {
+        calls.push({ command, input: options?.input as string | undefined });
+        if (command.includes("mcpTools.js") && !command.includes("install")) {
+          return JSON.stringify([{ name: "search", description: "查资料" }]);
+        }
+        return "";
+      },
+      ports: new NoopPortForwarder(),
+    });
+    try {
+      vm.running = true;
+      await daemon.saveMcp({ name: "demo", transport: "http", url: "https://mcp.example.com", auth: "bearer", token: "tok-x" }, "");
+      expect(await daemon.listMcpTools("demo")).toEqual([{ name: "search", description: "查资料" }]);
+      const listed = calls.find((item) => item.command.includes("mcpTools.js") && !item.command.includes("install"));
+      expect(listed!.command).not.toContain("tok-x");
+      expect(listed!.input).toContain("Bearer tok-x");
+      await daemon.removeMcp("demo");
     } finally {
       await daemon.dispose();
     }

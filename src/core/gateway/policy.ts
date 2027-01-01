@@ -108,4 +108,6 @@ export const installDomains = [
   "github.com",
   "objects.githubusercontent.com",
   "release-assets.githubusercontent.com",
+  "dl.k8s.io",
+  "cdn.dl.k8s.io",
 ] as const;

@@ -536,16 +536,16 @@ describe("simctl 白名单", () => {
 describe("虚拟机内设置", () => {
   it("按开关决定附加组件与环境", () => {
     const bridge = { ...defaultHostBridge(), adb: true, docker: true };
-    expect(requiredExtras(bridge)).toEqual(["adb", "docker"]);
-    expect(requiredExtras({ ...bridge, hostBuild: true })).toEqual(["docker"]);
+    expect(requiredExtras(bridge)).toEqual(["adb", "docker", "kubectl"]);
+    expect(requiredExtras({ ...bridge, hostBuild: true })).toEqual(["docker", "kubectl"]);
     expect(missingExtras(["adb", "docker"], "installed-docker=\n")).toEqual(["adb"]);
     const off = bridgeScript({ bridge, hostHome: "/Users/me", context: "" });
     expect(off).toContain("DOCKER_BUILDKIT=0");
     expect(off).not.toContain("mount --bind");
     expect(off).toContain("-delete");
     const vm = { ...bridge, dockerPrefer: "vm" as const };
-    expect(requiredExtras(vm)).toEqual(["adb", "docker", "dockerd"]);
-    expect(requiredExtras({ ...vm, docker: false })).toEqual(["adb"]);
+    expect(requiredExtras(vm)).toEqual(["adb", "docker", "dockerd", "kubectl"]);
+    expect(requiredExtras({ ...vm, docker: false })).toEqual(["adb", "kubectl"]);
     const preferVm = bridgeScript({ bridge: vm, hostHome: "/Users/me", context: "" });
     expect(preferVm).toContain("'DOCKER_HOST=unix:///run/docker-vm.sock' 'DOCKER_BUILDKIT=1' > /etc/cagee/env.d/docker.env");
     expect(preferVm).toContain("/usr/local/bin/docker-mac");

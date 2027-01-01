@@ -98,6 +98,14 @@ for component in "$@"; do
       apt_install nodejs npm pipx
       as_user 'pipx install uv'
       ;;
+    kubectl)
+      ver=$(curl -fsSL --connect-timeout 8 --max-time 20 https://dl.k8s.io/release/stable.txt | tr -d '[:space:]')
+      curl -fsSL --retry 2 -o /tmp/kubectl "https://dl.k8s.io/release/${ver}/bin/linux/arm64/kubectl"
+      curl -fsSL --retry 2 -o /tmp/kubectl.sha256 "https://dl.k8s.io/release/${ver}/bin/linux/arm64/kubectl.sha256"
+      echo "$(cat /tmp/kubectl.sha256)  /tmp/kubectl" | sha256sum -c
+      install -m 755 /tmp/kubectl /usr/local/bin/kubectl
+      rm -f /tmp/kubectl /tmp/kubectl.sha256
+      ;;
     *) echo "未知组件 $component" >&2; exit 2 ;;
   esac
   touch "/var/lib/cage/installed-$component"

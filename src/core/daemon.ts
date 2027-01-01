@@ -63,7 +63,9 @@ import {
   MCP_INSTALL_TITLE,
   mcpInstallError,
   mcpInstallPrompt,
+  mcpEntryOf,
   mcpPayload,
+  missingSecrets,
   readMcpInput,
   removeServer,
   saveServer,
@@ -71,7 +73,9 @@ import {
   updateMcp,
   type AgentResult,
   type McpServer,
+  type McpTool,
 } from "./mcp";
+import { readFlatKubeconfig } from "./kubeconfig";
 import { cleanTmp, ensureDirs, paths } from "./paths";
 import { PortForwarder, type PortForwarderLike } from "./ports";
 import {
@@ -105,6 +109,15 @@ import { controlMaster } from "./vm/sshMaster";
 import type { VmProcess, VmStats } from "../guest/vmstat";
 
 const LIB = "/usr/local/lib/cage";
+
+/** 编译后的脚本在 dist/guest；测试直接跑源码时改从 dist 读取。 */
+function guestJs(name: string): Buffer {
+  const compiled = path.join(__dirname, "..", "guest", name);
+  const file = fs.existsSync(compiled) ? compiled : path.join(__dirname, "..", "..", "dist", "guest", name);
+  if (!fs.existsSync(file)) throw new Error("找不到 MCP 工具脚本");
+  return fs.readFileSync(file);
+}
+
 const BACKOFF_S = [15, 30, 60, 120, 240, 300];
 const RECHECK_MS = 5_000;
 const DROP_RECHECK_MS = 3_000;
@@ -1347,6 +1360,33 @@ export class Daemon extends EventEmitter {
     return reply!.output;
   }
 
+  /** 连上一个已保存的 MCP 服务，列出它提供的工具。密钥只经标准输入进虚拟机。 */
+  async listMcpTools(name: string): Promise<McpTool[]> {
+    if (!this.vm.running) throw new Error("虚拟机尚未启动");
+    const server = findMcp(loadMcp(), name);
+    const missing = missingSecrets(server);
+    if (missing.length) throw new Error(`请先填写：${missing.join("、")}`);
+    const script = guestJs("mcpTools.js");
+    await this.exec(`sudo install -m 644 /dev/stdin ${LIB}/mcpTools.js`, { input: script, timeoutMs: 15_000 });
+    const raw = await this.exec(`${LIB}/node ${LIB}/mcpTools.js`, {
+      input: JSON.stringify(mcpEntryOf(server)),
+      timeoutMs: 45_000,
+    });
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(raw);
+    } catch {
+      throw new Error("服务列表无法解析");
+    }
+    if (!Array.isArray(parsed)) throw new Error("服务列表无法解析");
+    return parsed.flatMap((item) => {
+      if (!item || typeof item !== "object") return [];
+      const tool = item as { name?: unknown; description?: unknown };
+      if (typeof tool.name !== "string" || !tool.name.trim()) return [];
+      return [{ name: tool.name.trim(), description: typeof tool.description === "string" ? tool.description.trim() : "" }];
+    });
+  }
+
   /** 在某个工具里给 OAuth 服务授权。令牌由工具自己保存，按账号区分。 */
   async mcpLoginCommand(agent: Agent, name: string): Promise<{ account: Account; remoteCommand: string }> {
     if (!isAgent(agent)) throw new Error("工具类型无效");
@@ -1644,6 +1684,28 @@ export class Daemon extends EventEmitter {
       );
     } catch (err) {
       this.log(`检查 Claude 安装失败：${(err as Error).message}`);
+    }
+  }
+
+  /** 用虚拟机里的 kubectl 测试一套 k8s 配置能否连上集群。kubeconfig 只在测试期间进入虚拟机。 */
+  async testK8s(id: string): Promise<string> {
+    if (!this.vm.running) throw new Error("虚拟机尚未启动");
+    if (this.gate.mode !== "open") throw new Error("网络未放行，无法测试连通性");
+    const env = this.config.k8sEnvs.find((item) => item.id === id);
+    if (!env) throw new Error("找不到这个部署环境");
+    const kubeconfig = readFlatKubeconfig(env.kubeconfig);
+    const kubectl = await this.exec("command -v kubectl", { timeoutMs: 10_000 }).catch(() => "");
+    if (!kubectl.trim()) throw new Error("虚拟机里还没有安装 k8s 客户端");
+    try {
+      const raw = await this.exec(
+        'umask 077; file=$(mktemp /tmp/cage-kube.XXXXXX); trap \'rm -f "$file"\' EXIT; cat > "$file"; kubectl --kubeconfig "$file" --request-timeout=15s get --raw=/version',
+        { input: kubeconfig, timeoutMs: 30_000 },
+      );
+      const version = raw.trim();
+      return version ? `已连通 ${env.name}\n${version}` : `已连通 ${env.name}`;
+    } catch (err) {
+      const detail = (err as Error).message.replace(/^虚拟机命令失败（\d+）：/, "").trim();
+      throw new Error(detail || `无法连通 ${env.name}`);
     }
   }
 

@@ -65,6 +65,8 @@ export function createApi(daemon: Daemon, shutdown: () => Promise<void>): http.S
       await daemon.dismissMcpRemove(String(body.name));
       return daemon.status();
     },
+    "POST /k8s/test": (body) => daemon.testK8s(String(body.id ?? "")),
+    "POST /mcp/tools": (body) => daemon.listMcpTools(String(body.name ?? "")),
     "POST /mcp/login-command": (body) => daemon.mcpLoginCommand(body.agent as Agent, String(body.name)),
     "POST /login-command": (body) =>
       daemon.loginCommand(body.agent as Agent, String(body.name ?? ""), body.cli === "grok" ? "grok" : undefined),
