@@ -100,6 +100,18 @@ describe("git 面板", () => {
     expect((await gitRepos(root, [root])).map((repo) => repo.name)).toEqual(["mine", "other"]);
   });
 
+  it("仓库只用 SSH 命令挑密钥时可以操作，带其他参数或命令时拒绝", async () => {
+    const { root, mine } = setup();
+    sh(mine, "config", "core.sshCommand", "ssh -F /dev/null -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -i ~/.ssh/id_work");
+    expect((await gitRepos(mine, [root]))[0]!.error).toBeUndefined();
+    await gitPull(mine, [root]);
+
+    for (const command of ["ssh -o ProxyCommand=id", "ssh -i ~/.ssh/id_work; id", "ssh -i $(id)", "ssh -F ./config", "/tmp/ssh -i key"]) {
+      sh(mine, "config", "core.sshCommand", command);
+      await expect(gitPull(mine, [root])).rejects.toThrow(/会在本机执行命令/);
+    }
+  });
+
   it("不运行仓库里的钩子，拒绝会执行命令的配置和项目外的仓库", async () => {
     const { root, mine, other } = setup();
     const marker = path.join(root, "ran");

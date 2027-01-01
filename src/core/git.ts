@@ -50,6 +50,9 @@ export interface GitBranch {
 const RUNS_COMMAND =
   /^(filter\..*\.(clean|smudge|process)|merge\..*\.driver|diff\.external|diff\..*\.(command|textconv)|gpg\.(.*\.)?program|credential\.(.*\.)?helper|core\.(sshcommand|gitproxy|askpass|alternaterefscommand|worktree)|remote\..*\.(receivepack|uploadpack|vcs)|uploadpack\.packobjectshook)$/i;
 const LFS_FILTER = /^git-lfs (clean|smudge|filter-process)( --skip)?( -- %f)?$/;
+/** 只用来挑 SSH 密钥的命令：ssh 加固定几个选项，没有能执行命令的参数和 shell 字符。 */
+const PICK_KEY_SSH =
+  /^ssh(?: +(?:-F +\/dev\/null|-i +(?!-)[\w.~/-]+|-o +(?:IdentitiesOnly=yes|BatchMode=yes|StrictHostKeyChecking=(?:yes|accept-new))))+$/;
 
 function gitEnv(): NodeJS.ProcessEnv {
   return {
@@ -77,9 +80,11 @@ async function git(cwd: string, args: string[], timeout = QUERY_TIMEOUT_MS): Pro
 
 const optional = (cwd: string, args: string[]) => git(cwd, args).then((out) => out.trim(), () => "");
 
-/** 覆盖仓库配置里能执行命令的项；SSH 命令沿用本机全局设置。 */
-async function safeFlags(): Promise<string[]> {
-  const ssh = (await optional(os.homedir(), ["config", "--global", "--get", "core.sshCommand"])) || "ssh -o BatchMode=yes";
+/** 覆盖仓库配置里能执行命令的项；仓库指定了密钥时沿用，否则用本机全局的 SSH 命令。 */
+async function safeFlags(repoSsh = ""): Promise<string[]> {
+  const ssh = repoSsh
+    ? `${repoSsh} -o BatchMode=yes`
+    : (await optional(os.homedir(), ["config", "--global", "--get", "core.sshCommand"])) || "ssh -o BatchMode=yes";
   return [
     "core.hooksPath=/dev/null",
     "core.fsmonitor=false",
@@ -89,7 +94,7 @@ async function safeFlags(): Promise<string[]> {
   ].flatMap((item) => ["-c", item]);
 }
 
-async function assertSafe(repo: string, roots: string[]): Promise<{ repo: string; gitDir: string }> {
+async function assertSafe(repo: string, roots: string[]): Promise<{ repo: string; gitDir: string; ssh: string }> {
   const real = fs.realpathSync(repo);
   if (!workspaceFor(real, roots)) throw new Error("只能访问已添加的项目目录");
   const dirs = (await git(real, ["rev-parse", "--absolute-git-dir", "--git-common-dir"])).trim().split("\n");
@@ -98,14 +103,19 @@ async function assertSafe(repo: string, roots: string[]): Promise<{ repo: string
     if (!workspaceFor(fs.realpathSync(path.resolve(real, dir)), roots)) throw new Error("仓库的 git 目录不在已添加的项目目录内");
   }
   const fields = (await git(real, ["config", "--list", "--show-scope", "--includes", "-z"])).split("\0");
+  let ssh = "";
   for (let i = 0; i + 1 < fields.length; i += 2) {
     if (fields[i] !== "local" && fields[i] !== "worktree") continue;
     const [key = "", ...rest] = fields[i + 1]!.split("\n");
     if (!RUNS_COMMAND.test(key)) continue;
     if (key.startsWith("filter.lfs.") && LFS_FILTER.test(rest.join("\n"))) continue;
+    if (key.toLowerCase() === "core.sshcommand" && PICK_KEY_SSH.test(rest.join("\n"))) {
+      ssh = rest.join("\n");
+      continue;
+    }
     throw new Error(`仓库配置 ${key} 会在本机执行命令，请在终端里操作这个仓库`);
   }
-  return { repo: real, gitDir: dirs[0]! };
+  return { repo: real, gitDir: dirs[0]!, ssh };
 }
 
 /** porcelain v2 里路径从第几个字段开始：普通、改名、冲突记录。 */
@@ -158,8 +168,8 @@ function operationOf(gitDir: string): GitOperation {
 
 async function inspect(dir: string, name: string, roots: string[]): Promise<GitRepo> {
   try {
-    const { repo, gitDir } = await assertSafe(dir, roots);
-    const text = await git(repo, [...(await safeFlags()), "status", "--porcelain=v2", "--branch", "-z", "--ignore-submodules=dirty"]);
+    const { repo, gitDir, ssh } = await assertSafe(dir, roots);
+    const text = await git(repo, [...(await safeFlags(ssh)), "status", "--porcelain=v2", "--branch", "-z", "--ignore-submodules=dirty"]);
     return { path: repo, name, ...parseStatus(text), operation: operationOf(gitDir) };
   } catch (err) {
     return { path: dir, name, branch: "", upstream: "", ahead: 0, behind: 0, changed: 0, files: [], conflicts: [], operation: "", error: (err as Error).message };
@@ -238,19 +248,20 @@ export async function gitSwitch(dir: string, branch: string, workspaces: string[
   const found = (await gitBranches(dir, workspaces)).find((item) => item.name === branch);
   if (!found) throw new Error("找不到这个分支");
   const args = found.remote ? ["switch", "--track", found.name] : ["switch", found.name];
-  await git(fs.realpathSync(dir), [...(await safeFlags()), ...args], PULL_TIMEOUT_MS);
+  const { repo, ssh } = await assertSafe(dir, existingWorkspaces(workspaces));
+  await git(repo, [...(await safeFlags(ssh)), ...args], PULL_TIMEOUT_MS);
 }
 
 /** 拉取当前分支。产生冲突时不算失败，返回最新状态。 */
 export async function gitPull(dir: string, workspaces: string[]): Promise<GitRepo> {
   const roots = existingWorkspaces(workspaces);
-  const { repo } = await assertSafe(dir, roots);
+  const { repo, ssh } = await assertSafe(dir, roots);
   const configured = (await optional(repo, ["config", "--get", "pull.rebase"])) || (await optional(repo, ["config", "--get", "pull.ff"]));
   let failure: Error | undefined;
   try {
     // 没设置过合并方式时 git 会拒绝分叉的拉取，这里按默认的合并处理。
     const args = ["pull", "--no-recurse-submodules", ...(configured ? [] : ["--no-rebase"])];
-    await git(repo, [...(await safeFlags()), ...args], PULL_TIMEOUT_MS);
+    await git(repo, [...(await safeFlags(ssh)), ...args], PULL_TIMEOUT_MS);
   } catch (err) {
     failure = err as Error;
   }

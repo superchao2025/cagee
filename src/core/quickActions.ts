@@ -218,35 +218,29 @@ export function actionFlags(_action: QuickAction, agent: Agent, setting: QuickTa
   return builtinFlags(agent, setting);
 }
 
-/** 脚本失败后：script 只修脚本；ask 先问我；resolve 由 agent 解决问题直到部署成功。 */
-type OnFailure = "script" | "ask" | "resolve";
-
 /** 各动作通用的脚本约定。macSteps 表示脚本里可能有只能在本机做的步骤。 */
-function scriptRules(action: QuickAction, macSteps: boolean, onFailure: OnFailure = "script", app = ""): string[] {
+function scriptRules(action: QuickAction, macSteps: boolean, app = ""): string[] {
   const script = quoted(scriptPath(action, app));
   const macScript = quoted(scriptPath(action, app).replace(/\.sh$/, ".mac.sh"));
   return [
     `脚本优先：这个操作固定用项目目录下的 ${script} 完成。`,
     `- 脚本已存在就直接用 bash ${script} 执行，不要重新分析项目；执行成功时不要改脚本。`,
     "- 脚本不存在时，按下面的要求分析项目并写好脚本，再执行它。同时写入 .cagee/.gitignore（内容为一行 *），让脚本不进 git。",
-    ...{
-      script: [
-        "- 脚本报错时，重新检查项目代码和配置，修改脚本后重跑，不要绕开脚本手工执行。改脚本解决不了（问题在项目代码或环境）时说明原因并停下。",
-        "- 需要我处理时，脚本打印“需要处理：原因”后以退出码 2 结束；这时问我或等我处理好，再带参数重跑，不要改脚本。没有这行说明的失败都按脚本报错处理。",
-      ],
-      ask: [
-        "- 脚本报错时按下面“失败时”处理。只有刚写好的脚本自身有语法或路径错误时可以直接改正。",
-        "- 需要我处理时，脚本打印“需要处理：原因”后以退出码 2 结束；这时问我或等我处理好，再带参数重跑，不要改脚本。没有这行说明的失败都按脚本报错处理。",
-      ],
-      resolve: [
-        "- 脚本报错，或打印“需要处理：原因”后以退出码 2 结束时，按下面“遇到问题”处理后重跑脚本，直到部署成功。能自动处理的情况补进脚本，下次不再卡住；不要绕开脚本手工部署。",
-      ],
-    }[onFailure],
+    "- 需要我处理时，脚本打印“需要处理：原因”后以退出码 2 结束。",
+    "- 脚本报错或以退出码 2 结束时，按下面“遇到问题”处理后重跑脚本，直到任务完成。能自动处理的情况补进脚本，下次不再卡住；不要绕开脚本手工执行。",
     "- 脚本在虚拟机里运行，开头先切到项目目录，用 set -euo pipefail，自己检查结果，失败时返回非 0。",
     ...(macSteps ? [`- 只能在 Mac 上做的步骤写到 ${macScript}（带 #!/bin/bash 并 chmod +x），由主脚本用 mac ./${macScript} 调用。`] : []),
     "- 不要把密钥、密码、设备编号写死在脚本里，设备编号用参数传入。",
   ];
 }
+
+/** 解决冲突的做法，“处理冲突”和提交过程中遇到冲突时共用。 */
+const CONFLICT_STEPS = [
+  "看两边的提交记录和改动，理解各自意图后解决冲突，两边的功能都要保留。无法判断取舍时问我，不要随便丢掉一边。",
+  "前端编译产物的冲突不要手工合并：先解决源码冲突，再用项目的构建命令重新编译生成。",
+  "确认没有残留的冲突标记，相关代码编译通过。",
+  "解决后 git add 冲突文件，再按进行中的操作收尾：merge 用 git commit --no-edit；rebase、cherry-pick、revert 用 GIT_EDITOR=true 加 --continue，直到结束；stash 恢复的冲突只 git add，不提交也不删除 stash。",
+];
 
 function commitPrompt(push: boolean, hostBuild: boolean): string {
   return [
@@ -257,17 +251,20 @@ function commitPrompt(push: boolean, hostBuild: boolean): string {
     "- 不带参数时列出改动、每一个未跟踪的文件和未推送的提交（git status --untracked-files=all、git diff）。目录本身不是 git 仓库时，检查下一层子目录里的仓库并分别处理。",
     "- build <仓库>：用项目自己的构建命令编译前端界面；仓库里没有前端时直接成功返回。编译失败返回非 0。",
     "- commit <仓库> <提交信息文件> <文件...>：只暂存并提交指定的文件到当前分支，不要用 git add -A 或 git add -f。",
-    ...(push && hostBuild ? ["- push <仓库>：执行 mac git push（推送凭据在我的 Mac 上），没有上游分支时用 mac git push -u origin <当前分支>，不要强制推送。"] : []),
-    "- 不要 amend、rebase 或切换分支，不要用 --no-verify 跳过钩子。钩子或提交身份出错时打印原因，按“需要处理”结束。",
+    ...(push && hostBuild ? ["- push <仓库>：执行 mac git push（推送凭据在我的 Mac 上），没有上游分支时用 mac git push -u origin <当前分支>，不要强制推送。", "- pull <仓库>：执行 mac git pull --no-rebase --no-edit，合并远程的新提交。"] : []),
+    "- 不要 amend、rebase 或切换分支，不要用 --no-verify 跳过钩子。钩子或提交身份出错时打印原因并返回非 0。",
     "你需要做的：",
-    "1. 运行脚本查看改动。有冲突或合并进行到一半时停下，让我先用“处理冲突”。",
-    "2. 改动涉及前端界面时，先运行脚本的 build。编译失败时说明原因并停下，不要提交，不要改项目代码。",
+    "1. 运行脚本查看改动。有冲突或合并进行到一半时，先按下面的做法解决完，再继续提交：",
+    ...CONFLICT_STEPS.map((step) => `   - ${step}`),
+    "2. 改动涉及前端界面时，先运行脚本的 build。编译通过后才能提交，编译失败就解决到通过为止。",
     "3. 编译后重新查看改动，由你判断哪些不该进仓库：依赖目录、编译产物、缓存、日志、临时文件、IDE 和系统文件、本机配置、密钥、凭据和 .env。把其中还没被忽略的目录和文件写进仓库的 .gitignore，没有 .gitignore 就创建，改动过的 .gitignore 放进本次提交。",
     "4. 提交哪些文件以忽略规则为准，直接处理，不要问我：被忽略的一律不提交，不要用 git add -f。已经被 git 跟踪的文件照常提交，不要为它们改忽略规则或把它们移出仓库；其中的密钥文件有改动时跳过。项目一直提交编译产物时（看项目说明和 git 历史），这些产物不写进 .gitignore，编译产物和源码放在同一个提交里。",
-    "5. 参照最近的 git log 风格写提交信息，说清楚改了什么和为什么，写到临时文件里，再用脚本提交。除 .gitignore 外不要改项目文件。",
+    "5. 参照最近的 git log 风格写提交信息，说清楚改了什么和为什么，写到临时文件里，再用脚本提交。除了解决问题需要的修改和 .gitignore，不要改项目文件。",
     push
-      ? "6. 提交后用脚本的 push 推送；没有改动但有未推送的提交时直接推送。远程有新提交导致推送被拒时停下，让我先更新。最后汇报提交摘要、新增的忽略项、跳过的文件和推送结果。"
+      ? "6. 提交后用脚本的 push 推送；没有改动但有未推送的提交时直接推送。远程有新提交导致推送被拒时，用脚本的 pull 合并，有冲突按第 1 步的做法解决，涉及前端时重新编译，再推送。最后汇报提交摘要、新增的忽略项、跳过的文件和推送结果。"
       : "6. 没有改动就直接说明。提交完成后列出提交摘要、新增的忽略项和跳过的文件，不要推送。",
+    ...resolveRules("要丢弃改动、改写提交历史、强制推送或删除数据"),
+    "项目代码导致编译或提交钩子失败时，做最小的修改让它通过，修改随本次提交一起提交，汇报里列出改了哪些文件和原因。提交身份没配置时沿用我 Mac 上的 git 配置，Mac 上也没有时问我。",
   ].join("\n");
 }
 
@@ -275,36 +272,35 @@ function resolvePrompt(): string {
   return [
     "请处理当前项目的 git 冲突。这是我主动发起的请求。目录本身不是 git 仓库时，检查下一层子目录里的仓库。",
     "1. 用 git status 找出有冲突的文件和进行中的操作（merge、rebase、cherry-pick、revert，或 stash 恢复产生的冲突）。",
-    "2. 看两边的提交记录和改动，理解各自意图后解决冲突，两边的功能都要保留。无法判断取舍时问我，不要随便丢掉一边。",
-    "3. 前端编译产物的冲突不要手工合并：先解决源码冲突，再用项目的构建命令重新编译生成。",
-    "4. 确认没有残留的冲突标记，相关代码编译通过。",
-    "5. 解决后 git add 冲突文件，再按进行中的操作收尾：merge 用 git commit --no-edit；rebase、cherry-pick、revert 用 GIT_EDITOR=true 加 --continue，直到结束；stash 恢复的冲突只 git add，不提交也不删除 stash。",
+    ...CONFLICT_STEPS.map((step, index) => `${index + 2}. ${step}`),
     "6. 不要 abort、reset 或丢弃改动，不要跳过钩子，不要推送。最后说明每个冲突是怎么解决的。",
+    ...resolveRules("两边的改动无法同时保留需要取舍，或要丢弃改动"),
   ].join("\n");
 }
 
 function startPrompt(hostBuild: boolean): string {
   return [
     "请启动当前项目的所有服务。这是我主动发起的启动请求。",
-    ...scriptRules("start", hostBuild, "ask"),
+    ...scriptRules("start", hostBuild),
     "脚本需要做到：",
     "1. 写脚本前按项目的 CLAUDE.md、AGENTS.md、README 和构建文件找全要启动的东西：中间件（数据库、缓存、消息队列等）、后端服务、前端。",
     "2. 按依赖顺序启动：先中间件，再后端，后端端口或健康检查通过后再启动前端，前端的接口代理指向本次启动的后端。只有后端或只有前端的项目启动有的部分。",
     "3. 项目有多套运行 profile 时用本地开发那套（如 local、dev），不要连生产环境。",
-    "4. 已经在运行的服务不要重复启动。端口被别的程序占用时报告占用者，不要结束它。缺少依赖时按项目说明安装。",
+    "4. 已经在运行的服务不要重复启动。端口被别的程序占用时用启动参数或环境变量换一个端口，前端代理跟着改，不要结束占用端口的程序。缺少依赖时按项目说明安装。",
     "5. 在虚拟机里还是在 Mac 上启动，遵循当前环境说明。虚拟机里的服务用 setsid nohup <命令> > <日志文件> 2>&1 < /dev/null & 放到后台，日志写到 ~/.cage/logs/ 下，不要写进项目目录。",
     "6. 启动后检查进程、端口和日志，任何一个服务没起来就打印它的名字和日志末尾，并返回非 0。",
     "7. 最后打印每个服务的状态、访问地址、日志位置和停止方法。",
-    "失败时：不要改代码或配置，不要反复重试。说明哪个服务失败、原因（引用日志里的关键行）和建议的解决办法，然后问我是否要你解决，我同意后才动手。",
-    "成功时向我汇报脚本打印的结果。",
+    ...resolveRules("要删除或清空数据（数据库、数据卷等），或结束不是本次启动的程序"),
+    "项目代码导致启动失败时，做最小的修改让它通过，不要提交 git，汇报里列出改了哪些文件和原因。",
+    "全部启动后向我汇报脚本打印的结果和解决过的问题。",
   ].join("\n");
 }
 
-/** 部署时的问题由 agent 解决；mustAsk 是除了要我动手之外仍须先问的事。 */
+/** 所有任务遇到问题都由 agent 解决；mustAsk 是除了要我动手之外仍须先问的事。 */
 function resolveRules(mustAsk: string): string[] {
   return [
-    "遇到问题：部署过程中的问题都由你解决，不要停下来让我手工处理。缺工具、SDK 或依赖就安装，环境、脚本和构建配置的问题直接修，一种办法不行就换一种。",
-    `只有这些情况才问我：必须由我动手（连接或解锁设备、点信任或授权、登录账号、付费开通），或者${mustAsk}。问的时候说清原因和你建议的做法，我同意或处理好后接着部署。`,
+    "遇到问题：过程中的问题都由你解决，不要停下来，也不要让我手工处理。缺工具、SDK 或依赖就安装，本机默认版本不合用时换用合用的版本（如默认 JDK 缺组件就换完整的 JDK），环境、脚本和构建配置的问题直接修，一种办法不行就换一种。",
+    `只有这些情况才问我：必须由我动手（连接或解锁设备、点信任或授权、登录账号、付费开通），或者${mustAsk}。问的时候说清原因和你建议的做法，我同意或处理好后接着做。`,
   ];
 }
 
@@ -312,7 +308,7 @@ function envPrompt(app: string): string {
   const script = quoted(scriptPath("deploy-env", app));
   return [
     "请把当前项目部署到本次指定的 k8s 环境。这是我主动发起并确认过的部署请求。",
-    ...scriptRules("deploy-env", true, "resolve", app),
+    ...scriptRules("deploy-env", true, app),
     `- 环境信息全部用参数传入：bash ${script} <环境名> <kubeconfig> <profile> <namespace> <context>，没指定的传 -，脚本里不写死任何环境的值。`,
     "脚本需要做到（每次都用当前代码重新构建）：",
     "1. kubeconfig 在 Mac 上，kubectl、镜像构建和推送都放在 .mac.sh 里执行。每条 kubectl 都带 --kubeconfig，指定了 context、namespace 时带上对应参数。不要复制 kubeconfig，不要打印它的内容。",
@@ -372,7 +368,7 @@ const DEPLOY_ASK: Record<DeviceAction, string> = {
 function devicePrompt(action: DeviceAction, app: string): string {
   return [
     `请把当前项目${ACTION_TITLE[action]}。这是我主动发起的部署请求，不涉及任何远程服务器或线上环境。`,
-    ...scriptRules(action, true, "resolve", app),
+    ...scriptRules(action, true, app),
     "脚本需要做到（每次执行都用当前代码重新构建）：",
     ...DEPLOY_STEPS[action],
     "写脚本前先按项目的 CLAUDE.md、AGENTS.md、README 和构建文件确认构建与安装方式；跨平台项目缺这个平台的原生工程时，用框架自带的命令生成（如 flutter create、expo prebuild、cap add、tauri android init）；项目里没有能打出这个平台包的工程时直接说明，不要改造项目，也不用写脚本。",

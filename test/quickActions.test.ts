@@ -77,16 +77,24 @@ describe("快捷操作的启动参数", () => {
     }
   });
 
+  it("任务遇到问题由 agent 解决，不停下来", () => {
+    for (const action of Object.keys(ACTION_TITLE) as QuickAction[]) {
+      const prompt = actionPrompt(action, true);
+      expect(prompt).toContain("过程中的问题都由你解决");
+      expect(prompt).not.toContain("并停下");
+      expect(prompt).not.toContain("时停下");
+    }
+    expect(actionPrompt("push", true)).toContain("pull <仓库>");
+    expect(actionPrompt("commit", true)).not.toContain("pull <仓库>");
+  });
+
   it("每个固定流程的动作复用自己的脚本，报错才修改", () => {
     for (const action of (Object.keys(ACTION_TITLE) as QuickAction[]).filter((item) => item !== "resolve")) {
-      const asks = action === "start";
       const prompt = actionPrompt(action, true);
       const script = scriptPath(action === "push" ? "commit" : action);
       expect(prompt).toContain(`bash ${script}`);
       expect(prompt).toContain("执行成功时不要改脚本");
-      const onFailure = asks ? "问我是否要你解决" : isDeployAction(action) ? "部署过程中的问题都由你解决" : "修改脚本后重跑";
-      expect(prompt).toContain(onFailure);
-      if (asks) expect(prompt).not.toContain("修改脚本后重跑");
+      expect(prompt).toContain("处理后重跑脚本");
       expect(prompt).toContain("退出码 2");
       expect(followUpInput(action, true)).toContain(script);
     }

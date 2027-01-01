@@ -2042,6 +2042,7 @@ button.select .icon {
   margin-top: 0;
 }
 .dialog.git-dialog {
+  width: 640px;
   height: min(600px, calc(100vh - 48px));
 }
 .git-dialog .panel-body {
