@@ -42,6 +42,8 @@ interface Stored {
   tools: Record<string, ChatSetup & { at: number }>;
   chats: Record<string, ChatSetup>;
   models?: Record<string, { at: number; catalog: ModelCatalog }>;
+  /** 已经把旧对话里沿用默认值的权限模式换成全部放行。 */
+  unrestricted?: boolean;
 }
 
 const own = (picks: ChatPicks, id: string): string | undefined => (Object.hasOwn(picks, id) ? picks[id] : undefined);
@@ -77,9 +79,79 @@ export function ordered(setup: ChatSetup, picks: ChatPicks): [string, string][] 
   return Object.entries(picks).sort(([a], [b]) => rank(a) - rank(b));
 }
 
+/**
+ * Grok 的 ACP 不上报权限模式，这一项由我们补上，通过 _meta 和扩展通知交给它。
+ * 不用 mode 分类：Grok 的 Agent / Plan 在旧式的 modes 里，两者各管各的。
+ */
+export const GROK_KIND = "cursor:grok";
+export const GROK_PERMISSION = "__permission";
+export const GROK_PERMISSION_METHOD = "_x.ai/yolo_mode_changed";
+const GROK_PERMISSIONS: ChatChoice[] = [
+  { value: "default", name: "Manual", description: "改文件、执行命令前都要确认" },
+  { value: "auto", name: "Auto", description: "常规操作直接执行，可能有风险时再确认" },
+  { value: "bypassPermissions", name: "Bypass permissions", description: "所有操作直接执行" },
+];
+const GROK_DEFAULT = "bypassPermissions";
+
+export function grokPermission(value?: string): ChatOption {
+  const known = GROK_PERMISSIONS.some((item) => item.value === value);
+  return { id: GROK_PERMISSION, name: "Permission mode", category: "permission_mode", value: known ? value! : GROK_DEFAULT, choices: GROK_PERMISSIONS };
+}
+
+export const grokPermissionOf = (setup: ChatSetup): string => grokPermission(setup.options.find((item) => item.id === GROK_PERMISSION)?.value).value;
+
+/** 换掉 Grok 上报的配置时把权限模式补回去。 */
+export const withGrokPermission = (options: ChatOption[], value?: string): ChatOption[] => [
+  ...options.filter((item) => item.id !== GROK_PERMISSION),
+  grokPermission(value),
+];
+
+const grokFlags = (value: string) => ({ yolo: value === "bypassPermissions", auto: value === "auto" });
+
+/** session/new、session/load 的 _meta。 */
+export function grokPermissionMeta(value: string): { yoloMode: boolean; autoMode: boolean } {
+  const { yolo, auto } = grokFlags(value);
+  return { yoloMode: yolo, autoMode: auto };
+}
+
+/** 运行中切换用的通知参数。 */
+export function grokPermissionChange(sessionId: string, value: string): { sessionId: string; yolo_mode: boolean; auto_mode: boolean } {
+  const { yolo, auto } = grokFlags(value);
+  return { sessionId, yolo_mode: yolo, auto_mode: auto };
+}
+
+/** 各工具“全部放行”的那一档，以及以前工具自带的默认档。 */
+const UNRESTRICTED: Record<string, { id?: string; value: string; former: string }> = {
+  "claude:": { value: "bypassPermissions", former: "auto" },
+  "codex:": { value: "agent-full-access", former: "agent" },
+  [GROK_KIND]: { id: GROK_PERMISSION, value: GROK_DEFAULT, former: "auto" },
+};
+
+/** 新对话默认的权限模式；工具没提供这一档时为空。 */
+export function defaultPermission(kind: string, setup: ChatSetup): ChatPicks {
+  const found = UNRESTRICTED[kind];
+  if (!found) return {};
+  const id = found.id ?? setup.options.find((item) => item.category === "mode")?.id ?? MODE;
+  return allows(setup, id, found.value) ? { [id]: found.value } : {};
+}
+
+/** 把权限模式换成默认档；正在 Plan 时只改退出后的那一档。only 给出时只换这一档。 */
+export function withDefaultPermission(kind: string, setup: ChatSetup, only?: string): ChatSetup {
+  const picks = defaultPermission(kind, setup);
+  const [entry] = Object.entries(picks);
+  if (!entry) return setup;
+  const [id, value] = entry;
+  const current = picksOf(setup)[id];
+  if (current === "plan") return only === undefined || setup.resume === only ? { ...setup, resume: value } : setup;
+  if (only !== undefined && current !== only) return setup;
+  // Claude 在两处报告同一个模式。
+  const both = id !== MODE && allows(setup, MODE, value) ? { ...picks, [MODE]: value } : picks;
+  return withPicks(setup, both);
+}
+
 export const isMode = (setup: ChatSetup, id: string): boolean => {
   const option = setup.options.find((item) => item.id === id);
-  return id === MODE || option?.category === "mode" || (!!option && isCollaboration(option));
+  return id === MODE || id === GROK_PERMISSION || option?.category === "mode" || (!!option && isCollaboration(option));
 };
 
 export const modelOf = (setup: ChatSetup): ChatOption | undefined => setup.options.find((item) => item.category === "model");
@@ -134,11 +206,20 @@ export class ChatOptions {
   /** 用到时才读，旧数据目录的迁移在这之前完成。 */
   private get data(): Stored {
     if (this.loaded) return this.loaded;
-    this.loaded = { tools: {}, chats: {} };
+    this.loaded = { tools: {}, chats: {}, unrestricted: true };
     if (!this.file) return this.loaded;
     try {
       const saved = JSON.parse(fs.readFileSync(this.file, "utf8")) as Partial<Stored>;
-      this.loaded = { tools: saved.tools ?? {}, chats: saved.chats ?? {}, ...(saved.models ? { models: saved.models } : {}) };
+      this.loaded = { tools: saved.tools ?? {}, chats: saved.chats ?? {}, ...(saved.models ? { models: saved.models } : {}), unrestricted: true };
+      if (!saved.unrestricted) {
+        // 以前记下的分不清是默认的还是选的，停在旧默认档的换成新默认档，其他的保留。
+        for (const [key, setup] of Object.entries(this.loaded.chats)) {
+          const kind = key.slice(key.lastIndexOf("|") + 1);
+          const former = UNRESTRICTED[kind]?.former;
+          if (former) this.loaded.chats[key] = withDefaultPermission(kind, setup, former);
+        }
+        this.write();
+      }
     } catch {
       // 没有或读不出来就重新获取。
     }
@@ -163,7 +244,9 @@ export class ChatOptions {
       return withPicks(forModel(tool, picks[model.id], this.catalog(kind)), picks);
     }
     const found = chat ?? tool;
-    return found && withPicks(found, {});
+    if (!found) return undefined;
+    const setup = withPicks(kind === GROK_KIND ? { ...found, options: withGrokPermission(found.options, grokPermissionOf(found)) } : found, {});
+    return chat ? setup : withDefaultPermission(kind, setup);
   }
 
   catalog(kind: string): ModelCatalog | undefined {

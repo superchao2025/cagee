@@ -29,6 +29,7 @@ const BY_ID: Record<string, OptionLabel> = {
 const BY_CATEGORY: Record<string, OptionLabel> = {
   model: MODEL,
   mode: MODE,
+  permission_mode: MODE,
   thought_level: EFFORT,
   speed: SPEED,
   collaboration_mode: { label: "协作模式", hint: "直接动手，还是先给出计划" },

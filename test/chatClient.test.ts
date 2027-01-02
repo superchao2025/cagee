@@ -7,7 +7,7 @@ import type { request } from "../src/core/api";
 import type { ChatStart } from "../src/core/daemon";
 import type { GitRepo } from "../src/core/git";
 import { ChatFiles, type ChatAttachment } from "../src/main/chatFiles";
-import { ChatOptions } from "../src/main/chatOptions";
+import { ChatOptions, GROK_PERMISSION } from "../src/main/chatOptions";
 import { Chats, type ChatDeps, type ChatEvent, type ChatLive } from "../src/main/chats";
 import { tempDir } from "./helpers";
 
@@ -207,6 +207,34 @@ describe("对话客户端", () => {
     await late.chats.send({ ...grok, chainId: other, text: "", compact: true });
     expect((await ready(late.events, mark)).compact).toBe("compress");
     expect((await textsOf(late.chats, other)).at(-1)).toContain("上下文已压缩");
+  });
+
+  it("Grok 的权限模式默认全部放行，可以预选和随时切换，续接时沿用", async () => {
+    const grok = { ...message, cli: "grok" as const };
+    const options = new ChatOptions();
+    // 旧缓存里没有这一项。
+    options.saveTool("cursor:grok", { options: [] });
+    const { chats, events } = setup(["--config"], undefined, { options });
+    const level = (view: { options: { id: string; value: string }[] } | null) => view?.options.find((item) => item.id === GROK_PERMISSION)?.value;
+    const say = async (chainId?: string) => {
+      const after = events.length;
+      const id = await chats.send({ ...grok, chainId, text: "放行档位" });
+      await ready(events, after);
+      return { id, said: (await textsOf(chats, id)).at(-1), shown: level((await chats.open(id)).live) };
+    };
+    expect(level(await chats.setup(grok))).toBe("bypassPermissions");
+    await chats.preset(grok, GROK_PERMISSION, "default");
+    const first = await say();
+    expect(first).toMatchObject({ said: "assistant:ask", shown: "default" });
+    const chainId = first.id;
+    await expect(chats.setOption(chainId, GROK_PERMISSION, "x")).rejects.toThrow();
+    await chats.setOption(chainId, GROK_PERMISSION, "auto");
+    await chats.setOption(chainId, "model", "b");
+    expect(await say(chainId)).toMatchObject({ said: "assistant:auto", shown: "auto" });
+    await chats.release(chainId);
+    expect(level(await chats.setup(grok))).toBe("bypassPermissions");
+    expect(level(await chats.setup({ ...grok, chainId }))).toBe("auto");
+    expect(await say(chainId)).toMatchObject({ said: "assistant:auto", shown: "auto" });
   });
 
   it("工具没启动时也能看和选配置，发送时先生效，续接时沿用", async () => {

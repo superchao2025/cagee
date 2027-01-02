@@ -88,7 +88,15 @@ import { ChatFiles, type ChatAttachment } from "./chatFiles";
 import {
   allows,
   ChatOptions,
+  defaultPermission,
   forModel,
+  GROK_KIND,
+  GROK_PERMISSION,
+  GROK_PERMISSION_METHOD,
+  grokPermission,
+  grokPermissionChange,
+  grokPermissionMeta,
+  grokPermissionOf,
   hasSetup,
   isMode,
   isModelParam,
@@ -100,6 +108,8 @@ import {
   picksOf,
   RESUME,
   splitVariant,
+  withDefaultPermission,
+  withGrokPermission,
   withoutParams,
   withPicks,
   type ChatChoice,
@@ -404,6 +414,8 @@ interface Conversation {
   unseenFrom?: number;
   /** 本轮压缩中适配器自己的过程调用。 */
   compactCall?: { id: string; failure?: string };
+  /** 交给 Grok 的权限模式；其他工具没有。 */
+  permission?: string;
   /** 配置已经套用到这次启动的进程上。 */
   configured?: boolean;
   /** 修改消息时正在回退：loading 阶段可以放弃，cutting 阶段要等它做完。 */
@@ -658,6 +670,7 @@ export class Chats {
       if (!ready) await this.deps.api("POST", "/chats/adapters/install", { agent: start.agent });
     }
     const conversation = blank({ ...start, chainId: "probe" }, []);
+    if (kind === GROK_KIND) conversation.permission = grokPermission().value;
     this.probing.add(conversation);
     const timer = setTimeout(() => this.endProbe(conversation), PROBE_MS);
     try {
@@ -696,7 +709,12 @@ export class Chats {
       return;
     }
     const before = { ...live };
-    if (id === MODE) {
+    if (id === GROK_PERMISSION && conversation.permission) {
+      if (!allows(live, id, value)) throw new Error("这个选项已经不可用");
+      await agent.notify(GROK_PERMISSION_METHOD, grokPermissionChange(sessionId, value));
+      conversation.permission = value;
+      live.options = this.optionsOf(conversation, live.options);
+    } else if (id === MODE) {
       await agent.request(methods.agent.session.setMode, { sessionId, modeId: value });
       if (live.modes) live.modes = { ...live.modes, current: value };
     } else {
@@ -706,7 +724,7 @@ export class Chats {
         configId: id,
         ...(boolean ? { type: "boolean" as const, value: value === "true" } : { value }),
       });
-      live.options = flatten(response.configOptions);
+      live.options = this.optionsOf(conversation, flatten(response.configOptions));
     }
     this.trackMode(live, before);
     if (conversation.configured) this.remember(conversation);
@@ -747,7 +765,7 @@ export class Chats {
       // 换了模型：用界面上显示的那组参数，原来模型的参数不带过去。
       saved = { ...withoutParams(saved, catalog), ...paramPicks(this.picked(shownBase, kind, chosen)) };
     }
-    const wanted = { ...saved, ...chosen };
+    const wanted = { ...defaultPermission(kind, live), ...saved, ...chosen };
     for (const [id, value] of ordered(live, wanted)) {
       if (conversation.closed) return false;
       if ((id === MODE && byMode) || picksOf(live)[id] === value) continue;
@@ -783,7 +801,7 @@ export class Chats {
       }
     }
     // 界面上显示的那一档优先；没有缓存时用这次启动时的。
-    const shown = resume ? { ...live, resume } : (shownBase ?? before);
+    const shown = resume ? { ...live, resume } : (shownBase ?? withDefaultPermission(kind, live));
     if (shown) this.trackMode(live, resumeOf(live, shown) ? shown : { ...live });
     conversation.configured = true;
     this.remember(conversation);
@@ -1181,7 +1199,7 @@ export class Chats {
     const agent = connection.agent;
     const capabilities = (init.agentCapabilities?.sessionCapabilities ?? {}) as { fork?: unknown; close?: unknown };
     if (fork && !capabilities.fork) throw new Error(`当前版本的 ${speaker(start)} 不支持修改已发出的消息`);
-    const request = this.sessionRequest(start, init, true);
+    const request = this.sessionRequest(conversation, start, init, true);
     const source = start.nativeId;
     let plan: RewindPlan = { empty: true, from: 0 };
     if (source) {
@@ -1200,7 +1218,8 @@ export class Chats {
       }
       conversation.replay = undefined;
       this.applyState(conversation, loaded?.modes, loaded?.configOptions);
-      if (!this.options.chat(chainId, kindOf(start))) this.remember(conversation);
+      const kind = kindOf(start);
+      if (!this.options.chat(chainId, kind)) this.options.saveChat(chainId, kind, withDefaultPermission(kind, conversation.live));
       let history = replay.history();
       if (!fork) {
         const listed = await this.bounded(agent.request<{ rewind_points?: GrokPoint[] }>("_x.ai/rewind/points", { sessionId: source })).catch((err: unknown) => {
@@ -1237,6 +1256,7 @@ export class Chats {
         }),
       );
       if (!done?.success) throw new Error(`${speaker(start)} 没能退回到这条消息${done?.error ? `：${done.error}` : ""}`);
+      if (conversation.permission) await agent.notify(GROK_PERMISSION_METHOD, grokPermissionChange(source!, conversation.permission));
     }
     await this.deps.api("POST", "/chats/rewind", { sessionId: start.sessionId, seq, nativeId: conversation.acpSessionId, seenSeq: plan.from, ...(title ? { title } : {}) });
     items.length = seq;
@@ -1785,13 +1805,17 @@ export class Chats {
     return { connection, init };
   }
 
-  private sessionRequest(start: ChatStart, init: InitializeResponse, earlier: boolean): NewSessionRequest {
+  private sessionRequest(conversation: Conversation, start: ChatStart, init: InitializeResponse, earlier: boolean): NewSessionRequest {
     // 附件复制在共享临时目录里，读取时不应再逐个询问。
     const directories = [...start.additionalDirectories, this.attachments.sharedDir(), ...(earlier ? [HANDOFF_DIR] : [])];
+    const kind = kindOf(start);
+    // Grok 自己不记权限模式，建会话时就带上这段对话选的那一档。
+    if (kind === GROK_KIND) conversation.permission = grokPermissionOf(this.preview(start.chainId, "", kind));
     return {
       cwd: start.cwd,
       mcpServers: [],
       ...(start.agent === "claude" ? { _meta: CLAUDE_TASK_META } : {}),
+      ...(conversation.permission ? { _meta: grokPermissionMeta(conversation.permission) } : {}),
       ...(directories.length && init.agentCapabilities?.sessionCapabilities?.additionalDirectories ? { additionalDirectories: directories } : {}),
     };
   }
@@ -1801,7 +1825,7 @@ export class Chats {
     const agent = connection.agent;
 
     const earlier = conversation.items.slice(0, userIndex);
-    const request = this.sessionRequest(start, init, earlier.length > 0);
+    const request = this.sessionRequest(conversation, start, init, earlier.length > 0);
     let resumed = false;
     if (start.nativeId && init.agentCapabilities?.loadSession) {
       try {
@@ -1893,8 +1917,12 @@ export class Chats {
 
   private applyState(conversation: Conversation, modes?: SessionModeState | null, options?: SessionConfigOption[] | null): void {
     if (modes) conversation.live.modes = modesOf(modes);
-    if (options) conversation.live.options = flatten(options);
+    if (options || conversation.permission) conversation.live.options = this.optionsOf(conversation, options ? flatten(options) : conversation.live.options);
     this.emitLive(conversation);
+  }
+
+  private optionsOf(conversation: Conversation, options: ChatOption[]): ChatOption[] {
+    return conversation.permission ? withGrokPermission(options, conversation.permission) : options;
   }
 
   private update(conversation: Conversation, notification: SessionNotification): void {
@@ -1921,7 +1949,7 @@ export class Chats {
       this.markPlanning(conversation, before);
     } else if (update.sessionUpdate === "config_option_update") {
       const before = { ...live };
-      live.options = flatten(update.configOptions);
+      live.options = this.optionsOf(conversation, flatten(update.configOptions));
       this.trackMode(live, before);
       this.markPlanning(conversation, before);
     } else if (update.sessionUpdate === "available_commands_update") {

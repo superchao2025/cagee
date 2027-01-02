@@ -10,7 +10,8 @@ await build({
   outdir: "dist/renderer",
   logLevel: "warning",
 });
-for (const file of ["index.html", "style.css", "chat.css", "workspace.css", "settings.css", "vm.css", "network.css"]) {
+for (const file of ["index.html", "style.css", "chat.css", "workspace.css", "settings.css", "vm.css", "network.css", "home.css"]) {
   fs.copyFileSync(`src/renderer/${file}`, `dist/renderer/${file}`);
 }
+fs.cpSync("src/renderer/mascots", "dist/renderer/mascots", { recursive: true });
 fs.copyFileSync("node_modules/@xterm/xterm/css/xterm.css", "dist/renderer/xterm.css");

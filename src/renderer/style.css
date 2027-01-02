@@ -28,7 +28,7 @@
   --find-current: light-dark(#f0b429, #9a7300);
   --claude-soft: light-dark(#f6e3d8, #3f2c21);
   --claude-ink: light-dark(#9a4e23, #e08a63);
-    --grok-soft: light-dark(#ece4f6, #322a4c);
+  --grok-soft: light-dark(#ece4f6, #322a4c);
   --grok-ink: light-dark(#5b3d8c, #b495e8);
   --codex-soft: light-dark(#dcefe4, #1f372a);
   --codex-ink: light-dark(#1f6b45, #5fc593);
@@ -529,41 +529,6 @@ main {
   max-width: 720px;
   margin: 0 auto;
   padding: 20px 24px 40px;
-}
-#home {
-  min-height: 100%;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  padding: 24px;
-  text-align: center;
-}
-.logo {
-  color: var(--ink);
-}
-.logo .icon {
-  width: 56px;
-  height: 56px;
-}
-#home h1 {
-  font-size: 22px;
-  margin: 12px 0 20px;
-}
-.hero-card {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 14px;
-  min-width: 340px;
-  padding: 20px 28px;
-  border: 1px solid var(--line);
-  border-radius: 14px;
-  background: var(--chrome);
-}
-#home p {
-  max-width: 520px;
-  white-space: pre-wrap;
 }
 h2 {
   font-size: 18px;

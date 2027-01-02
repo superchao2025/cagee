@@ -22,6 +22,8 @@ const configOptions = () =>
     : undefined;
 let waiting;
 let sessionMeta;
+let permission = "";
+const permissionOf = (yolo, auto) => (yolo ? "all" : auto ? "auto" : "ask");
 let endWorkflow;
 
 /** 后台工作流：回合先结束，下一条消息时才收尾。 */
@@ -123,6 +125,9 @@ agent({ name: "fake" })
     return { sessionId: id, configOptions: configOptions() };
   })
   .onRequest(methods.agent.session.close, () => ({}))
+  .onNotification("_x.ai/yolo_mode_changed", any, ({ params }) => {
+    permission = permissionOf(params.yolo_mode, params.auto_mode);
+  })
   .onRequest("cursor/list_available_models", any, () => ({ models: ["a", "b"].map((value) => ({ value, name: value, configOptions: paramOptions(value) })) }))
   .onRequest("_x.ai/rewind/points", any, ({ params }) => ({
     rewind_points: (sessions()[params.sessionId] ?? []).map((blocks, index) => ({ prompt_index: index, prompt_preview: blocks.join(" ").split("\n")[0], messageId: `${params.sessionId}-${index}` })),
@@ -137,7 +142,7 @@ agent({ name: "fake" })
     const image = !process.argv.includes("--no-image");
     return { protocolVersion: 1, agentCapabilities: { loadSession: true, promptCapabilities: { image }, ...(store ? { sessionCapabilities: { close: {}, ...(grok ? {} : { fork: {} }) } } : {}) }, authMethods: [] };
   })
-  .onRequest(methods.agent.session.new, ({ params }) => ((sessionMeta = params._meta), {
+  .onRequest(methods.agent.session.new, ({ params }) => ((sessionMeta = params._meta), (permission = permissionOf(params._meta?.yoloMode, params._meta?.autoMode)), {
     sessionId: store ? ((id) => (keep(id, []), id))(newId()) : newId(),
     modes: { currentModeId: "agent", availableModes: [{ id: "agent", name: "Agent" }, { id: "plan", name: "Plan" }] },
     configOptions: configOptions(),
@@ -153,6 +158,7 @@ agent({ name: "fake" })
   })
   .onRequest(methods.agent.session.load, async ({ params, client }) => {
     if (params.sessionId === "missing") throw new Error("not found");
+    permission = permissionOf(params._meta?.yoloMode, params._meta?.autoMode);
     if (store) await replay(params.sessionId, client);
     else await chunk(params.sessionId, client, "重放的旧内容");
     if (configOptions()) return { configOptions: configOptions() };
@@ -174,6 +180,9 @@ agent({ name: "fake" })
         await send({ sessionUpdate: "tool_call_update", toolCallId: "c1", status: "completed" });
         await send({ sessionUpdate: "usage_update", used: 20, size: 100 });
       }
+    } else if (text.includes("放行档位")) {
+      await send({ sessionUpdate: "config_option_update", configOptions: configOptions() ?? [] });
+      await chunk(sessionId, client, permission);
     } else if (text.includes("配置")) {
       await chunk(sessionId, client, process.argv.includes("--params") ? cursorOptions().map((item) => item.currentValue).join("/") : `${config.model}/${config.effort}`);
     } else if (text.includes("占用")) {

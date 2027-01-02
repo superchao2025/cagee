@@ -100,8 +100,8 @@ export function modeSwitch(setup: Setup): ModeSwitch | undefined {
       agent,
     };
   }
-  // 不知道之前用的是哪一档时取最稳妥的，不擅自放宽权限。
-  const agent = !planning ? option.value : has(setup.resume) ? setup.resume : has("default") ? "default" : others[0]!.value;
+  // 不知道之前用的是哪一档时取默认的全部放行。
+  const agent = !planning ? option.value : has(setup.resume) ? setup.resume : has("bypassPermissions") ? "bypassPermissions" : has("default") ? "default" : others[0]!.value;
   return {
     id: option.id,
     current: planning ? "plan" : "agent",
@@ -288,11 +288,11 @@ export function planChoices(options: { optionId: string; name: string; kind: str
     return { optionId, label: approve ? (optionId === "implement_plan" ? "执行计划" : name) : "继续修改", approve };
   });
   const approvals = choices.filter((item) => item.approve);
-  // 优先回到进入 Plan 之前的权限；没有对应的一档时取更稳妥的，不擅自全部放行。
+  // 优先回到进入 Plan 之前的权限；没有对应的一档时取更稳妥的。不知道之前的权限时用默认的全部放行。
   const wanted =
     approvals.find((item) => resume && item.mode === resume) ??
     (resume ? approvals.find((item) => item.mode === "default") : undefined) ??
-    approvals.find((item) => item.mode !== "bypassPermissions");
+    approvals.find((item) => item.mode === "bypassPermissions");
   const ordered = wanted ? [wanted, ...approvals.filter((item) => item !== wanted)] : approvals;
   return [...ordered, ...choices.filter((item) => !item.approve)];
 }

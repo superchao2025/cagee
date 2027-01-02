@@ -42,10 +42,10 @@ describe("工作模式", () => {
     expect(modeSwitch(claude("plan"))?.agent).toBe("default");
   });
 
-  it("审批选项优先用原来的权限，不默认全部放行", () => {
+  it("审批选项优先用原来的权限，不知道时默认全部放行", () => {
     const options = ["exit-plan-bypass", "exit-plan-accept-edits", "exit-plan-default"].map((optionId) => ({ optionId, name: optionId, kind: "allow_once" }));
     options.unshift({ optionId: "reject", name: "No", kind: "reject_once" });
-    expect(planChoices(options)[0]!.mode).toBe("acceptEdits");
+    expect(planChoices(options)[0]!.mode).toBe("bypassPermissions");
     expect(planChoices(options, "default")[0]!.mode).toBe("default");
     expect(planChoices(options, "auto")[0]!.mode).toBe("default");
     expect(planChoices(options).at(-1)).toMatchObject({ optionId: "reject", approve: false });
@@ -194,6 +194,15 @@ function setup(kind: "claude" | "codex" | "grok" | "cursor") {
 }
 
 describe("对话里的 Plan 模式", () => {
+  it("Claude：新对话默认全部放行，预选 Plan 时退出后也是", async () => {
+    const t = setup("claude");
+    expect(modeSwitch(await t.chats.setup(t.target))?.agent).toBe("bypassPermissions");
+    expect((await t.chats.preset(t.target, "mode", "plan")).resume).toBe("bypassPermissions");
+    expect(modeSwitch(await t.turn("hi", {}))).toMatchObject({ current: "plan", agent: "bypassPermissions" });
+    const direct = setup("claude");
+    expect(modeSwitch(await direct.turn("hi", {}))?.agent).toBe("bypassPermissions");
+  });
+
   it("Claude：记住原来的权限，在卡片上确认", async () => {
     const t = setup("claude");
     await t.chats.setup(t.target);

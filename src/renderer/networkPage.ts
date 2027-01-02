@@ -555,6 +555,10 @@ function toggleAll(): void {
   changed();
 }
 
+export function revealCheck(id?: string): void {
+  reveal(id);
+}
+
 function reveal(id?: string): void {
   const page = ensure();
   const check = id ? state.status?.report?.checks.find((item) => item.id === id) : visibleIssues()[0];

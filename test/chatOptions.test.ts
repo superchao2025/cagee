@@ -1,3 +1,4 @@
+import fs from "node:fs";
 import { describe, expect, it } from "vitest";
 import { ChatOptions, forModel, isVariantSetup, ordered, splitVariant, withoutParams, withPicks, type ChatOption, type ChatSetup } from "../src/main/chatOptions";
 import { tempDir } from "./helpers";
@@ -20,6 +21,19 @@ describe("对话配置缓存", () => {
     expect(again.view("", "codex:")).toEqual(setup);
     expect(again.view("c1", "codex:")!.options[1]!.value).toBe("b");
     expect(again.view("c1", "claude:")).toBeUndefined();
+  });
+
+  it("新对话默认全部放行，旧对话里的旧默认档只换一次", () => {
+    const file = `${tempDir()}/options.json`;
+    const codex = (value: string): ChatSetup => ({
+      options: [{ id: "mode", name: "Mode", category: "mode", value, choices: ["read-only", "agent", "agent-full-access"].map((item) => ({ value: item, name: item })) }],
+    });
+    fs.writeFileSync(file, JSON.stringify({ tools: { "codex:": { ...codex("agent"), at: 1 } }, chats: { "c1|codex:": codex("agent"), "c2|codex:": codex("read-only") } }));
+    const store = new ChatOptions(file);
+    const level = (from: ChatOptions, id: string) => from.view(id, "codex:")!.options[0]!.value;
+    expect(["", "c1", "c2"].map((id) => level(store, id))).toEqual(["agent-full-access", "agent-full-access", "read-only"]);
+    store.saveChat("c1", "codex:", codex("agent"));
+    expect(level(new ChatOptions(file), "c1")).toBe("agent");
   });
 
   it("忽略失效的值，模型先套用", () => {
