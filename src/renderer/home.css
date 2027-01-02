@@ -404,6 +404,9 @@ button.boot-mascot:hover img {
   gap: 8px;
   min-width: 0;
 }
+.boot-row .set-button {
+  margin-left: 6px;
+}
 .boot-foot {
   flex-wrap: wrap;
 }
@@ -434,26 +437,6 @@ button.boot-mascot:hover img {
   width: 13px;
   height: 13px;
 }
-.boot-auto {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  min-width: 0;
-  color: var(--muted);
-  font-size: 12px;
-}
-.boot-auto > span {
-  overflow: hidden;
-  white-space: nowrap;
-  text-overflow: ellipsis;
-  cursor: pointer;
-}
-.boot-auto button.set-switch {
-  zoom: 0.8;
-}
-.boot-below > .boot-auto {
-  align-self: center;
-}
 button.boot-link,
 button.boot-link:hover:not(:disabled) {
   align-self: flex-start;
@@ -466,8 +449,7 @@ button.boot-link:hover:not(:disabled) {
 button.boot-link:hover:not(:disabled) {
   text-decoration: underline;
 }
-.boot-section button.boot-link,
-.boot-countdown button.boot-link {
+.boot-section button.boot-link {
   align-self: center;
 }
 
@@ -737,25 +719,6 @@ button.boot-tool {
   color: var(--muted);
   text-align: center;
 }
-.boot-countdown {
-  position: relative;
-  display: flex;
-  justify-content: center;
-  gap: 8px;
-  padding-bottom: 6px;
-  overflow: hidden;
-  color: var(--muted);
-  font-size: 12px;
-}
-.boot-countdown::after {
-  content: "";
-  position: absolute;
-  inset: auto 0 0;
-  height: 2px;
-  background: var(--success);
-  transform-origin: left;
-  animation: boot-count 1.8s linear forwards;
-}
 .boot-section {
   color: var(--muted);
   font-size: 12px;
@@ -960,12 +923,6 @@ button.boot-project-add:hover:not(:disabled) {
     transform: translate(14px, -46px) scale(1.1);
   }
 }
-@keyframes boot-count {
-  to {
-    transform: scaleX(0);
-  }
-}
-
 @media (prefers-reduced-motion: reduce) {
   #home,
   #home *,

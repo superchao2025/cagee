@@ -37,13 +37,11 @@ import { revealCheck } from "./networkPage";
 import { openNewProject } from "./newProjectDialog";
 import { scopeLabel } from "./projectHome";
 import { ago, newSessionMenu } from "./sessionActions";
-import { button, errorText, progress, shortPath, spinner, toggle, toolGlyph, type Child } from "./settingsUi";
+import { button, errorText, progress, shortPath, spinner, toolGlyph, type Child } from "./settingsUi";
 import { agentName, changed, chatOnly, post, refresh, sessionKinds, show, showSettings, state } from "./store";
 import { scopeOf } from "./workspaceState";
 import { currentProject, selectProject } from "./workspaceView";
 
-const AUTO_KEY = "homeAutoEnter";
-const AUTO_DELAY = 1_800;
 const PROJECT_LIMIT = 4;
 const ISSUE_LIMIT = 3;
 const LOG_LIMIT = 8;
@@ -106,7 +104,6 @@ let leaving = false;
 /** 角色跳一下、页面淡出后再进项目。 */
 function enter(scope: string): void {
   if (leaving) return;
-  cancelAuto();
   const go = () => {
     leaving = false;
     $("home").classList.remove("leaving");
@@ -119,46 +116,6 @@ function enter(scope: string): void {
   ui?.mascots.forEach((item, index) => hop(item, index * 50));
   $("home").classList.add("leaving");
   setTimeout(go, 320);
-}
-
-// ---------- 就绪后自动进入 ----------
-
-let autoEnter = localStorage.getItem(AUTO_KEY) === "1";
-let autoTimer = 0;
-/** 每次打开窗口只自动进入一次。 */
-let autoDone = false;
-
-function cancelAuto(): void {
-  if (!autoTimer) return;
-  clearTimeout(autoTimer);
-  autoTimer = 0;
-  autoDone = true;
-}
-
-function scheduleAuto(): void {
-  if (!autoEnter || autoDone || autoTimer || !state.status?.config.workspaces.length) return;
-  autoTimer = window.setTimeout(() => {
-    autoTimer = 0;
-    autoDone = true;
-    if (state.view === "home" && view?.scene === "ready" && !document.querySelector(".menu, .dialog-mask")) enter(currentProject());
-    else changed();
-  }, AUTO_DELAY);
-}
-
-function autoSwitch(): HTMLElement {
-  const label = `就绪后自动进入「${scopeLabel(currentProject())}」`;
-  const control = keep(
-    toggle(label, autoEnter, (next) => {
-      autoEnter = next;
-      localStorage.setItem(AUTO_KEY, next ? "1" : "0");
-      // 已经就绪时打开开关，留到下次启动再生效。
-      autoDone = view?.scene === "ready";
-      if (!next) cancelAuto();
-      changed();
-    }),
-    "auto",
-  );
-  return h("div", { class: "boot-auto" }, control, h("span", { textContent: label, title: label, onclick: () => control.click() }));
 }
 
 // ---------- 角色 ----------
@@ -308,16 +265,6 @@ function ensure(): Ui {
   const log = h("span", { class: "boot-log-line" });
   const tip = h("span", { textContent: tips[tipAt]! });
   $("home").replaceChildren(stage, head, card, below);
-  // 倒计时期间用户自己动手操作，就不再自动跳走。
-  $("home").addEventListener(
-    "pointerdown",
-    (event) => {
-      if (!autoTimer || (event.target as HTMLElement).closest(".boot-countdown")) return;
-      cancelAuto();
-      setTimeout(changed, 400);
-    },
-    true,
-  );
   ui = { stage, mascots, head, card, below, live, log, logList, tip };
   setInterval(tick, 1_000);
   return ui;
@@ -381,15 +328,14 @@ function busyCard(page: Ui, status: Status): Child[] {
       ),
     ),
     progress(percent),
-    h("div", { class: "boot-row" }, more, h("span", { class: "boot-timer", title: "已等待的时间" }, lucide(Timer), page.live)),
-    page.logList,
     h(
       "div",
-      { class: "boot-foot" },
-      status.config.workspaces.length > 0 && autoSwitch(),
-      h("span", { class: "spacer" }),
+      { class: "boot-row" },
+      more,
+      h("span", { class: "boot-timer", title: "已等待的时间" }, lucide(Timer), page.live),
       action("network", "查看网络检查", openNetwork, { icon: ShieldCheck }),
     ),
+    page.logList,
   ];
 }
 
@@ -549,24 +495,6 @@ function readyCard(page: Ui, status: Status): Child[] {
     !hasAccount && h("p", { class: "boot-note", textContent: "还没有账号。添加并登录一个工具账号后就能开始会话。" }),
     hasAccount && !hasProject && h("p", { class: "boot-note", textContent: "新建一个项目，或把已有的文件夹加进来开始工作。" }),
     h("div", { class: "boot-actions" }, ...actions),
-    autoTimer > 0 &&
-      h(
-        "div",
-        { class: "boot-countdown" },
-        h("span", { textContent: `即将进入「${scopeLabel(scope)}」` }),
-        keep(
-          h("button", {
-            type: "button",
-            class: "boot-link",
-            textContent: "留在这里",
-            onclick: () => {
-              cancelAuto();
-              changed();
-            },
-          }),
-          "stay",
-        ),
-      ),
   ];
 }
 
@@ -649,7 +577,6 @@ function projectGrid(projects: ReturnType<typeof projectsOf>): Child[] {
         ),
       ),
     ),
-    !autoTimer && autoSwitch(),
   ];
 }
 
@@ -696,11 +623,6 @@ export function renderHome(): void {
 
   const before = view;
   view = next;
-  if (next.scene === "ready") scheduleAuto();
-  else if (autoTimer) {
-    clearTimeout(autoTimer);
-    autoTimer = 0;
-  }
 
   redraw(page.head, [next.title, next.desc], () => [
     h("h1", { textContent: next.title }),
@@ -722,9 +644,9 @@ export function renderHome(): void {
     redraw(page.below, "", () => []);
   } else if (status && next.scene === "ready") {
     const tools = AGENTS.map((agent) => toolView(status, agent));
-    redraw(page.card, [common, status.exit, tools, chatOnly(), !!autoTimer], () => readyCard(page, status));
+    redraw(page.card, [common, status.exit, tools, chatOnly()], () => readyCard(page, status));
     const projects = projectsOf(status);
-    redraw(page.below, [projects, chatOnly(), !!autoTimer, tools.some((tool) => !tool.noAccount)], () => projectGrid(projects));
+    redraw(page.below, [projects, chatOnly(), tools.some((tool) => !tool.noAccount)], () => projectGrid(projects));
   } else {
     redraw(page.card, common, () => (next.scene === "connecting" ? [] : idleCard(next)));
     redraw(page.below, "", () => []);
