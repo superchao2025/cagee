@@ -102,8 +102,7 @@
   width: 14px;
   height: 14px;
 }
-.ws-tab > .dot,
-.ws-tab > .spinner {
+.ws-tab > .dot {
   margin: 0 2px;
 }
 .ws-tool.claude {

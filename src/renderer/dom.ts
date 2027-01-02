@@ -372,11 +372,14 @@ export function keyed(node: HTMLElement, key: unknown, build: () => Child[]): vo
   node.replaceChildren(...build().filter((child): child is Node | string => !!child));
 }
 
-const LOOPS = new Set(["session-spin", "chat-shimmer", "set-slide"]);
-const LOOPING = ".spinner, .chat-label.running, .set-progress.busy i, .spinning .icon, .net-spinning .icon, .net-hero-row.busy .net-hero-icon .icon";
+/** 任务正在执行的点阵动画。 */
+export const busyDots = (title = "正在执行"): HTMLElement => h("span", { class: "busy-dots", title }, ...Array.from({ length: 9 }, () => h("i")));
+
+const LOOPS = new Set(["session-spin", "busy-wave", "chat-shimmer", "set-slide"]);
+const LOOPING = ".spinner, .busy-dots, .chat-label.running, .set-progress.busy i, .spinning .icon, .net-spinning .icon, .net-hero-row.busy .net-hero-icon .icon";
 
 function align(node: Element): void {
-  for (const animation of node.getAnimations()) {
+  for (const animation of node.getAnimations({ subtree: node.classList.contains("busy-dots") })) {
     if (animation instanceof CSSAnimation && LOOPS.has(animation.animationName) && animation.playState === "running" && animation.startTime !== 0) animation.startTime = 0;
   }
 }

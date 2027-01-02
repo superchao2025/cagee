@@ -25,7 +25,7 @@ import {
   renderChat,
   type Conversation,
 } from "./chatView";
-import { $, h, keyed, menu, toast, type MenuItem } from "./dom";
+import { $, busyDots, h, keyed, menu, toast, type MenuItem } from "./dom";
 import { discardFile, handleEditorKey, isDirty, onDirtyChange, renameDrafts, renderFileEditor, discardUnder } from "./fileEditor";
 import { renderFileTree } from "./fileTree";
 import { closeHistory, historyAttention, historyMode, renderHistory, toggleHistory, type HistoryMode } from "./historyPanel";
@@ -248,13 +248,13 @@ function tabStatus(view: TabView): HTMLElement {
   if (!info) {
     const status = view.chat && chatStatus(view.chat.chainId);
     if (status?.waiting) return h("span", { class: "dot warn", title: "等待确认" });
-    if (status?.busy) return h("span", { class: "spinner", title: "正在回复" });
+    if (status?.busy) return busyDots("正在回复");
     const glyph = lucide(view.builtin ? Bot : MessageSquare);
     if (view.chat) glyph.classList.add("ws-tool", toolClass(view.chat.latest.agent, view.chat.latest.cli));
     return glyph;
   }
   if (info.limit || info.limitWait) return h("span", { class: "dot warn", title: "待处理" });
-  if (info.busy) return h("span", { class: "spinner", title: "正在执行" });
+  if (info.busy) return busyDots();
   const node = lucide(view.builtin ? Bot : toolGlyph(info.agent, info.cli));
   node.classList.add("ws-tool", toolClass(info.agent, info.cli));
   return node;

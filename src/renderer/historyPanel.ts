@@ -14,7 +14,7 @@ import {
   scopeConversations,
   type Conversation,
 } from "./chatView";
-import { h, keyed, menu } from "./dom";
+import { busyDots, h, keyed, menu } from "./dom";
 import { lucideButton } from "./lucideIcon";
 import { ago, isBuiltin, isBuiltinRecord, pendingSessions, recordTitle, sessionItems, terminalTitle, trashSessions } from "./sessionActions";
 import { changed, closeOpenSession, closeTerminal, openSession, purgeSessions, toolClass, toolName, toolTag } from "./store";
@@ -118,7 +118,7 @@ function row(options: {
         options.onmenu(event);
       },
     },
-    options.dot === "busy" ? h("span", { class: "spinner", title: "正在执行" }) : h("span", { class: `dot ${options.dot}` }),
+    options.dot === "busy" ? busyDots() : h("span", { class: `dot ${options.dot}` }),
     h("span", { class: "label", textContent: options.label }),
     h("span", {
       class: `tag ${toolClass(options.agent, options.cli)}`,

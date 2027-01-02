@@ -12,7 +12,7 @@ import {
 } from "../core/projectGroups";
 import type { TerminalInfo } from "../main/terminals";
 import { chatStatus, scopeConversations } from "./chatView";
-import { $, h, icon, keyed, menu, type IconName, type MenuItem } from "./dom";
+import { $, busyDots, h, icon, keyed, menu, type IconName, type MenuItem } from "./dom";
 import { openGitDialog } from "./gitDialog";
 import { lucide, lucideButton } from "./lucideIcon";
 import { openNewProject } from "./newProjectDialog";
@@ -86,7 +86,7 @@ function statusNode(status: ScopeStatus): HTMLElement {
     { class: "project-status" },
     status.warn
       ? h("span", { class: "dot warn", title: "待处理" })
-      : status.busy && h("span", { class: "spinner", title: "正在执行" }),
+      : status.busy && busyDots(),
   );
 }
 

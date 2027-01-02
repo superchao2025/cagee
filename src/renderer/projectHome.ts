@@ -5,7 +5,7 @@ import { groupLabelOfProject, projectDisplayName, syncProjectTree } from "../cor
 import { GENERAL_AGENT_DIR, GENERAL_AGENT_NAME } from "../core/quickActions";
 import type { SessionCli } from "../core/sessions";
 import { askRenameConversation, chatStatus, openChat, removeConversation, scopeConversations } from "./chatView";
-import { h, icon, keyed, menu, toast, type MenuItem } from "./dom";
+import { busyDots, h, icon, keyed, menu, toast, type MenuItem } from "./dom";
 import { openGitDialog } from "./gitDialog";
 import { hiddenTerminals, toggleHistory } from "./historyPanel";
 import { lucide } from "./lucideIcon";
@@ -244,7 +244,7 @@ function recentRow(item: Recent): HTMLElement {
     h(
       "span",
       { class: `home-meta ${item.status}`.trim() },
-      item.status && h("span", { class: item.status === "busy" ? "spinner" : `dot ${item.status}` }),
+      item.status === "busy" ? busyDots() : item.status && h("span", { class: `dot ${item.status}` }),
       item.meta,
     ),
     lucide(ChevronRight),

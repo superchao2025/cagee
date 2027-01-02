@@ -169,6 +169,59 @@ textarea {
     transform: rotate(360deg);
   }
 }
+/* 任务执行中：3×3 点阵，一道亮光从左上斜着扫到右下。 */
+.busy-dots {
+  display: inline-grid;
+  grid-template: repeat(3, 2.5px) / repeat(3, 2.5px);
+  gap: 2px;
+  place-content: center;
+  width: 14px;
+  height: 14px;
+  flex: none;
+  color: var(--ink);
+}
+.busy-dots > i {
+  border-radius: 50%;
+  background: currentColor;
+  opacity: 0.14;
+  animation: busy-wave 1.2s ease-in-out infinite;
+}
+.busy-dots > i:nth-child(1) {
+  animation-delay: -750ms;
+}
+.busy-dots > i:nth-child(2),
+.busy-dots > i:nth-child(4) {
+  animation-delay: -600ms;
+}
+.busy-dots > i:nth-child(3),
+.busy-dots > i:nth-child(5),
+.busy-dots > i:nth-child(7) {
+  animation-delay: -450ms;
+}
+.busy-dots > i:nth-child(6),
+.busy-dots > i:nth-child(8) {
+  animation-delay: -300ms;
+}
+.busy-dots > i:nth-child(9) {
+  animation-delay: -150ms;
+}
+@keyframes busy-wave {
+  0%,
+  60%,
+  100% {
+    opacity: 0.14;
+    transform: scale(0.8);
+  }
+  22% {
+    opacity: 0.95;
+    transform: scale(1.1);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .busy-dots > i {
+    animation-duration: 3s;
+  }
+}
 
 /* 侧栏 */
 .sidebar {
