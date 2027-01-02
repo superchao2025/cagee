@@ -13,6 +13,7 @@ interface Described {
 const MODEL: OptionLabel = { label: "模型", hint: "回复这条对话用的模型" };
 const MODE: OptionLabel = { label: "权限模式", hint: "改文件、执行命令前是否需要你确认" };
 const EFFORT: OptionLabel = { label: "推理强度", hint: "越高想得越久，用量也越多" };
+const SPEED: OptionLabel = { label: "快速模式", hint: "回复更快，用量更高；仅部分模型支持" };
 
 const BY_ID: Record<string, OptionLabel> = {
   ultracode: { label: "动态工作流", hint: "每个任务都走动态工作流，耗时和用量更高" },
@@ -20,13 +21,16 @@ const BY_ID: Record<string, OptionLabel> = {
   effort: EFFORT,
   reasoning: EFFORT,
   reasoning_effort: EFFORT,
+  thinking: { label: "思考", hint: "回复前是否先思考" },
+  context: { label: "上下文长度", hint: "模型一次能看到的内容，越大用量越高" },
+  fast: SPEED,
 };
 
 const BY_CATEGORY: Record<string, OptionLabel> = {
   model: MODEL,
   mode: MODE,
   thought_level: EFFORT,
-  speed: { label: "快速模式", hint: "回复更快，用量更高；仅部分模型支持" },
+  speed: SPEED,
   collaboration_mode: { label: "协作模式", hint: "直接动手，还是先给出计划" },
 };
 
@@ -75,7 +79,11 @@ const DEFAULT_VALUE = /^(?:default|recommended|auto)(?:\[.*\])?$/i;
 const DEFAULT_SUFFIX = /\s*[(（](?:default|recommended)[)）]$/i;
 
 /** 模型和推理强度的默认项统一叫“默认”；其余模型名称不翻译。 */
-export function choiceName(name: string, category?: string, value = ""): string {
+export function choiceName(raw: string, category?: string, value = ""): string {
+  // Cursor 的名称里有时夹着零宽字符。
+  const name = raw.replace(/[\u200b-\u200d\ufeff]/g, "");
+  // 快速模式只有开关两档时统一叫开、关。
+  if (category === "speed" && (value === "true" || value === "false")) return value === "true" ? "开" : "关";
   const key = normalize(name);
   if (category === "model" || category === "thought_level") {
     if (DEFAULT_NAME.test(key) || DEFAULT_VALUE.test(value)) return "默认";
@@ -87,4 +95,7 @@ export function choiceName(name: string, category?: string, value = ""): string 
 }
 
 /** 有的工具不标 category，按 id 认出推理强度。 */
-export const choiceCategory = (option: Described): string | undefined => (optionLabel(option) === EFFORT ? "thought_level" : option.category);
+export const choiceCategory = (option: Described): string | undefined => {
+  const label = optionLabel(option);
+  return label === EFFORT ? "thought_level" : label === SPEED ? "speed" : option.category;
+};

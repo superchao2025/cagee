@@ -1,21 +1,9 @@
-// 识别虚拟机里的 Cursor CLI 与 Grok Build，并保证两者同时可用、互不覆盖。
+// 内部名为 cursor 的工具统一运行 Grok CLI：定位程序、准备账号目录、查找已保存的会话。
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { accountDir, linkShared, readJson, root } from "./common";
-
-export type CursorDialect = "cursor" | "grok";
-
-export interface CursorLaunch {
-  binary: string;
-  dialect: CursorDialect;
-}
-
-interface GrokSwitchRecord {
-  state?: string;
-  previous?: { cursorAgentTarget?: string | null };
-}
+import { accountDir, linkShared, root } from "./common";
 
 const executable = (file: string): boolean => {
   try {
@@ -26,9 +14,13 @@ const executable = (file: string): boolean => {
   }
 };
 
-export function isCursorCli(value: string): value is CursorDialect {
-  return value === "cursor" || value === "grok";
-}
+const listDir = (dir: string): string[] => {
+  try {
+    return fs.readdirSync(dir);
+  } catch {
+    return [];
+  }
+};
 
 export function isGrokCli(versionText: string, resolvedPath = ""): boolean {
   if (/^grok\b/i.test(versionText.trim())) return true;
@@ -62,15 +54,9 @@ function resolvedPath(file: string): string {
   }
 }
 
-function cursorAgentUsable(file: string, env: NodeJS.ProcessEnv): boolean {
-  if (!executable(file)) return false;
-  return !isGrokCli(readCliVersion(file, env), resolvedPath(file));
-}
-
 function grokBinaryUsable(file: string, env: NodeJS.ProcessEnv): boolean {
   if (!executable(file)) return false;
-  const version = readCliVersion(file, env);
-  return isGrokCli(version, resolvedPath(file)) || /^grok\b/i.test(version);
+  return isGrokCli("", resolvedPath(file)) || isGrokCli(readCliVersion(file, env));
 }
 
 function linkBin(target: string, link: string): void {
@@ -81,45 +67,17 @@ function linkBin(target: string, link: string): void {
   fs.symlinkSync(target, link);
 }
 
-/** 在 Grok 切换后找回原来的 Cursor CLI；找不到就返回空字符串。 */
-export function findCursorCliBinary(
-  home = os.homedir(),
-  env: NodeJS.ProcessEnv = process.env,
-  configDir = path.join(home, ".cursor"),
-): string {
-  const record = readJson<GrokSwitchRecord>(path.join(configDir, "grok-switch.json"), {});
-  const previous = record.previous?.cursorAgentTarget;
-  if (previous && cursorAgentUsable(previous, env)) return previous;
-  const versions = path.join(home, ".local", "share", "cursor-agent", "versions");
-  let names: string[] = [];
-  try {
-    names = fs.readdirSync(versions).sort().reverse();
-  } catch {
-    names = [];
-  }
-  for (const name of names) {
-    const candidate = path.join(versions, name, "cursor-agent");
-    if (cursorAgentUsable(candidate, env)) return candidate;
-  }
-  const agent = path.join(home, ".local", "bin", "agent");
-  if (cursorAgentUsable(agent, env)) return resolvedPath(agent);
-  return "";
-}
-
 /** 找回磁盘上的 Grok 二进制；找不到就返回空字符串。 */
 export function findGrokCliBinary(home = os.homedir(), env: NodeJS.ProcessEnv = process.env): string {
   const candidates = [
-    path.join(home, ".local", "bin", "grok"),
-    path.join(home, ".grok", "bin", "grok"),
     path.join(home, ".grok", "bin", "agent-host"),
+    path.join(home, ".grok", "bin", "grok"),
+    path.join(home, ".local", "bin", "grok"),
   ];
   const downloads = path.join(home, ".grok", "downloads");
-  try {
-    for (const name of fs.readdirSync(downloads).sort().reverse()) {
-      if (name.startsWith("agent-host")) candidates.push(path.join(downloads, name));
-    }
-  } catch {
-    // 还没下载过 Grok。
+  const names = listDir(downloads).sort((a, b) => b.localeCompare(a, undefined, { numeric: true }));
+  for (const name of names) {
+    if (name.startsWith("agent-host")) candidates.push(path.join(downloads, name));
   }
   for (const candidate of candidates) {
     if (grokBinaryUsable(candidate, env)) return resolvedPath(candidate);
@@ -127,57 +85,50 @@ export function findGrokCliBinary(home = os.homedir(), env: NodeJS.ProcessEnv = 
   return "";
 }
 
-/**
- * 把 `agent` / `cursor-agent` 固定到 Cursor CLI，把 `grok` 固定到 Grok。
- * 官方 Grok 安装脚本会改写 `agent`，启动前再钉回去。
- */
-export function pinCliLinks(home = os.homedir(), env: NodeJS.ProcessEnv = process.env): void {
-  const bin = path.join(home, ".local", "bin");
-  const cursor = findCursorCliBinary(home, env);
-  if (cursor) {
-    linkBin(cursor, path.join(bin, "agent"));
-    linkBin(cursor, path.join(bin, "cursor-agent"));
-  }
+/** 把 `grok` 和原来的 `agent` / `cursor-agent` 都指向 Grok，返回程序路径。 */
+export function pinCliLinks(home = os.homedir(), env: NodeJS.ProcessEnv = process.env): string {
   const grok = findGrokCliBinary(home, env);
-  if (grok) linkBin(grok, path.join(bin, "grok"));
+  if (!grok) return "";
+  for (const name of ["grok", "agent", "cursor-agent"]) linkBin(grok, path.join(home, ".local", "bin", name));
+  return grok;
 }
 
-/**
- * 按会话指定的 CLI 启动。Cursor 会话只用 Cursor CLI，Grok 会话只用 Grok，互不回退。
- */
-export function resolveCursorLaunch(
-  env: NodeJS.ProcessEnv = process.env,
-  home = os.homedir(),
-  preferred: CursorDialect = "cursor",
-): CursorLaunch {
-  pinCliLinks(home, env);
-  if (preferred === "grok") {
-    const grok = findGrokCliBinary(home, env);
-    if (!grok) throw new Error("虚拟机内尚未安装 Grok CLI，请运行 cagemate up 完成安装");
-    return { binary: grok, dialect: "grok" };
-  }
-  const cursor = findCursorCliBinary(home, env);
-  if (cursor) return { binary: cursor, dialect: "cursor" };
-  const agent = whichCommand("agent", env);
-  if (cursorAgentUsable(agent, env)) return { binary: agent, dialect: "cursor" };
-  throw new Error("虚拟机内尚未安装 Cursor CLI，请运行 cagemate up 完成安装");
+/** 各账号共用的会话存储。Grok 把会话放在 $GROK_HOME/agent-host，凭据留在各自的 $GROK_HOME。 */
+export const grokStore = (cage = root()) => path.join(cage, "shared", "cursor", "grok-host");
+export const grokLegacyStore = (cage = root()) => path.join(cage, "shared", "cursor", "grok-sessions");
+
+/** 准备这个账号的 Grok 环境，返回要启动的程序。 */
+export function prepareGrok(env: NodeJS.ProcessEnv, account: string, home = os.homedir()): string {
+  const binary = pinCliLinks(home, env);
+  if (!binary) throw new Error("虚拟机内尚未安装 Grok CLI，请运行 cagemate up 完成安装");
+  prepareGrokEnv(env, account);
+  env.CAGE_GROK_BIN = binary;
+  return binary;
 }
 
-/** 按实际要启动的 CLI 补齐环境变量。 */
-export function prepareCursorEnv(env: NodeJS.ProcessEnv, account: string, dialect: CursorDialect): void {
-  if (dialect === "grok") {
-    prepareGrokEnv(env, account);
-    return;
-  }
-  // 切换到 Grok 后，旧版 Cursor CLI 在交互终端里启动时会自己转交给 Grok（非终端下不会）。
-  // 这是它转交时用来防止循环的标记，带上后就留在 Cursor CLI。
-  env.CURSOR_AGENT_GROK_HANDOFF = "1";
-}
-
-/** Grok 凭据和会话按账号隔离；会话目录在账号之间共享，换号后还能续接。 */
-function prepareGrokEnv(env: NodeJS.ProcessEnv, account: string): void {
+/** Grok 凭据按账号隔离；会话存储在账号之间共享，换号后还能续接。 */
+export function prepareGrokEnv(env: NodeJS.ProcessEnv, account: string): void {
   const grokHome = path.join(accountDir("cursor", account), "grok");
   fs.mkdirSync(grokHome, { recursive: true, mode: 0o700 });
-  linkShared(path.join(grokHome, "sessions"), path.join(root(), "shared", "cursor", "grok-sessions"));
+  linkShared(path.join(grokHome, "sessions"), grokLegacyStore());
+  const store = path.join(grokHome, "agent-host");
+  // 以前单独存过会话的账号保留原目录，合并两个数据库会丢记录。
+  const own = fs.lstatSync(store, { throwIfNoEntry: false })?.isDirectory() && listDir(path.join(store, "sessions")).length > 0;
+  if (!own) linkShared(store, grokStore());
   env.GROK_HOME = grokHome;
+  // 程序装在 ~/.grok，按账号隔离的目录里不自动更新。
+  env.GROK_DISABLE_AUTOUPDATER = "1";
+  for (const name of ["XAI_API_KEY", "GROK_CODE_XAI_API_KEY", "GROK_AUTH", "GROK_AUTH_PATH"]) delete env[name];
+}
+
+const nested = (dir: string, id: string) => listDir(dir).some((group) => fs.existsSync(path.join(dir, group, id)));
+
+/** 这个 ID 有没有保存过的会话。Grok 也能直接续接旧版 Cursor CLI 留下的会话。 */
+export function hasGrokSession(env: NodeJS.ProcessEnv, id: string, cage = root()): boolean {
+  if (!/^[A-Za-z0-9][A-Za-z0-9_-]*$/.test(id)) return false;
+  const home = env.GROK_HOME || "";
+  return (
+    (!!home && (fs.existsSync(path.join(home, "agent-host", "sessions", id)) || nested(path.join(home, "sessions"), id))) ||
+    nested(path.join(cage, "shared", "cursor", "chats"), id)
+  );
 }

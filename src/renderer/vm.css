@@ -420,7 +420,7 @@ button.vm-link.warn {
 }
 .vm-flow.down .vm-chart,
 .vm-flow.down .vm-flow-label .icon {
-  color: var(--cursor-ink);
+  color: light-dark(#3a4f8c, #8ea8f0);
 }
 .vm-flow.up .vm-chart,
 .vm-flow.up .vm-flow-label .icon {
@@ -846,7 +846,7 @@ button.vm-session.claude {
   color: var(--claude-ink);
 }
 button.vm-session.cursor {
-  color: var(--cursor-ink);
+  color: var(--grok-ink);
 }
 button.vm-session.codex {
   color: var(--codex-ink);

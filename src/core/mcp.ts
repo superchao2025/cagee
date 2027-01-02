@@ -16,7 +16,10 @@ export type McpSource = "user" | "agent";
 
 export const mcpTransports: readonly McpTransport[] = ["stdio", "http", "sse"];
 export const mcpAuths: readonly McpAuth[] = ["none", "bearer", "apikey", "basic", "oauth"];
-export const mcpTargets: readonly McpTarget[] = ["claude", "codex", "cursor", "grok"];
+export const mcpTargets: readonly McpTarget[] = ["claude", "codex", "grok"];
+
+/** 以前单独的 cursor 现在就是 grok。 */
+const normalizeTarget = (target: unknown): unknown => (target === "cursor" ? "grok" : target);
 
 /** 用户或 agent 能填写的部分。 */
 export interface McpInput {
@@ -68,7 +71,10 @@ const RESERVED = ["workspace", "claude-in-chrome", "computer-use"];
 const CONTROL = /[\u0000-\u001f\u007f]/;
 
 export function loadMcp(file?: string): McpServer[] {
-  return readDocument<{ servers?: McpServer[] }>(MCP_DOCUMENT, {}, file).servers ?? [];
+  const servers = readDocument<{ servers?: McpServer[] }>(MCP_DOCUMENT, {}, file).servers ?? [];
+  return servers.map((server) =>
+    server.targets?.includes("cursor") ? { ...server, targets: [...new Set(server.targets.map(normalizeTarget))] as McpTarget[] } : server,
+  );
 }
 
 /** 读-改-写放在一个事务里；change 返回原数组表示没有改动。 */
@@ -120,7 +126,7 @@ export function readMcpInput(raw: Record<string, unknown>): McpInput {
     header: text(raw.header, "请求头名称", 64).trim(),
     username: text(raw.username, "用户名", 200),
     password: text(raw.password, "密码", 1000),
-    targets: [...new Set(targets.map((item) => choice(item, mcpTargets, "适用工具")))],
+    targets: [...new Set(targets.map((item) => choice(normalizeTarget(item), mcpTargets, "适用工具")))],
   };
 }
 
@@ -343,7 +349,7 @@ export function mcpPayload(servers: readonly McpServer[], proxyKey: string): Mcp
 export const MCP_USAGE = `用法：
   cagemate-mcp list
   cagemate-mcp add <名称> --url <地址> [--transport http|sse] [--auth none|bearer|apikey|basic|oauth]
-               [--token <值>] [--header <请求头名称>] [--username <名>] [--password <值>] [--target claude,codex,cursor,grok]
+               [--token <值>] [--header <请求头名称>] [--username <名>] [--password <值>] [--target claude,codex,grok]
   cagemate-mcp add <名称> [--env KEY=值]... [--target ...] -- <命令> [参数...]
   cagemate-mcp update <名称> [--url <地址>] [--transport http|sse|stdio] [--auth ...] [--token <值>] [--header <名>]
                [--username <名>] [--password <值>] [--target ...] [--env KEY=值]... [-- <命令> [参数...]]

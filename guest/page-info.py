@@ -116,7 +116,7 @@ def pick_page(pages):
         value = 0
         if "localhost" in url and "callback" in url:
             value += 5
-        if any(token in url for token in ("oauth", "login", "authorize", "claude", "cursor", "anthropic", "openai", "chatgpt")):
+        if any(token in url for token in ("oauth", "login", "authorize", "claude", "cursor", "grok", "x.ai", "anthropic", "openai", "chatgpt")):
             value += 3
         return value
 

@@ -1,6 +1,7 @@
 // 记住各工具上报的模型和配置，工具没启动时也能显示和选择。
 import fs from "node:fs";
 import path from "node:path";
+import { isCollaboration, resumeOf } from "../core/chatPlan";
 
 export interface ChatChoice {
   value: string;
@@ -21,7 +22,12 @@ export interface ChatOption {
 export interface ChatSetup {
   modes?: { current: string; available: ChatChoice[] };
   options: ChatOption[];
+  /** 进入 Plan 之前的权限模式，切回 Agent 时恢复。 */
+  resume?: string;
 }
+
+/** 选权限模式时用这个 id：正在 Plan 时只改退出 Plan 后用哪一档。 */
+export const RESUME = "__resume";
 
 /** 选项 ID 到取值；MODE 表示旧式的 modes。 */
 export type ChatPicks = Record<string, string>;
@@ -29,9 +35,13 @@ export const MODE = "__mode";
 
 const CHAT_LIMIT = 300;
 
+/** 每个模型各自的参数（推理强度、上下文长度等）和默认值。 */
+export type ModelCatalog = Record<string, ChatOption[]>;
+
 interface Stored {
   tools: Record<string, ChatSetup & { at: number }>;
   chats: Record<string, ChatSetup>;
+  models?: Record<string, { at: number; catalog: ModelCatalog }>;
 }
 
 const own = (picks: ChatPicks, id: string): string | undefined => (Object.hasOwn(picks, id) ? picks[id] : undefined);
@@ -53,10 +63,12 @@ export function withPicks(setup: ChatSetup, picks: ChatPicks): ChatSetup {
     const picked = own(picks, id);
     return picked !== undefined && allows(setup, id, picked) ? picked : fallback;
   };
-  return {
+  const next: ChatSetup = {
     ...(setup.modes ? { modes: { ...setup.modes, current: value(MODE, setup.modes.current) } } : {}),
     options: setup.options.map((item) => ({ ...item, value: value(item.id, item.value) })),
   };
+  const resume = resumeOf(next, setup);
+  return resume ? { ...next, resume } : next;
 }
 
 /** 其他选项可能随模型变化，模型排在最前。 */
@@ -65,7 +77,54 @@ export function ordered(setup: ChatSetup, picks: ChatPicks): [string, string][] 
   return Object.entries(picks).sort(([a], [b]) => rank(a) - rank(b));
 }
 
-export const isMode = (setup: ChatSetup, id: string): boolean => id === MODE || setup.options.find((item) => item.id === id)?.category === "mode";
+export const isMode = (setup: ChatSetup, id: string): boolean => {
+  const option = setup.options.find((item) => item.id === id);
+  return id === MODE || option?.category === "mode" || (!!option && isCollaboration(option));
+};
+
+export const modelOf = (setup: ChatSetup): ChatOption | undefined => setup.options.find((item) => item.category === "model");
+
+/** 跟着模型走的参数。 */
+export const isModelParam = (option: ChatOption): boolean => ["thought_level", "model_config", "speed"].includes(option.category ?? "");
+
+export function paramPicks(setup: ChatSetup): ChatPicks {
+  return Object.fromEntries(setup.options.filter(isModelParam).map((item) => [item.id, item.value]));
+}
+
+/** 去掉模型参数，只留模型、模式等。 */
+export function withoutParams(picks: ChatPicks, catalog: ModelCatalog): ChatPicks {
+  const params = new Set(Object.values(catalog).flatMap((options) => options.map((item) => item.id)));
+  return Object.fromEntries(Object.entries(picks).filter(([id]) => !params.has(id)));
+}
+
+/** 换成另一个模型时，参数也换成那个模型的。 */
+export function forModel(setup: ChatSetup, model: string | undefined, catalog: ModelCatalog | undefined): ChatSetup {
+  const current = modelOf(setup);
+  if (!current || !catalog || model === undefined || model === current.value) return setup;
+  if (!Object.hasOwn(catalog, model) || !allows(setup, current.id, model)) return setup;
+  return {
+    ...setup,
+    options: setup.options.flatMap((item) =>
+      item === current ? [{ ...item, value: model }, ...catalog[model]!] : isModelParam(item) ? [] : [item],
+    ),
+  };
+}
+
+/** Cursor 旧的模型写法把参数拼在后面：grok-4.7[context=256k,fast=true]。 */
+const VARIANT = /^([^\[\]]+)\[(.*)\]$/;
+
+export const isVariantSetup = (setup: ChatSetup | undefined): boolean => !!setup && !!modelOf(setup)?.choices.some((item) => VARIANT.test(item.value));
+
+/** 拆成模型和各个参数；不是这种写法时原样返回。 */
+export function splitVariant(picks: ChatPicks, id: string): ChatPicks {
+  const found = VARIANT.exec(own(picks, id) ?? "");
+  if (!found) return picks;
+  const params = found[2]!.split(",").flatMap((pair) => {
+    const at = pair.indexOf("=");
+    return at > 0 ? [[pair.slice(0, at).trim(), pair.slice(at + 1).trim()]] : [];
+  });
+  return { ...Object.fromEntries(params), ...picks, [id]: found[1]! };
+}
 
 export class ChatOptions {
   private loaded: Stored | undefined;
@@ -79,7 +138,7 @@ export class ChatOptions {
     if (!this.file) return this.loaded;
     try {
       const saved = JSON.parse(fs.readFileSync(this.file, "utf8")) as Partial<Stored>;
-      this.loaded = { tools: saved.tools ?? {}, chats: saved.chats ?? {} };
+      this.loaded = { tools: saved.tools ?? {}, chats: saved.chats ?? {}, ...(saved.models ? { models: saved.models } : {}) };
     } catch {
       // 没有或读不出来就重新获取。
     }
@@ -96,8 +155,29 @@ export class ChatOptions {
 
   /** 工具没启动时显示的配置：这段对话上次用的，或者工具的默认值。 */
   view(chainId: string, kind: string): ChatSetup | undefined {
-    const found = this.chat(chainId, kind) ?? this.tool(kind);
+    const tool = this.tool(kind);
+    const chat = this.chat(chainId, kind);
+    const model = tool && modelOf(tool);
+    if (chat && model && isVariantSetup(chat) && !isVariantSetup(tool)) {
+      const picks = splitVariant(picksOf(chat), model.id);
+      return withPicks(forModel(tool, picks[model.id], this.catalog(kind)), picks);
+    }
+    const found = chat ?? tool;
     return found && withPicks(found, {});
+  }
+
+  catalog(kind: string): ModelCatalog | undefined {
+    return this.data.models?.[kind]?.catalog;
+  }
+
+  catalogAt(kind: string): number {
+    return this.data.models?.[kind]?.at ?? 0;
+  }
+
+  /** 读不到时存空表，表示已经试过。 */
+  saveCatalog(kind: string, catalog: ModelCatalog): void {
+    (this.data.models ??= {})[kind] = { at: Date.now(), catalog };
+    this.write();
   }
 
   saveTool(kind: string, setup: ChatSetup): void {

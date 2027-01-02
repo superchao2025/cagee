@@ -310,8 +310,9 @@ export class VmManager {
   private async runSetup(component: string, progress: (update: InstallUpdate) => void): Promise<void> {
     const log = fs.createWriteStream(path.join(paths.logs, "install.log"), { flags: "a", mode: 0o600 });
     let buffer = "";
+    const label = component === "cursor" ? "grok" : component;
     try {
-      progress({ message: `正在安装 ${component}`, progress: 0 });
+      progress({ message: `正在安装 ${label}`, progress: 0 });
       await sshExec(`sudo /usr/local/lib/cage/setup-software.sh ${component}`, {
         timeoutMs: 25 * 60_000,
         onOutput: (chunk) => {
@@ -319,12 +320,12 @@ export class VmManager {
           buffer = (buffer + chunk).slice(-4000);
           const parsed = parseInstallOutput(buffer);
           progress({
-            message: parsed.message || `正在安装 ${component}`,
+            message: parsed.message || `正在安装 ${label}`,
             progress: parsed.progress,
           });
         },
       });
-      progress({ message: `${component} 安装完成`, progress: 100 });
+      progress({ message: `${label} 安装完成`, progress: 100 });
     } finally {
       log.end();
     }

@@ -16,7 +16,7 @@ async function switchChatOnly(on: boolean): Promise<boolean> {
     const busy = state.terminals.filter((item) => item.busy && ids.has(item.sessionId)).length;
     const lines = [
       `现有的 ${pending.length} 个终端会话会转成 Cagemate 对话，之前的记录保留。`,
-      "Claude Code、Codex 和 Grok 会接着原来的会话继续；Cursor 会在下次发消息时把记录交给新会话。",
+      "转换后会接着原来的会话继续；迁移前的旧会话会在下次发消息时把记录交给 Grok。",
       ...(busy ? [`其中 ${busy} 个正在执行，转换会中断当前任务。`] : []),
       ...(running ? [] : ["虚拟机还没启动，启动后需要在这里再点一次“立即转换”。"]),
       "之后关闭这个开关，已转换的会话仍是对话。",

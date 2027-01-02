@@ -1,3 +1,4 @@
+// "cursor" 是沿用的内部名，实际运行的是 Grok CLI。
 export type Agent = "claude" | "cursor" | "codex";
 
 export const AGENTS: Agent[] = ["claude", "cursor", "codex"];
@@ -13,4 +14,13 @@ export const agentCheckHosts: Record<Agent, readonly string[]> = {
 
 export function isAgent(value: string): value is Agent {
   return (AGENTS as string[]).includes(value);
+}
+
+/** 给用户看、让用户输入的工具名。 */
+export const agentSlug = (agent: Agent): string => (agent === "cursor" ? "grok" : agent);
+
+/** 把用户输入的工具名换成内部名；旧写法 cursor 仍然接受。 */
+export function parseAgent(value: string): Agent | undefined {
+  if (value === "grok") return "cursor";
+  return isAgent(value) ? value : undefined;
 }

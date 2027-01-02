@@ -1,5 +1,5 @@
 // 项目首页：没有打开标签时显示项目信息、开始对话的入口和最近会话。
-import { ArrowRight, Bot, Box, ChevronRight, CodeXml, FolderOpen, FolderTree, GitBranch, MessageSquare, MessageSquarePlus, MousePointer2, Play, Sparkles, SquareTerminal, UserPlus, Zap, type IconNode } from "lucide";
+import { ArrowRight, Bot, Box, ChevronRight, CodeXml, FolderOpen, FolderTree, GitBranch, MessageSquare, MessageSquarePlus, Play, Sparkles, SquareTerminal, UserPlus, Zap, type IconNode } from "lucide";
 import type { Agent } from "../core/gateway/agents";
 import { groupLabelOfProject, projectDisplayName, syncProjectTree } from "../core/projectGroups";
 import { GENERAL_AGENT_DIR, GENERAL_AGENT_NAME } from "../core/quickActions";
@@ -18,9 +18,9 @@ import { CHAT_DRAFT, revealTerminal, workspace } from "./workspaceState";
 
 const RECENT_LIMIT = 6;
 
-const toolIcons: Record<Agent | "grok", IconNode> = { claude: Sparkles, cursor: MousePointer2, codex: CodeXml, grok: Zap };
+const toolIcons: Record<Agent, IconNode> = { claude: Sparkles, cursor: Zap, codex: CodeXml };
 
-export const toolGlyph = (agent: Agent, cli?: SessionCli): IconNode => toolIcons[cli === "grok" ? "grok" : agent];
+export const toolGlyph = (agent: Agent, _cli?: SessionCli): IconNode => toolIcons[agent];
 
 export function scopeLabel(scope: string): string {
   if (scope === GENERAL_AGENT_DIR) return GENERAL_AGENT_NAME;

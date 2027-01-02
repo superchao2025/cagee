@@ -5,8 +5,16 @@ import { agent, methods, ndJsonStream } from "@agentclientprotocol/sdk";
 
 let capabilities;
 const config = { model: "a", effort: "low" };
+// 仿 Cursor：声明了 parameterizedModelPicker 才把参数单独给出。
+const params = { a: [["effort", ["low", "high"]]], b: [["reasoning", ["medium", "max"]]] };
+const paramOptions = (model, values = {}) =>
+  params[model].map(([id, list]) => ({ id, name: id, category: "thought_level", type: "select", currentValue: values[id] ?? list[0], options: list.map((value) => ({ value, name: value })) }));
+const cursorOptions = () =>
+  capabilities?._meta?.parameterizedModelPicker
+    ? [{ id: "model", name: "Model", category: "model", type: "select", currentValue: config.model, options: ["a", "b"].map((value) => ({ value, name: value })) }, ...paramOptions(config.model, config)]
+    : [{ id: "model", name: "Model", category: "model", type: "select", currentValue: "a[effort=low]", options: [{ value: "a[effort=low]", name: "a" }] }];
 const configOptions = () =>
-  process.argv.includes("--config")
+  process.argv.includes("--params") ? cursorOptions() : process.argv.includes("--config")
     ? [
         { id: "effort", name: "Effort", category: "thought_level", type: "select", currentValue: config.effort, options: (config.model === "b" ? ["low", "high"] : ["low"]).map((value) => ({ value, name: value })) },
         { id: "model", name: "Model", category: "model", type: "select", currentValue: config.model, options: ["a", "b"].map((value) => ({ value, name: value })) },
@@ -115,6 +123,7 @@ agent({ name: "fake" })
     return { sessionId: id, configOptions: configOptions() };
   })
   .onRequest(methods.agent.session.close, () => ({}))
+  .onRequest("cursor/list_available_models", any, () => ({ models: ["a", "b"].map((value) => ({ value, name: value, configOptions: paramOptions(value) })) }))
   .onRequest("_x.ai/rewind/points", any, ({ params }) => ({
     rewind_points: (sessions()[params.sessionId] ?? []).map((blocks, index) => ({ prompt_index: index, prompt_preview: blocks.join(" ").split("\n")[0], messageId: `${params.sessionId}-${index}` })),
   }))
@@ -134,6 +143,7 @@ agent({ name: "fake" })
     configOptions: configOptions(),
   }))
   .onRequest(methods.agent.session.setConfigOption, ({ params }) => {
+    if (process.argv.includes("--params") && !cursorOptions().some((item) => item.id === params.configId)) throw new Error("unknown");
     config[params.configId] = params.value;
     return { configOptions: configOptions() };
   })
@@ -165,7 +175,7 @@ agent({ name: "fake" })
         await send({ sessionUpdate: "usage_update", used: 20, size: 100 });
       }
     } else if (text.includes("配置")) {
-      await chunk(sessionId, client, `${config.model}/${config.effort}`);
+      await chunk(sessionId, client, process.argv.includes("--params") ? cursorOptions().map((item) => item.currentValue).join("/") : `${config.model}/${config.effort}`);
     } else if (text.includes("占用")) {
       await send({ sessionUpdate: "usage_update", used: 80, size: 100 });
       await chunk(sessionId, client, "好");

@@ -3,7 +3,7 @@ import type { HostVerdict, State, Verdict } from "../core/checks/exitPolicy";
 import { failures, type Check, type Report } from "../core/checks/report";
 import type { ExitRule, UpstreamConfig } from "../core/config";
 import type { Status } from "../core/daemon";
-import { AGENTS, agentCheckHosts, type Agent } from "../core/gateway/agents";
+import { AGENTS, agentCheckHosts, agentSlug, type Agent } from "../core/gateway/agents";
 import { formatLogLine } from "../core/logTime";
 import { countryInputValue } from "./countries";
 
@@ -327,7 +327,7 @@ export function reportText(status: Status): string {
   lines.push("");
   for (const agent of AGENTS) {
     const view = toolView(status, agent);
-    lines.push(`${agent}：${view.label}`);
+    lines.push(`${agentSlug(agent)}：${view.label}`);
     for (const host of view.hosts) lines.push(`  [${stateName[host.state]}] ${host.host}：${host.detail}`);
   }
   return lines.join("\n");

@@ -55,6 +55,8 @@ interface CagemateBridge {
     send(message: import("../main/chats").ChatSend): Promise<string>;
     cancel(chainId: string): Promise<void>;
     permission(chainId: string, requestId: string, optionId: string): Promise<void>;
+    /** answers 为 null 表示跳过。 */
+    answer(chainId: string, requestId: string, answers: import("../core/chatPlan").Answers | null): Promise<void>;
     setMode(chainId: string, modeId: string): Promise<void>;
     setOption(chainId: string, optionId: string, value: string): Promise<void>;
     setup(target: import("../main/chats").ChatTarget): Promise<import("../main/chatOptions").ChatSetup>;

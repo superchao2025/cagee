@@ -1,7 +1,7 @@
 import net from "node:net";
 import { AGENTS, type Agent } from "./agents";
 
-export { AGENTS, agentCheckHosts, isAgent, type Agent } from "./agents";
+export { AGENTS, agentCheckHosts, agentSlug, isAgent, parseAgent, type Agent } from "./agents";
 
 /** 不允许作为出站目标的地址段（回环、私网、链路本地、组播、保留段）。 */
 const blocked4 = new net.BlockList();

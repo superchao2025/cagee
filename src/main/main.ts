@@ -104,9 +104,7 @@ async function restoreOpenSessions(): Promise<void> {
     if (session.open === false || session.stopped || live.has(session.id) || restoring.has(session.id) || terminals.closed(session.id)) continue;
     if (session.handoffFromId && live.has(session.handoffFromId)) continue;
     if (session.limitWait?.owner === "cli") continue;
-    if (session.cli === "grok") {
-      if (!status.accounts.some((account) => account.agent === "cursor")) continue;
-    } else if (!status.accounts.some((account) => account.agent === session.agent && account.loggedIn)) continue;
+    if (!status.accounts.some((account) => account.agent === session.agent && account.loggedIn)) continue;
     restoring.add(session.id);
     try {
       terminals.open({
@@ -286,6 +284,9 @@ function registerIpc(): void {
   ipcMain.handle("chat-cancel", (_event, chainId: string) => chats.cancel(String(chainId ?? "")));
   ipcMain.handle("chat-permission", (_event, chainId: string, requestId: string, optionId: string) =>
     chats.permission(String(chainId ?? ""), String(requestId ?? ""), String(optionId ?? "")),
+  );
+  ipcMain.handle("chat-answer", (_event, chainId: string, requestId: string, answers: unknown) =>
+    chats.answer(String(chainId ?? ""), String(requestId ?? ""), answers ?? null),
   );
   ipcMain.handle("chat-set-mode", (_event, chainId: string, modeId: string) => chats.setMode(String(chainId ?? ""), String(modeId ?? "")));
   ipcMain.handle("chat-set-option", (_event, chainId: string, optionId: string, value: string) =>

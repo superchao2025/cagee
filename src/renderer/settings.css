@@ -365,8 +365,8 @@
 .set-glyph.cursor,
 .set-tag.cursor,
 .set-pick.cursor.active {
-  background: var(--cursor-soft);
-  color: var(--cursor-ink);
+  background: var(--grok-soft);
+  color: var(--grok-ink);
 }
 .set-glyph.codex,
 .set-tag.codex,
@@ -386,7 +386,7 @@
   color: var(--claude-ink);
 }
 .set-tool-icon.cursor {
-  color: var(--cursor-ink);
+  color: var(--grok-ink);
 }
 .set-tool-icon.codex {
   color: var(--codex-ink);

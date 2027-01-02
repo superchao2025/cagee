@@ -127,6 +127,8 @@ export interface MenuItem {
   disabled?: boolean;
   title?: string;
   className?: string;
+  /** 名称下面的一行说明。 */
+  hint?: string;
 }
 
 let openedFor: HTMLElement | undefined;
@@ -159,7 +161,9 @@ export function menu(
         },
       },
       item.checked !== undefined && h("span", { class: "check" }, item.checked && icon("check")),
-      h("span", { textContent: item.label }),
+      item.hint
+        ? h("span", { class: "menu-text" }, h("span", { textContent: item.label }), h("small", { textContent: item.hint }))
+        : h("span", { textContent: item.label }),
     ),
   );
   const search = searchable ? h("input", { class: "menu-search", placeholder: "输入筛选" }) : undefined;

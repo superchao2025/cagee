@@ -158,6 +158,20 @@ describe("守护进程转换会话", () => {
     expect(purged.sort()).toEqual(["acp-1", "c1", "u1"]);
   });
 
+  it("旧版 Cursor CLI 的对话由新的 Grok 会话接手，并要求先登录", async () => {
+    daemon.sessions.add({ cwd: workspace, accountId, id: "u1", agent: "cursor", cli: "cursor", ui: "chat", title: "", chainId: "u1" });
+    daemon.updateChatSession("u1", { nativeId: "old" });
+    const grok = daemon.accounts.add("cursor", "G");
+    await expect(daemon.startChat({ agent: "cursor", cli: "cursor", cwd: workspace, chainId: "u1" })).rejects.toThrow(/Grok/);
+    daemon.accounts.update(grok.id, { loggedIn: true, identity: "g" });
+    const start = await daemon.startChat({ agent: "cursor", cli: "cursor", cwd: workspace, chainId: "u1" });
+    expect(start).toMatchObject({ cli: "grok", seenSeq: 0 });
+    expect(start.nativeId).toBeUndefined();
+    expect(start.sessionId).not.toBe("u1");
+    expect((await daemon.startChat({ agent: "cursor", cwd: workspace, chainId: "u1" })).sessionId).toBe(start.sessionId);
+    expect((await daemon.startSession({ agent: "cursor", cwd: workspace, args: [] })).cli).toBe("grok");
+  });
+
   it("读取失败的会话保持原样", async () => {
     daemon.sessions.add({ cwd: workspace, accountId, id: "c1", agent: "claude", title: "坏的" });
     daemon.sessions.add({ cwd: workspace, accountId, id: "c2", agent: "claude", title: "" });

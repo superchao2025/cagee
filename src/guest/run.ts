@@ -1,4 +1,4 @@
-// 在虚拟机内启动并监督 claude / cursor / codex；额度耗尽时以 75 退出，交给宿主换账号续接。
+// 在虚拟机内启动并监督 claude / grok / codex；额度耗尽时以 75 退出，交给宿主换账号续接。
 import { execFileSync, spawn, type ChildProcess } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
@@ -11,7 +11,6 @@ import {
   claudeUsage,
   codexUsage,
   QUOTA_RESUME_PROMPT,
-  cursorUsage,
   exhausted,
   grokUsage,
   LIB,
@@ -26,10 +25,10 @@ import {
   type Agent,
 } from "./common";
 import { acpCommand } from "./acp";
-import { isCursorCli, prepareCursorEnv, resolveCursorLaunch, type CursorDialect, type CursorLaunch } from "./cursorCli";
+import { hasGrokSession, prepareGrok } from "./cursorCli";
 import { exportHandoff, handoffDir, handoffFile, handoffPrompt, handoffSize } from "./handoff";
 import type { SessionState } from "./hook";
-import { enableCursorServers, syncFromPayload } from "./mcp";
+import { syncFromPayload } from "./mcp";
 
 export const EXIT_RATE_LIMIT = 75;
 export { CONTINUE_PROMPT } from "./common";
@@ -37,8 +36,10 @@ export { CONTINUE_PROMPT } from "./common";
 const SUBCOMMANDS: Record<Agent, string[]> = {
   claude: ["agents", "auth", "config", "doctor", "install", "mcp", "plugin", "setup-token", "update", "upgrade"],
   cursor: [
-    "about", "create-chat", "generate-rule", "help", "install-shell-integration", "login", "logout", "ls", "mcp", "models",
-    "status", "uninstall-shell-integration", "update", "upgrade", "whoami",
+    "about", "agent", "agent-host", "ah", "automations", "bedrock", "clone", "cloud", "completions", "dashboard", "doctor",
+    "du", "disk-usage", "env", "export", "generate-rule", "rule", "help", "inspect", "leader", "login", "logout", "mcp",
+    "memory", "models", "persist", "plugin", "sessions", "setup", "status", "team", "trace", "update", "usage", "version",
+    "v", "whoami", "worker", "worktree", "wrap",
   ],
   codex: [
     "exec", "e", "review", "login", "logout", "mcp", "mcp-server", "app-server", "app", "completion", "update", "doctor",
@@ -47,21 +48,18 @@ const SUBCOMMANDS: Record<Agent, string[]> = {
 };
 const SESSION_FLAGS = ["--resume", "-r", "--continue", "-c", "--session-id", "-s", "--fork", "--from-pr", "resume"];
 /** 续接时保留的参数：值表示该参数是否带一个值。 */
-const KEEP_ON_RESUME: Record<Agent | "grok", Record<string, boolean>> = {
+const KEEP_ON_RESUME: Record<Agent, Record<string, boolean>> = {
   claude: {
     "--model": true, "--permission-mode": true, "--dangerously-skip-permissions": false, "--add-dir": true, "--settings": true,
     "--mcp-config": true, "--allowedTools": true, "--disallowedTools": true, "--verbose": false, "-p": false, "--print": false,
     "--output-format": true, "--effort": true,
   },
+  // 不保留 --sandbox：Grok 的会话只能在创建时的沙箱下续接，省略后沿用原来的。
   cursor: {
-    "--model": true, "--mode": true, "-f": false, "--force": false, "--yolo": false, "--trust": false, "--approve-mcps": false,
-    "-p": false, "--print": false, "--output-format": true, "--sandbox": true, "--workspace": true, "--add-dir": true,
-    "--plan": false,
-  },
-  grok: {
     "--model": true, "-m": true, "--mode": true, "--permission-mode": true, "-f": false, "--force": false, "--yolo": false,
-    "--always-approve": false, "-p": false, "--print": false, "--single": false, "--output-format": true, "--sandbox": true,
-    "--workspace": true, "--plan": false,
+    "--always-approve": false, "-p": false, "--print": false, "--single": false, "--output-format": true,
+    "--effort": true, "--reasoning-effort": true, "--allow": true, "--deny": true, "--no-plan": false, "--no-subagents": false,
+    "--disable-web-search": false, "--max-turns": true, "--workspace": true, "--plan": false,
   },
   codex: {
     "-m": true, "--model": true, "-s": true, "--sandbox": true, "-a": true, "--ask-for-approval": true,
@@ -69,11 +67,11 @@ const KEEP_ON_RESUME: Record<Agent | "grok", Record<string, boolean>> = {
   },
 };
 export const CURSOR_LIMIT =
-  /(usage limit|you'?ve hit your|out of (usage|requests)|spend limit|upgrade your plan to continue|rate limit exceeded)/i;
+  /(usage limit|you'?ve hit your|you hit your|run out of credits|out of (usage|requests)|spend limit|upgrade your plan to continue|rate limit exceeded)/i;
 export const CODEX_LIMIT =
   /(hit your usage limit|usage limit|rate limit|try again at|purchase more credits)/i;
 
-const binaryOf = (agent: Agent) => (agent === "claude" ? "claude" : agent === "cursor" ? "agent" : "codex");
+const binaryOf = (agent: Agent) => (agent === "claude" ? "claude" : agent === "cursor" ? "grok" : "codex");
 
 export function hasSessionFlag(args: string[]): boolean {
   return args.some((a) => SESSION_FLAGS.includes(a) || a.startsWith("--resume=") || a.startsWith("--session-id="));
@@ -83,7 +81,7 @@ export function mountedDependencies(): string[] {
   return readJson<string[]>(path.join(root(), "dependencies.json"), []).filter((dir) => typeof dir === "string" && dir.startsWith("/"));
 }
 
-/** 让 Claude / Cursor 能读取项目目录之外的基础依赖。 */
+/** 让 Claude / Codex 能读取项目目录之外的基础依赖。 */
 export function withDependencyDirs(command: string[], dirs: string[]): string[] {
   if (!command.length || !dirs.length) return command;
   return [command[0], ...dirs.flatMap((dir) => ["--add-dir", dir]), ...command.slice(1)];
@@ -126,33 +124,23 @@ export function stripAddDir(command: string[]): string[] {
   return out;
 }
 
-const CURSOR_VALUE_FLAGS = new Set([
-  "--add-dir", "--model", "-m", "--mode", "--permission-mode", "--output-format", "--sandbox", "--workspace",
-  "--resume", "-r", "--session-id", "-s", "--fork",
-]);
-
-/** 判断当前 Cursor / Grok 命令是不是在续接已有会话。 */
-export function commandUsesCursorResume(command: string[]): boolean {
-  if (!command.length) return false;
-  for (let i = 1; i < command.length; i++) {
-    const arg = command[i];
-    if (arg === "--resume" || arg === "-r" || arg === "--continue" || arg === "-c" || arg === "--fork" || arg === "resume") return true;
-    if (arg.startsWith("--resume=") || arg.startsWith("--fork=")) return true;
-    if (arg.startsWith("-")) {
-      const name = arg.split("=", 1)[0];
-      if (!arg.includes("=") && CURSOR_VALUE_FLAGS.has(name) && i + 1 < command.length) i++;
-      continue;
-    }
-    return false;
-  }
-  return false;
+/** 续接一个从没保存过内容的会话时，Grok 会找不到它，改用同一个 ID 新建。 */
+export function createMissingSession(command: string[], session: string, exists: (id: string) => boolean): string[] {
+  const index = command.findIndex((arg, i) => arg === "--resume" && command[i + 1] === session);
+  if (!session || index < 0 || exists(session)) return command;
+  return command.map((arg, i) => (i === index ? "--session-id" : arg));
 }
 
-/**
- * Grok 续接时拒绝 --add-dir。省略后由原会话自己恢复工作目录。
- */
-export function grokOmitsAddDirOnResume(command: string[], dialect: CursorDialect): boolean {
-  return dialect === "grok" && commandUsesCursorResume(command);
+/** 与 Claude、Codex 一样预先信任项目目录，项目说明和 MCP 才会加载。子命令不加。 */
+export function trustGrokFolder(command: string[]): string[] {
+  const args = command.slice(1);
+  if (SUBCOMMANDS.cursor.includes(args[0] ?? "") || args.some((a) => ["--trust", "--help", "-h", "--version", "-v"].includes(a))) return command;
+  return [command[0], "--trust", ...args];
+}
+
+/** Grok 登录时只打印链接，不会自己打开浏览器。 */
+export function grokLoginUrl(output: string): string {
+  return /https:\/\/[^\s"'<>]+(?=\s)/.exec(stripVTControlCharacters(output))?.[0] ?? "";
 }
 
 /**
@@ -175,8 +163,8 @@ function readCodexVersion(env: NodeJS.ProcessEnv): string {
   }
 }
 
-export function filterResumeArgs(agent: Agent, args: string[], dialect: CursorDialect = "cursor"): string[] {
-  const keep = agent === "cursor" && dialect === "grok" ? KEEP_ON_RESUME.grok : KEEP_ON_RESUME[agent];
+export function filterResumeArgs(agent: Agent, args: string[]): string[] {
+  const keep = KEEP_ON_RESUME[agent];
   const out: string[] = [];
   for (let i = 0; i < args.length; i++) {
     const name = args[i].split("=", 1)[0];
@@ -202,22 +190,20 @@ export function buildCommand(
   handoff?: Handoff,
   native = "",
   quotaResume = false,
-  dialect: CursorDialect = "cursor",
 ): string[] {
   const binary = binaryOf(agent);
   const prompt = quotaResume ? QUOTA_RESUME_PROMPT : "";
-  const grok = agent === "cursor" && dialect === "grok";
   if (login) {
     if (agent === "claude") return [binary, "auth", "login", "--claudeai"];
-    return grok ? [binary, "login", "--oauth"] : [binary, "login"];
+    return [binary, "login"];
   }
   if (agent === "codex") return buildCodex(session, resume, args, handoff, native, prompt);
   if (handoff) {
-    const flag = grok ? (handoff.existing ? "--resume" : "--session-id") : agent === "claude" && !handoff.existing ? "--session-id" : "--resume";
-    return [binary, ...filterResumeArgs(agent, args, dialect), flag, session, handoff.prompt];
+    const flag = handoff.existing ? "--resume" : "--session-id";
+    return [binary, ...filterResumeArgs(agent, args), flag, session, handoff.prompt];
   }
   if (resume) {
-    const command = [binary, ...filterResumeArgs(agent, args, dialect), "--resume", session];
+    const command = [binary, ...filterResumeArgs(agent, args), "--resume", session];
     if (prompt) command.push(prompt);
     return command;
   }
@@ -225,9 +211,7 @@ export function buildCommand(
   if ((args[0] && SUBCOMMANDS[agent].includes(args[0])) || informational || hasSessionFlag(args) || !session) {
     return [binary, ...args];
   }
-  // cursor 对未知 ID 会直接建立同名会话；Grok 要用 --session-id 才能指定新会话 ID。
-  const flag = agent === "claude" || grok ? "--session-id" : "--resume";
-  return [binary, flag, session, ...args];
+  return [binary, "--session-id", session, ...args];
 }
 
 /** Codex 不能预先指定会话 ID；续接必须用真实 ID，拿不到就开新会话。 */
@@ -317,7 +301,6 @@ class Supervisor {
     private agent: Agent,
     private env: NodeJS.ProcessEnv,
     private command: string[],
-    private dialect: CursorDialect = "cursor",
   ) {}
 
   state(): SessionState {
@@ -338,9 +321,7 @@ class Supervisor {
         ? claudeUsage(this.env)
         : this.agent === "codex"
           ? codexUsage(this.env)
-          : this.dialect === "grok"
-            ? grokUsage(this.env)
-            : cursorUsage(this.env));
+          : grokUsage(this.env));
     } catch {
       const state = this.state();
       windows = Date.now() - (state.observedAt ?? 0) < 900_000 ? (state.windows ?? []) : [];
@@ -384,7 +365,7 @@ class Supervisor {
     return this.wait(spawn(this.command[0], this.command.slice(1), { env: this.env, stdio: "inherit" }));
   }
 
-  /** cursor 交互模式：经 util-linux script 分配 PTY，同时从 FIFO 观察输出中的限流提示。 */
+  /** grok / codex 交互模式：经 util-linux script 分配 PTY，同时从 FIFO 观察输出中的限流提示。 */
   runScript(): Promise<number> {
     const fifo = path.join(root(), "runs", `${process.pid}.fifo`);
     prepareRunFifo(fifo);
@@ -400,7 +381,29 @@ class Supervisor {
     return this.wait(child).finally(() => fs.rmSync(fifo, { force: true }));
   }
 
-  /** 非终端的 cursor：透传并检查输出。 */
+  /** Grok 登录：透传输出，并把打印出来的登录链接在虚拟机浏览器里打开。 */
+  runGrokLogin(): Promise<number> {
+    const child = spawn(this.command[0], this.command.slice(1), {
+      env: { ...this.env, GROK_SIGN_IN_CHOOSER: "0" },
+      stdio: ["inherit", "pipe", "pipe"],
+    });
+    let seen = "";
+    let opened = false;
+    const watch = (target: NodeJS.WriteStream) => (chunk: Buffer) => {
+      target.write(chunk);
+      if (opened) return;
+      seen = (seen + chunk.toString()).slice(-8192);
+      const url = grokLoginUrl(seen);
+      if (!url || !this.env.BROWSER) return;
+      opened = true;
+      spawn(this.env.BROWSER, [url], { env: this.env, stdio: "ignore", detached: true }).on("error", () => undefined).unref();
+    };
+    child.stdout!.on("data", watch(process.stdout));
+    child.stderr!.on("data", watch(process.stderr));
+    return this.wait(child);
+  }
+
+  /** 非终端的 grok / codex：透传并检查输出。 */
   runCapture(): Promise<number> {
     const child = spawn(this.command[0], this.command.slice(1), { env: this.env, stdio: ["inherit", "pipe", "pipe"] });
     let tail = "";
@@ -422,28 +425,30 @@ function saveTerminal(): string | null {
   }
 }
 
-/** Claude Code 和 Cursor 读虚拟机里的固定位置；Codex 和 Grok 只认各自的用户级文件。 */
-function writeContext(agent: Agent, env: NodeJS.ProcessEnv, dialect?: CursorDialect): void {
+/** Claude Code 读虚拟机里的固定位置；Codex 和 Grok 只认各自的用户级文件。 */
+function writeContext(agent: Agent, env: NodeJS.ProcessEnv, deps: string[] = []): void {
   const target =
     agent === "codex"
       ? path.join(env.CODEX_HOME!, "AGENTS.md")
-      : dialect === "grok"
+      : agent === "cursor"
         ? path.join(env.GROK_HOME || path.join(os.homedir(), ".grok"), "AGENTS.md")
         : undefined;
   if (!target) return;
   const source = "/etc/cagee/context.md";
-  applyContext(target, fs.existsSync(source) ? fs.readFileSync(source, "utf8") : "");
+  const context = fs.existsSync(source) ? fs.readFileSync(source, "utf8") : "";
+  // Grok 不加 --add-dir，把可用的依赖目录写在说明里。
+  const extra = agent === "cursor" && deps.length ? `\n\n已挂载、可以直接按路径访问的依赖目录：\n${deps.map((dir) => `- ${dir}`).join("\n")}` : "";
+  applyContext(target, context + extra);
 }
 
 /** 新账号的配置目录是刚建的，启动前补写一次 MCP 配置。输出只进 stderr，ACP 的 stdout 不能混入别的内容。 */
-function syncMcpConfig(env: NodeJS.ProcessEnv, cursorLaunch?: CursorLaunch): void {
+function syncMcpConfig(): void {
   try {
     const failed = syncFromPayload();
     if (failed.length) process.stderr.write(`[cagemate] 这些配置文件解析不了，MCP 服务没有写入：${failed.join("、")}\n`);
   } catch (err) {
     process.stderr.write(`[cagemate] MCP 配置写入失败：${(err as Error).message}\n`);
   }
-  if (cursorLaunch?.dialect === "cursor") enableCursorServers(cursorLaunch.binary, env);
 }
 
 /** 对话页：stdin/stdout 原样交给 agent 走 ACP，不加任何终端参数。 */
@@ -452,11 +457,10 @@ async function runAcp(
   env: NodeJS.ProcessEnv,
   account: string,
   seedFrom: string,
-  cursorLaunch: CursorLaunch | undefined,
+  grok: string,
   deps: string[],
 ): Promise<number> {
-  const dialect = cursorLaunch?.dialect ?? "cursor";
-  writeContext(agent, env, cursorLaunch?.dialect);
+  writeContext(agent, env, deps);
   // 换号或交接时生成的历史文件在项目目录之外，一并信任。
   const trusted = [...deps, process.cwd(), handoffDir()];
   if (agent === "claude") {
@@ -464,10 +468,10 @@ async function runAcp(
     trustClaudeDirs(account, trusted);
   }
   if (agent === "codex") trustCodexDirs(trusted);
-  syncMcpConfig(env, cursorLaunch);
-  const launch = acpCommand(agent, dialect, env);
-  if (cursorLaunch) launch.command[0] = cursorLaunch.binary;
-  const supervisor = new Supervisor(agent, { ...env, ...launch.env }, launch.command, dialect);
+  syncMcpConfig();
+  const launch = acpCommand(agent, env);
+  if (grok) launch.command[0] = grok;
+  const supervisor = new Supervisor(agent, { ...env, ...launch.env }, launch.command);
   try {
     return await supervisor.runInherit();
   } catch (err) {
@@ -496,7 +500,8 @@ async function main(): Promise<number> {
       "resume-quota": { type: "boolean", default: false },
       resume: { type: "boolean", default: false },
       login: { type: "boolean", default: false },
-      cli: { type: "string", default: "cursor" },
+      // 旧版宿主还会传，现在一律用 Grok。
+      cli: { type: "string", default: "grok" },
       args: { type: "string", default: "" },
       acp: { type: "boolean", default: false },
     },
@@ -505,9 +510,7 @@ async function main(): Promise<number> {
   const args = values.args ? (JSON.parse(Buffer.from(values.args, "base64").toString("utf8")) as string[]) : [];
   const env = prepareEnv(agent, values.account!);
   env.CAGE_ACCOUNT_NAME = values["account-name"];
-  const preferred = isCursorCli(values.cli ?? "") ? (values.cli as CursorDialect) : "cursor";
-  const cursorLaunch = agent === "cursor" ? resolveCursorLaunch(env, undefined, preferred) : undefined;
-  if (cursorLaunch) prepareCursorEnv(env, values.account!, cursorLaunch.dialect);
+  const grok = agent === "cursor" ? prepareGrok(env, values.account!) : "";
   if (values.login) env.CAGE_FRESH = "1";
   if (values.run) env.CAGE_SESSION_FILE = path.join(root(), "runs", `${values.run}.json`);
   let handoff: Handoff | undefined;
@@ -542,7 +545,7 @@ async function main(): Promise<number> {
   }
   // 设备与 Docker 开关写入的变量，优先于上面的默认值。
   Object.assign(env, bridgeEnv());
-  if (values.acp) return runAcp(agent, env, values.account!, values["seed-from"]!, cursorLaunch, deps);
+  if (values.acp) return runAcp(agent, env, values.account!, values["seed-from"]!, grok, deps);
   let command = buildCommand(
     agent,
     values.session!,
@@ -552,20 +555,20 @@ async function main(): Promise<number> {
     handoff,
     values.native || "",
     values["resume-quota"]!,
-    cursorLaunch?.dialect ?? "cursor",
   );
-  if (cursorLaunch) command[0] = cursorLaunch.binary;
-  if (!values.login) writeContext(agent, env, cursorLaunch?.dialect);
-  if (!values.login) command = withDependencyDirs(command, deps);
+  if (!values.login) writeContext(agent, env, deps);
   const chain = values["handoff-chain"] || values.session || "";
+  if (grok) {
+    command[0] = grok;
+    if (!values.login) command = trustGrokFolder(createMissingSession(command, values.session!, (id) => hasGrokSession(env, id)));
+  }
+  // Grok 默认不开沙箱，本来就能读项目外的目录；自动加 --add-dir 反而可能因目录布局被拒绝启动。
+  const addDirs = !values.login && !grok;
+  if (addDirs) command = withDependencyDirs(command, deps);
   // 接力过的会话以后续接时还可能要读交接文件，它在项目目录之外。
-  if (chain && fs.existsSync(handoffFile(chain))) command.splice(1, 0, `--add-dir=${handoffDir()}`);
+  if (addDirs && chain && fs.existsSync(handoffFile(chain))) command.splice(1, 0, `--add-dir=${handoffDir()}`);
   // Codex 0.178+ 续接时再传 --add-dir 会直接退出；原会话保存过的目录会自行恢复。
   if (agent === "codex" && commandUsesCodexResume(command) && codexOmitsAddDirOnResume(readCodexVersion(env))) {
-    command = stripAddDir(command);
-  }
-  // Grok 续接同样拒绝 --add-dir；Cursor CLI 仍可在续接时带上依赖目录。
-  if (agent === "cursor" && grokOmitsAddDirOnResume(command, cursorLaunch?.dialect ?? "cursor")) {
     command = stripAddDir(command);
   }
   if (agent === "claude" && !values.login) {
@@ -580,9 +583,9 @@ async function main(): Promise<number> {
     if (chain && fs.existsSync(handoffFile(chain))) trusted.push(handoffDir());
     trustCodexDirs(trusted);
   }
-  if (!values.login) syncMcpConfig(env, cursorLaunch);
+  if (!values.login) syncMcpConfig();
 
-  const supervisor = new Supervisor(agent, env, command, cursorLaunch?.dialect ?? "cursor");
+  const supervisor = new Supervisor(agent, env, command);
   cleanupDeadFifos(path.join(root(), "runs"));
   // 用 isatty 而不是 process.stdin，避免父进程与子进程争抢终端输入。
   const interactive = tty.isatty(0) && tty.isatty(1);
@@ -590,7 +593,8 @@ async function main(): Promise<number> {
   process.on("SIGINT", () => undefined);
   let code: number;
   try {
-    if (agent === "claude" || values.login) code = await supervisor.runInherit();
+    if (grok && values.login) code = await supervisor.runGrokLogin();
+    else if (agent === "claude" || values.login) code = await supervisor.runInherit();
     else if (interactive) code = await supervisor.runScript();
     else code = await supervisor.runCapture();
   } catch (err) {

@@ -54,6 +54,6 @@ export function envAgentArgs(agent: Agent, prompt: string, model = ""): string[]
   const flags = model ? ["--model", model] : [];
   if (agent === "claude") return ["-p", prompt, "--no-session-persistence", "--allowedTools", "Bash(mac env:*)", ...flags];
   // 虚拟机本身就是沙箱；工具自带的沙箱会拦住本机构建通道。
-  if (agent === "cursor") return ["-p", "--force", "--trust", "--sandbox", "disabled", ...flags, prompt];
+  if (agent === "cursor") return ["--trust", "--always-approve", "--sandbox", "off", ...flags, "-p", prompt];
   return ["exec", "--skip-git-repo-check", "--dangerously-bypass-approvals-and-sandbox", ...flags, prompt];
 }

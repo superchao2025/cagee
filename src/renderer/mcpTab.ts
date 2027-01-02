@@ -9,7 +9,7 @@ import { apply, button, card, chip, danger, empty, emptyLine, errorText, formFie
 import { act, agentName, post, refresh, startMcpInstall } from "./store";
 
 const targetName: Record<McpTarget, string> = { ...agentName, grok: "Grok" };
-const targets: McpTarget[] = ["claude", "codex", "cursor", "grok"];
+const targets: McpTarget[] = ["claude", "codex", "grok"];
 
 const transportName: Record<McpTransport, string> = { stdio: "本地命令（stdio）", http: "远程 HTTP", sse: "远程 SSE" };
 const authName: Record<McpAuth, string> = {
@@ -427,7 +427,7 @@ export function openMcpForm(server?: McpView): void {
 }
 
 const INTRO =
-  "Cagemate 把这里启用的服务写进虚拟机里 Claude Code、Codex、Cursor 和 Grok 的配置，新开的会话生效；你在虚拟机里自己添加的服务保持原样。流量经过检查网关，只能连公网地址或虚拟机内的 127.0.0.1。公网远程服务由 Cagemate 代理，密钥和登录令牌只保存在本机，虚拟机里读不到；本地命令的环境变量和虚拟机内服务的密钥仍写在虚拟机配置里。添加时可以填表，也可以让 Agent 按安装说明安装。会话里的 agent 可以用 cagemate-mcp add 安装服务，需要在这里启用后才生效；也可以用 cagemate-mcp update 修改、用 cagemate-mcp remove 直接删除。Codex 不支持 SSE。";
+  "Cagemate 把这里启用的服务写进虚拟机里 Claude Code、Codex 和 Grok 的配置，新开的会话生效；你在虚拟机里自己添加的服务保持原样。流量经过检查网关，只能连公网地址或虚拟机内的 127.0.0.1。公网远程服务由 Cagemate 代理，密钥和登录令牌只保存在本机，虚拟机里读不到；本地命令的环境变量和虚拟机内服务的密钥仍写在虚拟机配置里。添加时可以填表，也可以让 Agent 按安装说明安装。会话里的 agent 可以用 cagemate-mcp add 安装服务，需要在这里启用后才生效；也可以用 cagemate-mcp update 修改、用 cagemate-mcp remove 直接删除。Codex 不支持 SSE。";
 
 function serverList(servers: McpView[]): HTMLElement[] {
   if (!servers.length) {

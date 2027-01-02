@@ -47,11 +47,36 @@ import {
   type ChatToolContent,
 } from "../core/chats";
 import { subagentName } from "../core/chatGroups";
+import {
+  answerRecord,
+  cleanAnswers,
+  cursorAnswers,
+  cursorForm,
+  cursorProposal,
+  executePrompt,
+  formOf,
+  grokAnswers,
+  grokForm,
+  grokProposal,
+  hasProposal,
+  inPlanMode,
+  isAsyncForm,
+  modeSwitch,
+  openPlan,
+  planChoices,
+  planPath,
+  proposalText,
+  resumeOf,
+  type Answers,
+  type ChatProposal,
+  type PlanChoice,
+  type QuestionForm,
+} from "../core/chatPlan";
 import { FILES_MARK, grokHistory, HANDOFF_END, HANDOFF_MARK, planRewind, ReplayLog, rewindSupport, sameTool, type GrokPoint, type RewindPlan } from "../core/chatRewind";
 import { childSessions, markBackground, mergeSessionMessage, mergeSubagent, subagentEvent } from "../core/chatSubagents";
 import { applySavedRun, CLAUDE_TASK_META, CLAUDE_TASK_METHOD, journalScript, pendingRuns, resumedBy, savedRunsScript, TaskTracker, unfilledRuns, type JournalQuery, type SavedRunQuery } from "../core/chatTaskEvents";
 import { JournalFollower, stash, stashJournal, stashRun } from "../core/chatTexts";
-import { fieldsOf, fillTexts, taskActive, workflowName } from "../core/chatTasks";
+import { fieldsOf, fillTexts, taskActive, textOf, workflowName, type Fields } from "../core/chatTasks";
 import type { ChatStart } from "../core/daemon";
 import type { Agent } from "../core/gateway/policy";
 import type { GitRepo } from "../core/git";
@@ -60,7 +85,29 @@ import type { SessionCli } from "../core/sessions";
 import { quote, sshArgs, sshExec } from "../core/vm/ssh";
 import { killGroup, spawnSsh } from "../core/vm/sshGroup";
 import { ChatFiles, type ChatAttachment } from "./chatFiles";
-import { allows, ChatOptions, hasSetup, isMode, MODE, ordered, picksOf, withPicks, type ChatChoice, type ChatOption, type ChatPicks, type ChatSetup } from "./chatOptions";
+import {
+  allows,
+  ChatOptions,
+  forModel,
+  hasSetup,
+  isMode,
+  isModelParam,
+  isVariantSetup,
+  MODE,
+  modelOf,
+  ordered,
+  paramPicks,
+  picksOf,
+  RESUME,
+  splitVariant,
+  withoutParams,
+  withPicks,
+  type ChatChoice,
+  type ChatOption,
+  type ChatPicks,
+  type ChatSetup,
+  type ModelCatalog,
+} from "./chatOptions";
 
 export interface ChatSend {
   chainId?: string;
@@ -77,6 +124,8 @@ export interface ChatSend {
   compact?: boolean;
   /** 用这条消息替换历史里的第 seq 条，之后的内容丢弃。at 是原消息的时间，用来确认位置没变。 */
   edit?: { seq: number; at: number };
+  /** 切到 Agent 模式执行第 seq 条的计划，忽略 text 和附件。 */
+  execute?: { seq: number; at: number };
 }
 
 export interface ChatPermission {
@@ -87,6 +136,10 @@ export interface ChatPermission {
   from?: string;
   /** 请求批准运行一个工作流。 */
   workflow?: { name: string; description?: string; phases: string[] };
+  /** 请用户确认第 seq 条的计划。 */
+  plan?: { seq: number; choices: PlanChoice[] };
+  /** 工具在提问，用 answer 回答。 */
+  form?: QuestionForm;
   content: ChatToolContent[];
   options: { optionId: string; name: string; kind: PermissionOptionKind }[];
 }
@@ -106,6 +159,7 @@ export interface ChatLive {
   status: "starting" | "ready" | "busy";
   modes?: { current: string; available: ChatChoice[] };
   options: ChatOption[];
+  resume?: string;
   commands: ChatCommand[];
   permissions: ChatPermission[];
   usage?: ContextUsage;
@@ -168,6 +222,8 @@ export interface ChatDeps {
   savedRuns?: (sessionId: string, queries: SavedRunQuery[]) => Promise<Record<string, unknown>>;
   /** 读工作流各代理的任务和结果全文。 */
   journal?: (sessionId: string, query: JournalQuery) => Promise<unknown>;
+  /** 读虚拟机里 Grok 保存的计划文件。 */
+  planFile?: (file: string) => Promise<string>;
 }
 
 /** 队列跟着对话走，agent 进程重启后仍在。 */
@@ -189,6 +245,10 @@ const pickKey = (chainId: string, cwd: string, kind: string): string => `${chain
 const PROBE_MS = 60_000;
 const SETUP_STALE_MS = 24 * 60 * 60_000;
 const PROBE_RETRY_MS = 60_000;
+/** Cursor 列出每个模型的参数和默认值。 */
+const CURSOR_MODELS = "cursor/list_available_models";
+const CATALOG_MS = 10_000;
+const CURSOR_KIND = "cursor:cursor";
 
 const IDLE_MS = 30 * 60_000;
 /** 后台任务这么久没有任何动静，就不再为它留着进程。 */
@@ -222,15 +282,19 @@ export function parseChatSend(value: unknown): ChatSend {
   if (files.length > FILE_COUNT) throw new Error(`一次最多发送 ${FILE_COUNT} 个文件`);
   const edit = input.edit as { seq?: unknown; at?: unknown } | undefined;
   if (edit && (!Number.isInteger(edit.seq) || typeof edit.at !== "number")) throw new Error("要修改的消息无效");
+  const execute = input.execute as { seq?: unknown; at?: unknown } | undefined;
+  if (execute && (!Number.isInteger(execute.seq) || typeof execute.at !== "number")) throw new Error("要执行的计划无效");
   return {
     agent,
-    cli: input.cli === "grok" ? "grok" : undefined,
+    // 原来的 Cursor 现在统一由 Grok 接手。
+    cli: agent === "cursor" ? "grok" : undefined,
     chainId: typeof input.chainId === "string" && input.chainId ? input.chainId : undefined,
     cwd: String(input.cwd ?? ""),
     text: String(input.text ?? ""),
     ...(input.takeover === true ? { takeover: true } : {}),
     ...(input.compact === true ? { compact: true } : {}),
     ...(edit ? { edit: { seq: edit.seq as number, at: edit.at as number } } : {}),
+    ...(execute ? { execute: { seq: execute.seq as number, at: execute.at as number } } : {}),
     ...(files.length ? { files } : {}),
     images: images.map((image) => {
       const mimeType = String(image?.mimeType ?? "");
@@ -260,9 +324,12 @@ const STOP_NOTICE: Partial<Record<StopReason, string>> = {
 /** 怎样声明各家才肯上报子代理的过程；Claude 和 Grok 默认就报。cursors 让适配器报告可以分叉的位置，修改消息时才要。 */
 function clientCapabilities(agent: Agent, cli?: SessionCli, cursors = false): ClientCapabilities {
   const session = (cursors ? { session: { cursors: {} } } : {}) as ClientCapabilities;
-  if (agent === "codex") return { subagents: {}, ...session };
-  if (agent === "claude") return session;
-  if (agent === "cursor" && cli !== "grok") return { _meta: { subagents: true } };
+  // 表单用来回答工具的提问；Codex 的计划单独给出，和随后的确认请求合成一张卡片。
+  const elicitation = { form: {} };
+  if (agent === "codex") return { subagents: {}, plan: {}, elicitation, ...session };
+  if (agent === "claude") return { elicitation, ...session };
+  // parameterizedModelPicker：把推理强度、上下文长度等作为单独的选项给出。
+  if (agent === "cursor" && cli !== "grok") return { _meta: { subagents: true, parameterizedModelPicker: true } };
   return {};
 }
 
@@ -271,15 +338,19 @@ const SUBAGENT_METHOD = "_cagemate/subagent";
 const CURSOR_UPDATES = ["subagent_spawned", "subagent_state_update"];
 const REWIND_TIMEOUT_MS = 120_000;
 
+/** 提问表单自己解析，个别字段不合规范时不至于整份被 SDK 拒收。 */
+const FORM_METHOD = "_cagemate/form";
+
 function rewrite(message: AnyMessage): AnyMessage {
   const { method, params } = message as { method?: string; params?: { update?: { sessionUpdate?: string } } };
+  if (method === methods.client.elicitation.create) return { ...message, method: FORM_METHOD } as AnyMessage;
   if (method !== methods.client.session.update || !CURSOR_UPDATES.includes(params?.update?.sessionUpdate ?? "")) return message;
   return { ...message, method: SUBAGENT_METHOD } as AnyMessage;
 }
 
 interface ExtensionNotification {
   sessionId: string;
-  update: { sessionUpdate?: string; tool_call_id?: unknown };
+  update: { sessionUpdate?: string; tool_call_id?: unknown; plan_uri?: unknown; content?: unknown };
 }
 
 const extensionParams = (params: unknown) => params as ExtensionNotification;
@@ -309,6 +380,20 @@ interface Conversation {
   /** 续接时 agent 会重放历史；发出本轮提问后才记录内容。 */
   recording: boolean;
   waiting: Map<string, (response: RequestPermissionResponse) => void>;
+  /** 等用户回答的提问；null 表示跳过，undefined 表示取消。 */
+  forms: Map<string, (answers: Answers | null | undefined) => void>;
+  /** 有保密回答的表单，答复不写进日志。 */
+  secret?: boolean;
+  /** 这一轮要执行的计划。 */
+  execute?: { seq: number; at: number };
+  /** 用户要求继续修改计划，Claude 会以取消结束这一轮。 */
+  revising?: boolean;
+  /** Grok 刚给出、还没存成文件的计划。 */
+  drafting?: { id?: string; content: string };
+  /** 这一轮交给 Grok 原生执行的计划。 */
+  planRun?: { seq: number; meta: { executePlan: { planFileUri: string; planFileContent: string } } };
+  /** 改用普通消息执行时，随消息附上的计划全文。 */
+  planText?: string;
   stderr: string;
   closed: boolean;
   /** 账号切换后当前进程仍在用旧账号，回合结束即释放。 */
@@ -350,6 +435,8 @@ async function defaultJournal(sessionId: string, query: JournalQuery): Promise<u
   return JSON.parse(await sshExec("/usr/local/lib/cage/node -", { input: journalScript(sessionId, query), timeoutMs: 30_000 }));
 }
 
+const defaultPlanFile = (file: string) => sshExec(`head -c 400000 -- ${quote(file)}`, { timeoutMs: 10_000 });
+
 function flatten(options: SessionConfigOption[]): ChatOption[] {
   return options.map((option) => {
     const base = { id: option.id, name: option.name, ...(option.category ? { category: option.category } : {}) };
@@ -363,6 +450,18 @@ function flatten(options: SessionConfigOption[]): ChatOption[] {
       choices: choices.map((item) => ({ value: item.value, name: item.name, ...(item.description ? { description: item.description } : {}) })),
     };
   });
+}
+
+function catalogOf(reply: { models?: unknown } | undefined): ModelCatalog {
+  const catalog: ModelCatalog = {};
+  for (const model of Array.isArray(reply?.models) ? (reply.models as { value?: unknown; configOptions?: unknown }[]) : []) {
+    if (typeof model?.value !== "string" || !Array.isArray(model.configOptions)) continue;
+    const options = (model.configOptions as SessionConfigOption[]).filter(
+      (item) => item?.type === "select" && typeof item.id === "string" && Array.isArray(item.options),
+    );
+    catalog[model.value] = flatten(options);
+  }
+  return catalog;
 }
 
 function modesOf(state: SessionModeState | null | undefined): ChatLive["modes"] {
@@ -398,6 +497,7 @@ function blank(start: ChatStart, items: ChatItem[]): Conversation {
     acpSessionId: "",
     recording: false,
     waiting: new Map(),
+    forms: new Map(),
     stderr: "",
     closed: false,
     stale: false,
@@ -423,6 +523,8 @@ export class Chats {
   private options: ChatOptions;
   /** 工具没启动时选好的配置，启动后、发出消息前套用。 */
   private picks = new Map<string, ChatPicks>();
+  /** 工具没启动时，为退出 Plan 后选的权限模式。 */
+  private resumes = new Map<string, string>();
   private probes = new Map<string, Promise<void>>();
   private probed = new Map<string, number>();
   private probing = new Set<Conversation>();
@@ -437,9 +539,11 @@ export class Chats {
     const kind = kindOf(target);
     const chainId = target.chainId ?? "";
     const cached = this.options.tool(kind);
-    if (!cached || Date.now() - cached.at > SETUP_STALE_MS) {
+    // 旧缓存里没有模型参数，等读到新的再显示。
+    const outdated = kind === CURSOR_KIND && isVariantSetup(cached) && !this.options.catalog(kind);
+    if (!cached || outdated || Date.now() - cached.at > SETUP_STALE_MS) {
       const probe = this.probe(target, kind);
-      if (!this.options.view(chainId, kind)) await probe;
+      if (outdated || !this.options.view(chainId, kind)) await probe;
     }
     return this.preview(chainId, target.cwd, kind);
   }
@@ -454,19 +558,81 @@ export class Chats {
       this.emitLive(conversation);
       return withPicks(conversation.live, {});
     }
-    const base = this.options.view(chainId, kind);
-    if (!base || !allows(base, id, value)) throw new Error("这个选项已经不可用");
+    const base = this.preview(chainId, target.cwd, kind);
     const key = pickKey(chainId, target.cwd, kind);
-    this.picks.set(key, { ...this.picks.get(key), [id]: value });
+    if (id === RESUME) {
+      const found = modeSwitch(base);
+      if (!found?.permissions.some((item) => item.value === value)) throw new Error("这个选项已经不可用");
+      if (found.current !== "plan") return this.preset(target, found.id, value);
+      this.resumes.set(key, value);
+      return this.preview(chainId, target.cwd, kind);
+    }
+    if (!allows(base, id, value)) throw new Error("这个选项已经不可用");
+    let picks = this.picks.get(key) ?? {};
+    const catalog = this.catalogFor(kind, base);
+    const model = modelOf(base);
+    if (catalog && model) {
+      // 参数只对选它时的那个模型有效。
+      if (id === model.id && value !== model.value) picks = withoutParams(picks, catalog);
+      else if (base.options.some((item) => item.id === id && isModelParam(item))) picks = { [model.id]: model.value, ...picks };
+    }
+    this.picks.set(key, { ...picks, [id]: value });
+    // 预选的权限模式只留在 resume 里，picks 中同一项已经被 plan 盖掉。
+    const resume = resumeOf(this.picked(base, kind, { [id]: value }), base);
+    if (resume) this.resumes.set(key, resume);
+    else this.resumes.delete(key);
     return this.preview(chainId, target.cwd, kind);
   }
 
   private preview(chainId: string, cwd: string, kind: string): ChatSetup {
     const base = this.options.view(chainId, kind);
-    return base ? withPicks(base, this.picks.get(pickKey(chainId, cwd, kind)) ?? {}) : { options: [] };
+    if (!base) return { options: [] };
+    const key = pickKey(chainId, cwd, kind);
+    const shown = this.picked(base, kind, this.picks.get(key) ?? {});
+    const resume = this.resumes.get(key);
+    return resume && inPlanMode(shown) ? { ...shown, resume } : shown;
+  }
+
+  private picked(base: ChatSetup, kind: string, picks: ChatPicks): ChatSetup {
+    const model = modelOf(base);
+    return withPicks(model ? forModel(base, picks[model.id], this.catalogFor(kind, base)) : base, picks);
+  }
+
+  private catalogFor(kind: string, setup: ChatSetup): ModelCatalog | undefined {
+    const catalog = this.options.catalog(kind);
+    return catalog && Object.keys(catalog).length && !isVariantSetup(setup) ? catalog : undefined;
+  }
+
+  /** 记下每个模型的参数，工具没启动时换模型也能选对。 */
+  private async readCatalog(conversation: Conversation): Promise<void> {
+    const kind = kindOf(conversation.live);
+    if (kind !== CURSOR_KIND || !modelOf(conversation.live) || !conversation.connection) return;
+    const known = this.options.catalog(kind);
+    let timer: NodeJS.Timeout | undefined;
+    try {
+      const catalog = isVariantSetup(conversation.live)
+        ? {}
+        : catalogOf(
+            await Promise.race([
+              conversation.connection.agent.request<{ models?: unknown }>(CURSOR_MODELS, {}),
+              new Promise<undefined>((resolve) => (timer = setTimeout(() => resolve(undefined), CATALOG_MS))),
+            ]),
+          );
+      if (Object.keys(catalog).length || !known) this.options.saveCatalog(kind, catalog);
+    } catch (err) {
+      this.write(`[${conversation.chainId}] 读取模型参数失败：${errorText(err)}`);
+      if (!known && !conversation.closed) this.options.saveCatalog(kind, {});
+    } finally {
+      clearTimeout(timer);
+    }
   }
 
   private movePicks(from: string, to: string): void {
+    const resume = this.resumes.get(from);
+    if (resume) {
+      this.resumes.delete(from);
+      this.resumes.set(to, resume);
+    }
     const picks = this.picks.get(from);
     if (!picks) return;
     this.picks.delete(from);
@@ -501,6 +667,7 @@ export class Chats {
       );
       conversation.acpSessionId = created.sessionId;
       this.applyState(conversation, created.modes, created.configOptions);
+      await this.readCatalog(conversation);
       // 没有可选项的工具也记下来，免得每次都去读。
       this.options.saveTool(kind, conversation.live);
     } finally {
@@ -520,6 +687,15 @@ export class Chats {
     const agent = conversation.connection!.agent;
     const sessionId = conversation.acpSessionId;
     const { live } = conversation;
+    if (id === RESUME) {
+      const found = modeSwitch(live);
+      if (!found?.permissions.some((item) => item.value === value)) throw new Error("这个选项已经不可用");
+      if (found.current !== "plan") return this.configure(conversation, found.id, value);
+      live.resume = value;
+      if (conversation.configured) this.remember(conversation);
+      return;
+    }
+    const before = { ...live };
     if (id === MODE) {
       await agent.request(methods.agent.session.setMode, { sessionId, modeId: value });
       if (live.modes) live.modes = { ...live.modes, current: value };
@@ -532,7 +708,15 @@ export class Chats {
       });
       live.options = flatten(response.configOptions);
     }
+    this.trackMode(live, before);
     if (conversation.configured) this.remember(conversation);
+  }
+
+  /** 进出 Plan 时记下或清掉之前的权限模式。 */
+  private trackMode(live: ChatLive, before: ChatSetup): void {
+    const resume = resumeOf(live, before);
+    if (resume) live.resume = resume;
+    else delete live.resume;
   }
 
   private remember(conversation: Conversation): void {
@@ -543,14 +727,28 @@ export class Chats {
   private async restore(conversation: Conversation, fresh: boolean): Promise<boolean> {
     const { live, chainId } = conversation;
     const kind = kindOf(live);
-    if (hasSetup(live) && (fresh || !this.options.tool(kind))) this.options.saveTool(kind, live);
+    const shownBase = this.options.view(chainId, kind);
+    const outdated = isVariantSetup(this.options.tool(kind)) && !isVariantSetup(live);
+    if (hasSetup(live) && (fresh || outdated || !this.options.tool(kind))) this.options.saveTool(kind, live);
+    if (Date.now() - this.options.catalogAt(kind) > SETUP_STALE_MS) void this.readCatalog(conversation);
     const before = this.options.chat(chainId, kind);
     const key = pickKey(chainId, "", kind);
     const chosen = this.picks.get(key) ?? {};
     this.picks.delete(key);
+    const resume = this.resumes.get(key);
+    this.resumes.delete(key);
     const byMode = live.options.some((item) => item.category === "mode");
     let ok = true;
-    for (const [id, value] of ordered(live, { ...(before ? picksOf(before) : {}), ...chosen })) {
+    const model = modelOf(live);
+    let saved = before ? picksOf(before) : {};
+    if (model && !isVariantSetup(live)) saved = splitVariant(saved, model.id);
+    const catalog = this.catalogFor(kind, live);
+    if (catalog && model && shownBase && chosen[model.id] !== undefined && chosen[model.id] !== modelOf(shownBase)?.value) {
+      // 换了模型：用界面上显示的那组参数，原来模型的参数不带过去。
+      saved = { ...withoutParams(saved, catalog), ...paramPicks(this.picked(shownBase, kind, chosen)) };
+    }
+    const wanted = { ...saved, ...chosen };
+    for (const [id, value] of ordered(live, wanted)) {
       if (conversation.closed) return false;
       if ((id === MODE && byMode) || picksOf(live)[id] === value) continue;
       const explicit = Object.hasOwn(chosen, id);
@@ -559,17 +757,34 @@ export class Chats {
         await this.configure(conversation, id, value);
       } catch (err) {
         this.write(`[${chainId}] 设置 ${id}=${value} 失败：${errorText(err)}`);
-        if (!explicit || conversation.closed) continue;
-        const name = live.options.find((item) => item.id === id)?.name ?? (id === MODE ? "权限模式" : id);
         const mode = isMode(before ?? this.options.tool(kind) ?? live, id) || isMode(live, id);
+        // 上次停在 Plan 模式，恢复不了时不能直接动手改。
+        const planning = mode && value === "plan" && !conversation.execute;
+        if ((!explicit && !planning) || conversation.closed) continue;
+        const name = live.options.find((item) => item.id === id)?.name ?? (id === MODE ? "权限模式" : id);
         if (mode) ok = false;
         this.push(conversation, {
           type: "notice",
           tone: mode ? "error" : "info",
-          text: `没能把${mode ? "权限模式" : ` ${name} `}设为 ${value}（${errorText(err)}）${mode ? "，这条消息没有发送。" : "，沿用当前设置。"}`,
+          text:
+            mode && value === "plan"
+              ? `没能切换到 Plan 模式（${errorText(err)}），这条消息没有发送。`
+              : `没能把${mode ? "权限模式" : ` ${name} `}设为 ${value}（${errorText(err)}）${mode ? "，这条消息没有发送。" : "，沿用当前设置。"}`,
         });
       }
     }
+    // 参数之间有牵连时，先设的可能被后设的改掉，再补一次。
+    if (catalog) {
+      for (const item of live.options.filter(isModelParam)) {
+        const value = wanted[item.id];
+        if (conversation.closed) return false;
+        if (value === undefined || picksOf(live)[item.id] === value || !allows(live, item.id, value)) continue;
+        await this.configure(conversation, item.id, value).catch((err: unknown) => this.write(`[${chainId}] 设置 ${item.id}=${value} 失败：${errorText(err)}`));
+      }
+    }
+    // 界面上显示的那一档优先；没有缓存时用这次启动时的。
+    const shown = resume ? { ...live, resume } : (shownBase ?? before);
+    if (shown) this.trackMode(live, resumeOf(live, shown) ? shown : { ...live });
     conversation.configured = true;
     this.remember(conversation);
     return ok;
@@ -702,6 +917,11 @@ export class Chats {
     const key = message.chainId ?? "";
     if (message.edit) return this.edit(message, message.edit);
     if (message.compact && !key) throw new Error("新对话还没有可压缩的上下文");
+    if (message.execute) {
+      if (!key) throw new Error("找不到这个对话");
+      if (this.busy(key)) throw new Error("上一条回复还没有结束");
+      return this.dispatch({ ...message, text: executePrompt(undefined), images: [], files: [], takeover: false, compact: false });
+    }
     if (key && !message.takeover && !message.compact && this.busy(key)) {
       const text = message.text.trim();
       const files = this.attachments.take(message.files ?? []);
@@ -711,6 +931,7 @@ export class Chats {
       queue.items.push({ id: randomUUID(), message: { ...message, text } });
       this.queues.set(key, queue);
       this.emitQueue(key);
+      this.revise(key);
       return key;
     }
     if (key && this.draining.has(key)) throw new Error("上一条回复还没有结束");
@@ -746,7 +967,8 @@ export class Chats {
       ? { ...origin, type: "notice", tone: "info", takeover: true, text: `换用 ${speaker(origin)} 接手，之前的对话记录会发送给 ${provider(origin)}。` }
       : { ...origin, type: "user", text, ...(images.length ? { images } : {}), ...(files.length ? { files } : {}) };
     if (conversation) {
-      void this.turn(conversation, item);
+      conversation.execute = message.execute;
+      void this.turn(conversation, message.execute ? this.execution(conversation, item) : item);
       return conversation.chainId;
     }
     if (key) this.starting.add(key);
@@ -758,13 +980,15 @@ export class Chats {
       const known = start.context ? start.context.compact : defaultCompact(start.agent);
       const kind = kindOf(start);
       const created = blank(start, entries.map((entry) => entry.item));
+      created.execute = message.execute;
+      const first = message.execute ? this.execution(created, item) : item;
       if (usage) created.live.usage = usage;
       if (known) created.live.compact = known;
       if (!message.chainId) this.movePicks(pickKey("", message.cwd, kind), pickKey(start.chainId, "", kind));
       this.conversations.set(start.chainId, created);
       const title = chatTitle(text || (files[0]?.name ?? ""));
       if (!entries.length && title) await this.deps.api("POST", "/chats/session", { sessionId: start.sessionId, title });
-      void this.turn(created, item, start);
+      void this.turn(created, first, start);
       return start.chainId;
     } catch (err) {
       if (key) this.pauseQueue(key, errorText(err));
@@ -772,6 +996,116 @@ export class Chats {
     } finally {
       this.starting.delete(key);
     }
+  }
+
+  /** 等确认计划时发来的消息就是修改意见：先退回计划，这一轮结束后接着发出。 */
+  private revise(chainId: string): void {
+    const conversation = this.conversations.get(chainId);
+    const review = conversation?.live.permissions.find((item) => item.plan);
+    const decline = review?.plan?.choices.find((item) => !item.approve);
+    if (!conversation || !review || !decline) return;
+    const queue = this.queues.get(chainId);
+    if (queue) {
+      queue.paused = false;
+      queue.error = undefined;
+      this.emitQueue(chainId);
+    }
+    conversation.stopped = false;
+    this.permission(chainId, review.id, decline.optionId);
+  }
+
+  private execution(conversation: Conversation, item: ChatItem): ChatItem {
+    const open = openPlan(conversation.items.map((entry, seq) => ({ seq, item: entry })));
+    const source = open && conversation.items[open.seq];
+    if (!open || !source || open.seq !== conversation.execute?.seq || open.at !== conversation.execute.at || !sameTool(source, item)) {
+      conversation.execute = undefined;
+      throw new Error("这份计划已经过时，请查看最新的对话");
+    }
+    return item.type === "user" ? { ...item, text: executePrompt(open.proposal) } : item;
+  }
+
+  /** 执行计划前切到 Agent 模式；切不过去返回 false。 */
+  private async leavePlan(conversation: Conversation, userIndex: number, handoff: boolean): Promise<boolean> {
+    const target = conversation.execute;
+    conversation.execute = undefined;
+    if (!target) return true;
+    const found = modeSwitch(conversation.live);
+    const source = conversation.items[target.seq];
+    const proposal = source?.type === "tool" ? source.proposal : undefined;
+    const user = conversation.items[userIndex];
+    // Grok 自己执行计划时会切到 Agent 并建好待办；直接切模式它会当成放弃计划。这种方式带不了交接内容。
+    if (found && proposal?.file && !handoff && user?.type === "user") {
+      const { uri, content } = proposal.file;
+      conversation.planRun = { seq: target.seq, meta: { executePlan: { planFileUri: uri, planFileContent: content } } };
+      conversation.items[userIndex] = { ...user, executed: true };
+      this.changed(conversation, userIndex);
+      this.decide(conversation, target.seq, "approved");
+      return true;
+    }
+    try {
+      if (!found) throw new Error("当前工具不支持切换模式");
+      if (found.current !== "agent") await this.configure(conversation, found.id, found.agent);
+    } catch (err) {
+      if (!conversation.closed) this.push(conversation, { type: "notice", tone: "error", text: `没能切换到 Agent 模式（${errorText(err)}），计划没有执行。` });
+      return false;
+    }
+    if (proposal && conversation.live.cli === "grok") conversation.planText = proposalText(proposal);
+    this.decide(conversation, target.seq, "approved");
+    return true;
+  }
+
+  /** Grok 修改计划时直接改文件，一轮结束后读回来，有变化就在这一轮给出新的一版。 */
+  private async refreshPlan(conversation: Conversation, userIndex: number): Promise<void> {
+    const { items, live } = conversation;
+    const draft = conversation.drafting;
+    conversation.drafting = undefined;
+    if (live.cli !== "grok") return;
+    // 没等到存好的通知，先把看到的内容记下来。
+    if (draft && !conversation.stopped) this.keepPlan(conversation, grokProposal(draft.content), draft.id);
+    const open = openPlan(items.map((item, seq) => ({ seq, item })));
+    const source = open && items[open.seq];
+    const file = open?.proposal?.file;
+    const where = file && planPath(file.uri);
+    const read = this.deps.planFile ?? (this.deps.spawn ? undefined : defaultPlanFile);
+    if (!open || !source || !file || !where || !read || !sameTool(source, live)) return;
+    let content: string;
+    try {
+      content = await read(where);
+    } catch (err) {
+      this.write(`[${conversation.chainId}] 读取计划文件失败：${errorText(err)}`);
+      return;
+    }
+    if (conversation.closed || !content.trim() || content.trim() === file.content.trim()) return;
+    const next = grokProposal(content, file.uri);
+    if (!hasProposal(next)) return;
+    let index = open.seq > userIndex ? open.seq : -1;
+    for (let i = items.length - 1; index < 0 && i > userIndex; i--) {
+      const item = items[i]!;
+      if (item.type === "tool" && !item.parent && item.status === "completed" && (item.locations.includes(where) || item.content.some((part) => part.type === "diff" && part.path === where))) index = i;
+    }
+    const item = items[index];
+    if (item?.type === "tool") {
+      items[index] = { ...item, proposal: next };
+      this.changed(conversation, index);
+    } else this.keepPlan(conversation, next);
+  }
+
+  private keepPlan(conversation: Conversation, proposal: ChatProposal, callId?: string): void {
+    const origin = { agent: conversation.live.agent, cli: conversation.live.cli };
+    const toolCallId = callId ?? `plan:${randomUUID()}`;
+    let index = conversation.items.findLastIndex((item) => item.type === "tool" && item.toolCallId === toolCallId && sameTool(item, origin));
+    if (index < 0) index = mergeUpdate(conversation.items, { sessionUpdate: "tool_call", toolCallId, title: "Create Plan", kind: "other", status: "completed" }, origin);
+    const item = conversation.items[index];
+    if (item?.type !== "tool") return;
+    conversation.items[index] = { ...item, proposal };
+    this.changed(conversation, index);
+  }
+
+  private decide(conversation: Conversation, index: number, decision: NonNullable<ChatProposal["decision"]>): void {
+    const item = conversation.items[index];
+    if (item?.type !== "tool" || !item.proposal) return;
+    conversation.items[index] = { ...item, proposal: { ...item.proposal, decision } };
+    this.changed(conversation, index);
   }
 
   /** 把对话退回到某条消息之前，再发出改过的内容。退回成功才返回，失败时历史原样保留。 */
@@ -951,11 +1285,32 @@ export class Chats {
   /** optionId 为空表示取消这次请求。 */
   permission(chainId: string, requestId: string, optionId: string): void {
     const conversation = this.conversations.get(chainId);
+    if (conversation?.forms.has(requestId)) return this.answer(chainId, requestId, optionId ? null : undefined);
     const resolve = conversation?.waiting.get(requestId);
     if (!conversation || !resolve) return;
+    const review = conversation.live.permissions.find((item) => item.id === requestId)?.plan;
+    const choice = review?.choices.find((item) => item.optionId === optionId);
+    if (review && choice) {
+      this.decide(conversation, review.seq, choice.approve ? "approved" : "declined");
+      if (!choice.approve) conversation.revising = true;
+      this.flushEvents(conversation);
+    }
     conversation.waiting.delete(requestId);
     conversation.live.permissions = conversation.live.permissions.filter((item) => item.id !== requestId);
     resolve({ outcome: optionId ? { outcome: "selected", optionId } : { outcome: "cancelled" } });
+    this.emitLive(conversation);
+  }
+
+  /** 回答工具的提问；answers 为 null 表示跳过。 */
+  answer(chainId: string, requestId: string, answers: unknown): void {
+    const conversation = this.conversations.get(chainId);
+    const resolve = conversation?.forms.get(requestId);
+    const form = conversation?.live.permissions.find((item) => item.id === requestId)?.form;
+    if (!conversation || !resolve || !form) return;
+    conversation.forms.delete(requestId);
+    conversation.live.permissions = conversation.live.permissions.filter((item) => item.id !== requestId);
+    resolve(answers === null || answers === undefined ? answers : cleanAnswers(form, answers));
+    this.flushEvents(conversation);
     this.emitLive(conversation);
   }
 
@@ -1014,6 +1369,8 @@ export class Chats {
   private answerAll(conversation: Conversation): void {
     for (const resolve of conversation.waiting.values()) resolve({ outcome: { outcome: "cancelled" } });
     conversation.waiting.clear();
+    for (const resolve of conversation.forms.values()) resolve(undefined);
+    conversation.forms.clear();
     conversation.live.permissions = [];
   }
 
@@ -1022,6 +1379,10 @@ export class Chats {
     clearTimeout(conversation.idleTimer);
     const abandoned = !!rewound && !!conversation.stopped;
     conversation.stopped = false;
+    conversation.revising = false;
+    conversation.drafting = undefined;
+    conversation.planRun = undefined;
+    conversation.planText = undefined;
     const userIndex = conversation.items.push(item) - 1;
     this.changed(conversation, userIndex);
     const compact = item.type === "notice" && !!item.compact;
@@ -1057,6 +1418,20 @@ export class Chats {
         handoff = await this.handoff(conversation.chainId, conversation.items.slice(conversation.unseenFrom, userIndex), HANDOFF_END);
       }
       if (conversation.closed) return;
+      if (conversation.execute) {
+        const left = await this.leavePlan(conversation, userIndex, !!handoff);
+        if (conversation.closed) return;
+        if (!left) {
+          if (handoff) conversation.unseenFrom ??= start ? (conversation.acpSessionId === start.nativeId ? start.seenSeq : 0) : 0;
+          conversation.stopped = true;
+          return await this.settle(conversation);
+        }
+      }
+      const planRun = conversation.planRun as Conversation["planRun"];
+      if (item.type === "user" && !planRun && inPlanMode(conversation.live)) {
+        conversation.items[userIndex] = { ...item, planning: true };
+        this.changed(conversation, userIndex);
+      }
       const command = compact ? await this.compactCommand(conversation) : undefined;
       if (conversation.closed) return;
       if (compact && !command) {
@@ -1070,7 +1445,7 @@ export class Chats {
       if (command) prompt.push({ type: "text", text: `/${command}` });
       else if (handoff) prompt.push({ type: "text", text: handoff });
       if (item.type === "user") {
-        if (item.text) prompt.push({ type: "text", text: item.text });
+        if (item.text) prompt.push({ type: "text", text: conversation.planText ? `${item.text}\n\n${conversation.planText}` : item.text });
         if (item.files?.length) {
           prompt.push({ type: "text", text: `${FILES_MARK}\n${item.files.map((file) => `- ${file.agentPath}`).join("\n")}` });
         }
@@ -1085,9 +1460,20 @@ export class Chats {
       const before = conversation.live.usage;
       conversation.recording = true;
       startedAt = Date.now();
-      const response = await conversation.connection!.agent.request(methods.agent.session.prompt, { sessionId: conversation.acpSessionId, prompt });
+      const response = await conversation.connection!.agent.request(methods.agent.session.prompt, {
+        sessionId: conversation.acpSessionId,
+        prompt,
+        ...(planRun ? { _meta: planRun.meta } : {}),
+      });
       if (conversation.closed) return;
-      const notice = STOP_NOTICE[response.stopReason];
+      if (planRun) {
+        conversation.planRun = undefined;
+        const found = modeSwitch(conversation.live);
+        if (found && found.current !== "agent") await this.configure(conversation, found.id, found.agent).catch((err: unknown) => this.write(`[${conversation.chainId}] 退出 Plan 失败：${errorText(err)}`));
+      } else if (!compact) await this.refreshPlan(conversation, userIndex);
+      if (conversation.closed) return;
+      const revised = conversation.revising && response.stopReason === "cancelled" && !conversation.stopped;
+      const notice = revised ? undefined : STOP_NOTICE[response.stopReason];
       if (compact) {
         const failure = (conversation.compactCall as Conversation["compactCall"])?.failure;
         const after = conversation.live.usage;
@@ -1107,6 +1493,19 @@ export class Chats {
       await this.deps.api("POST", "/chats/session", { sessionId: conversation.sessionId, seenSeq: conversation.unseenFrom ?? conversation.items.length, context });
     } catch (err) {
       if (conversation.closed) return;
+      const failedRun = conversation.planRun as Conversation["planRun"];
+      const unrun = failedRun && conversation.items[failedRun.seq];
+      // Grok 还没开始执行就拒绝了，计划留着可以再试。
+      if (failedRun && unrun?.type === "tool" && unrun.proposal && inPlanMode(conversation.live)) {
+        const { decision: _decision, ...proposal } = unrun.proposal;
+        conversation.items[failedRun.seq] = { ...unrun, proposal };
+        this.changed(conversation, failedRun.seq);
+        const user = conversation.items[userIndex];
+        if (user?.type === "user") {
+          conversation.items[userIndex] = { ...user, planning: true };
+          this.changed(conversation, userIndex);
+        }
+      }
       if (compact) this.finishCompact(conversation, userIndex, "info", "压缩上下文未完成。");
       // 中途出错时，已经改掉的文件同样要列出来。
       if (startedAt) await this.summarize(conversation, userIndex, startedAt);
@@ -1354,7 +1753,12 @@ export class Chats {
     });
     const app = client({ name: "Cagemate" })
       .onNotification(methods.client.session.update, ({ params }) => this.update(conversation, params))
-      .onRequest(methods.client.session.requestPermission, ({ params }) => this.ask(conversation, params))
+      .onRequest(methods.client.session.requestPermission, ({ params, signal }) => this.ask(conversation, params, signal))
+      .onRequest(FORM_METHOD, fieldsOf, ({ params, signal }) => this.elicit(conversation, params, signal))
+      .onRequest("cursor/create_plan", fieldsOf, ({ params }) => this.cursorPlan(conversation, params))
+      .onRequest("_x.ai/exit_plan_mode", fieldsOf, ({ params }) => this.grokPlan(conversation, params))
+      .onRequest("_x.ai/ask_user_question", fieldsOf, ({ params, signal }) => this.grokAsk(conversation, params, signal))
+      .onRequest("cursor/ask_question", fieldsOf, ({ params, signal }) => this.cursorAsk(conversation, params, signal))
       .onNotification(SUBAGENT_METHOD, extensionParams, ({ params }) => this.extension(conversation, params))
       .onNotification(CLAUDE_TASK_METHOD, (params) => params as { message?: unknown }, ({ params }) => this.claudeTask(conversation, params?.message))
       .onNotification("_x.ai/session_notification", extensionParams, ({ params }) => this.extension(conversation, params))
@@ -1508,9 +1912,18 @@ export class Chats {
     // 子会话只记录内容，模式、用量和命令列表以主会话为准。
     if (this.isChild(conversation, notification.sessionId)) return this.record(conversation, update, notification.sessionId);
     if (update.sessionUpdate === "current_mode_update") {
-      if (live.modes) live.modes = { ...live.modes, current: update.currentModeId };
+      const before = { ...live };
+      const mode = update.currentModeId;
+      if (live.modes) live.modes = { ...live.modes, current: mode };
+      // Cursor 只发这一条，不同步配置项。
+      live.options = live.options.map((item) => (item.category === "mode" && allows(live, item.id, mode) ? { ...item, value: mode } : item));
+      this.trackMode(live, before);
+      this.markPlanning(conversation, before);
     } else if (update.sessionUpdate === "config_option_update") {
+      const before = { ...live };
       live.options = flatten(update.configOptions);
+      this.trackMode(live, before);
+      this.markPlanning(conversation, before);
     } else if (update.sessionUpdate === "available_commands_update") {
       live.commands = update.availableCommands.map((item) => ({
         name: item.name,
@@ -1525,6 +1938,16 @@ export class Chats {
       return;
     } else return this.record(conversation, update);
     this.emitLive(conversation);
+  }
+
+  /** 工具在回合中途自己进入 Plan 模式。 */
+  private markPlanning(conversation: Conversation, before: ChatSetup): void {
+    if (!conversation.recording || conversation.live.status !== "busy" || inPlanMode(before) || !inPlanMode(conversation.live)) return;
+    const index = conversation.items.findLastIndex((item) => item.type === "user" || (item.type === "notice" && (!!item.takeover || !!item.compact)));
+    const item = conversation.items[index];
+    if (item?.type !== "user" || item.planning) return;
+    conversation.items[index] = { ...item, planning: true };
+    this.changed(conversation, index);
   }
 
   private isChild(conversation: Conversation, sessionId: string): boolean {
@@ -1569,6 +1992,13 @@ export class Chats {
       if (index >= 0) this.changed(conversation, index);
       return;
     }
+    if (update.sessionUpdate === "plan_kept") {
+      const content = textOf(update.content);
+      if (!content || this.isChild(conversation, sessionId)) return;
+      this.keepPlan(conversation, grokProposal(content, textOf(update.plan_uri)), conversation.drafting?.id);
+      conversation.drafting = undefined;
+      return;
+    }
     const event = subagentEvent(update);
     if (!event) return;
     const index = mergeSubagent(conversation.items, event, origin, Date.now(), conversation.children.get(sessionId));
@@ -1582,7 +2012,7 @@ export class Chats {
     }
   }
 
-  private ask(conversation: Conversation, params: RequestPermissionRequest): Promise<RequestPermissionResponse> {
+  private ask(conversation: Conversation, params: RequestPermissionRequest, signal?: AbortSignal): Promise<RequestPermissionResponse> {
     if (conversation.closed) return Promise.resolve({ outcome: { outcome: "cancelled" } });
     const index = mergeUpdate(
       conversation.items,
@@ -1597,6 +2027,41 @@ export class Chats {
     const owner = tool?.type === "tool" && tool.parent ? conversation.items.findLast((item) => item.type === "tool" && item.toolCallId === tool.parent) : undefined;
     const workflow = tool?.type === "tool" ? tool.workflow : undefined;
     const input = tool?.type === "tool" ? (workflow ? (workflow.script ?? workflow.scriptPath ?? tool.input) : tool.input) : undefined;
+    const options = params.options.map((item) => ({ optionId: item.optionId, name: item.name, kind: item.kind }));
+    // Grok 修改自己的计划文件也会来问，这一处改动只影响计划本身，直接放行一次。
+    if (tool?.type === "tool" && tool.cli === "grok" && tool.kind === "edit" && !tool.parent && inPlanMode(conversation.live)) {
+      const once = options.find((item) => item.kind === "allow_once");
+      const edited = textOf(fieldsOf(params.toolCall.rawInput).file_path);
+      const kept = openPlan(conversation.items.map((item, seq) => ({ seq, item })))?.proposal?.file;
+      if (once && edited && kept && planPath(kept.uri) === edited && /\/\.cursor\/plans\/[^/]+\.md$/.test(edited)) {
+        return Promise.resolve({ outcome: { outcome: "selected", optionId: once.optionId } });
+      }
+    }
+    const reply = new Promise<RequestPermissionResponse>((resolve) => conversation.waiting.set(id, resolve));
+    // 工具撤回请求时收起卡片。
+    signal?.addEventListener("abort", () => this.permission(conversation.chainId, id, ""), { once: true });
+    if (tool?.type === "tool" && tool.proposal && !tool.parent) {
+      const choices = planChoices(options, conversation.live.resume);
+      if (hasProposal(tool.proposal)) {
+        this.flushEvents(conversation);
+        conversation.live.permissions = [...conversation.live.permissions, { id, title: "确认计划", plan: { seq: index, choices }, content: [], options }];
+      } else {
+        // 没有正文的计划按普通确认显示。
+        const named = options.map((option) => {
+          const choice = choices.find((item) => item.optionId === option.optionId)!;
+          return { ...option, name: choice.mode ? `执行（${choice.label}）` : choice.label };
+        });
+        conversation.live.permissions = [...conversation.live.permissions, { id, title: "退出 Plan 模式并开始执行？", content: [], options: named }];
+      }
+      this.emitLive(conversation);
+      return reply;
+    }
+    if (tool?.type === "tool" && tool.agent === "claude" && tool.title === "EnterPlanMode") {
+      const named = options.map((option) => ({ ...option, name: option.kind.startsWith("allow") ? "进入 Plan 模式" : "直接执行" }));
+      conversation.live.permissions = [...conversation.live.permissions, { id, title: "Claude 想先进入 Plan 模式调研并给出计划", content: [], options: named }];
+      this.emitLive(conversation);
+      return reply;
+    }
     conversation.live.permissions = [
       ...conversation.live.permissions,
       {
@@ -1608,11 +2073,101 @@ export class Chats {
           ? { workflow: { name: workflowName(workflow), ...(workflow.description ? { description: workflow.description } : {}), phases: workflow.phases.map((phase) => phase.title) } }
           : {}),
         content: tool?.type === "tool" && !workflow ? tool.content : [],
-        options: params.options.map((item) => ({ optionId: item.optionId, name: item.name, kind: item.kind })),
+        options,
       },
     ];
     this.emitLive(conversation);
-    return new Promise((resolve) => conversation.waiting.set(id, resolve));
+    return reply;
+  }
+
+  /** 把提问交给界面，答完记进历史。 */
+  private question(conversation: Conversation, form: QuestionForm, callId: string | undefined, childId: string | undefined, signal?: AbortSignal): Promise<Answers | null | undefined> {
+    if (conversation.closed || this.probing.has(conversation) || signal?.aborted) return Promise.resolve(undefined);
+    const id = randomUUID();
+    const parent = childId ? conversation.children.get(childId) : undefined;
+    const { items, live } = conversation;
+    const find = () => (callId ? items.findLastIndex((item) => item.type === "tool" && item.toolCallId === callId && sameTool(item, live)) : -1);
+    const known = items[find()];
+    const lane = parent ?? (known?.type === "tool" ? known.parent : undefined);
+    const owner = lane ? items.findLast((item) => item.type === "tool" && item.toolCallId === lane) : undefined;
+    live.permissions = [
+      ...live.permissions,
+      { id, title: form.title, form, content: [], options: [], ...(owner?.type === "tool" && owner.subagent ? { from: subagentName(owner) } : {}) },
+    ];
+    if (form.questions.some((item) => item.secret)) conversation.secret = true;
+    this.flushEvents(conversation);
+    this.emitLive(conversation);
+    signal?.addEventListener("abort", () => this.answer(conversation.chainId, id, undefined), { once: true });
+    return new Promise((resolve) =>
+      conversation.forms.set(id, (answers) => {
+        if (answers && conversation.recording && !conversation.closed && form.questions.length) {
+          const record = answerRecord(form, answers);
+          const index = lane ? -1 : find();
+          const item = items[index];
+          if (item?.type === "tool") {
+            items[index] = { ...item, answers: record };
+            this.changed(conversation, index);
+          } else {
+            const toolCallId = callId && !lane ? callId : `question:${id}`;
+            const origin = { agent: live.agent, cli: live.cli, at: Date.now() };
+            this.changed(conversation, items.push({ ...origin, type: "tool", toolCallId, title: form.title, kind: "other", status: "completed", content: [], locations: [], answers: record }) - 1);
+          }
+        }
+        resolve(answers);
+      }),
+    );
+  }
+
+  private async elicit(conversation: Conversation, params: Fields, signal?: AbortSignal): Promise<{ action: string; content?: Answers }> {
+    if (isAsyncForm(params)) throw RequestError.invalidParams(undefined, "Async questions are answered in the chat");
+    const form = formOf(params);
+    if (!form) throw RequestError.invalidParams(undefined, "Unsupported form");
+    const session = textOf(params.sessionId);
+    const child = session && this.isChild(conversation, session) ? session : undefined;
+    const answers = await this.question(conversation, form, textOf(params.toolCallId), child, signal);
+    if (answers) return { action: "accept", content: answers };
+    return { action: answers === null ? "decline" : "cancel" };
+  }
+
+  private async cursorAsk(conversation: Conversation, params: Fields, signal?: AbortSignal): Promise<{ outcome: object }> {
+    const form = cursorForm(params);
+    if (!form) throw RequestError.invalidParams(undefined, "No questions");
+    const answers = await this.question(conversation, form, textOf(params.toolCallId), undefined, signal);
+    if (answers === undefined) return { outcome: { outcome: "cancelled" } };
+    const picked = answers ? cursorAnswers(form, answers) : [];
+    return { outcome: picked.length ? { outcome: "answered", answers: picked } : { outcome: "skipped", reason: "User skipped questions" } };
+  }
+
+  private async grokAsk(conversation: Conversation, params: Fields, signal?: AbortSignal): Promise<{ outcome: string; answers?: Record<string, string[]> }> {
+    const form = grokForm(params);
+    if (!form) throw RequestError.methodNotFound("_x.ai/ask_user_question");
+    const session = textOf(params.sessionId);
+    const child = session && this.isChild(conversation, session) ? session : undefined;
+    const answers = await this.question(conversation, form, textOf(params.toolCallId), child, signal);
+    const given = answers ? grokAnswers(form, answers) : {};
+    return Object.keys(given).length ? { outcome: "accepted", answers: given } : { outcome: "cancelled" };
+  }
+
+  /** 不接 Grok 的审批请求，它会把计划存成文件并结束这一轮，之后随时可以修改或执行。 */
+  private grokPlan(conversation: Conversation, params: Fields): never {
+    const content = textOf(params.planContent);
+    const session = textOf(params.sessionId);
+    if (content && conversation.recording && !(session && this.isChild(conversation, session))) conversation.drafting = { id: textOf(params.toolCallId), content };
+    throw RequestError.methodNotFound("_x.ai/exit_plan_mode");
+  }
+
+  /** Cursor 收到确认只是保存计划；是否执行由用户在这一轮结束后决定。 */
+  private cursorPlan(conversation: Conversation, params: Fields): { outcome: { outcome: "accepted" } } {
+    if (conversation.live.cli === "grok") {
+      conversation.drafting ??= { id: textOf(params.toolCallId), content: proposalText(cursorProposal(params)) };
+      throw RequestError.methodNotFound("cursor/create_plan");
+    }
+    if (!conversation.closed && conversation.recording) {
+      const callId = textOf(params.toolCallId);
+      const known = callId ? conversation.items.findLast((item) => item.type === "tool" && item.toolCallId === callId && sameTool(item, conversation.live)) : undefined;
+      this.keepPlan(conversation, cursorProposal(params, known?.type === "tool" ? known.proposal : undefined), callId);
+    }
+    return { outcome: { outcome: "accepted" } };
   }
 
   private push(conversation: Conversation, body: Extract<ChatBody, { type: "notice" | "changes" }>): void {
@@ -1667,7 +2222,8 @@ export class Chats {
     const tap = (direction: string) =>
       new TransformStream<AnyMessage, AnyMessage>({
         transform: (message, controller) => {
-          this.write(`[${chainId}] ${direction} ${JSON.stringify(message)}`);
+          const hidden = direction === ">" && conversation.secret && fieldsOf((message as { result?: unknown }).result).action === "accept";
+          this.write(`[${chainId}] ${direction} ${hidden ? "（保密的回答已省略）" : JSON.stringify(message)}`);
           if (direction === "<") {
             // 在这里直接收重放内容，session/load 返回时一定已经收全；分叉位置的通知不在稳定版协议里，不交给 SDK。
             const { method, params } = message as { method?: string; params?: { sessionId?: string; update?: { sessionUpdate?: string } } };

@@ -4,6 +4,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { AGENT_LABEL, HANDOFF_MARKER, LIB, root, type Agent } from "./common";
+import { grokLegacyStore, grokStore } from "./cursorCli";
 
 const CATCHUP = `${LIB}/catchup`;
 
@@ -45,6 +46,41 @@ function catchupEnv(): NodeJS.ProcessEnv {
   };
 }
 
+function catchup(binary: string, kind: string, source: string, env: NodeJS.ProcessEnv): string {
+  return execFileSync(binary, [kind, "--id", source, "--agent", "--show", "tools"], {
+    env,
+    encoding: "utf8",
+    timeout: 60_000,
+    maxBuffer: 64 * 1024 * 1024,
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+}
+
+/** 先读 Grok 的会话存储；还没用 Grok 续接过的旧会话在原来 Cursor CLI 的目录里。 */
+function readGrok(binary: string, source: string): string {
+  const temp = fs.mkdtempSync(path.join(os.tmpdir(), "cage-grok-"));
+  // 少数旧账号的会话留在自己的目录里。
+  const accounts = path.join(root(), "accounts", "cursor");
+  const own = (fs.existsSync(accounts) ? fs.readdirSync(accounts) : [])
+    .map((id) => path.join(accounts, id, "grok", "agent-host"))
+    .find((dir) => fs.existsSync(path.join(dir, "sessions", source)));
+  try {
+    fs.symlinkSync(own ?? grokStore(), path.join(temp, "agent-host"));
+    fs.symlinkSync(grokLegacyStore(), path.join(temp, "sessions"));
+    try {
+      return catchup(binary, "grok", source, { ...catchupEnv(), GROK_HOME: temp });
+    } catch (err) {
+      try {
+        return catchup(binary, "cursor", source, catchupEnv());
+      } catch {
+        throw err;
+      }
+    }
+  } finally {
+    fs.rmSync(temp, { recursive: true, force: true });
+  }
+}
+
 /**
  * 把来源会话追加到接力链记录，并写出接手方要读的视图。
  * incremental 表示来源会话自己也是接过来的，只导出上次交接之后的内容。
@@ -64,13 +100,7 @@ export function exportHandoff(
   }
   let markdown: string;
   try {
-    markdown = execFileSync(binary, [from, "--id", source, "--agent", "--show", "tools"], {
-      env: catchupEnv(),
-      encoding: "utf8",
-      timeout: 60_000,
-      maxBuffer: 64 * 1024 * 1024,
-      stdio: ["ignore", "pipe", "pipe"],
-    });
+    markdown = from === "cursor" ? readGrok(binary, source) : catchup(binary, from, source, catchupEnv());
   } catch (err) {
     const stderr = String((err as { stderr?: unknown }).stderr ?? "").trim();
     throw new Error(`读取 ${AGENT_LABEL[from]} 会话记录失败：${stderr || (err as Error).message}`);

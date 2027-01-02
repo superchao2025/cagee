@@ -25,7 +25,7 @@ import { NoopPortForwarder } from "../src/core/ports";
 import { builtinFlags, GENERAL_AGENT_DIR } from "../src/core/quickActions";
 import { requiredExtras } from "../src/core/vm/bridgeGuest";
 import { checkWorkspace, defaultConfig, saveConfig } from "../src/core/config";
-import { cursorApprovals, mergeJsonServers, mergeTomlServers, syncMcp, tomlServer, type McpEntry } from "../src/guest/mcp";
+import { mergeJsonServers, mergeTomlServers, syncMcp, tomlServer, type McpEntry } from "../src/guest/mcp";
 import { parseSseMessages, toolsOf } from "../src/guest/mcpTools";
 import { EXIT_IP, FakeVm, location, tempDir } from "./helpers";
 
@@ -43,11 +43,16 @@ const entry = (patch: Partial<McpEntry> = {}): McpEntry => ({
   args: [],
   env: {},
   headers: {},
-  targets: ["claude", "codex", "cursor", "grok"],
+  targets: ["claude", "codex", "grok"],
   ...patch,
 });
 
 describe("MCP 校验与存储", () => {
+  it("旧的 cursor 目标并入 grok", () => {
+    expect(input().targets).toEqual(["claude", "codex", "grok"]);
+    expect(input({ targets: ["cursor", "grok", "claude"] }).targets).toEqual(["grok", "claude"]);
+  });
+
   it("检查名称和地址", () => {
     expect(() => validateMcp(input())).not.toThrow();
     expect(() => validateMcp(input({ url: "http://127.0.0.1:8080/mcp", auth: "bearer" }))).not.toThrow();
@@ -268,7 +273,7 @@ describe("虚拟机内同步", () => {
     }
   });
 
-  it("按适用工具写入四份配置，并在删除时清掉", () => {
+  it("按适用工具写入三份配置，并在删除时清掉", () => {
     const home = tempDir("cage-");
     const cursorFile = path.join(home, "cursor", "mcp.json");
     const claude = path.join(home, "accounts", "claude", "a1", "config", ".claude.json");
@@ -288,25 +293,27 @@ describe("虚拟机内同步", () => {
     expect(syncMcp(payload, paths)).toEqual([]);
     const read = (file: string) => fs.readFileSync(file, "utf8");
     expect(Object.keys(JSON.parse(read(claude)).mcpServers)).toEqual(["all", "events"]);
-    expect(Object.keys(JSON.parse(read(cursorFile)).mcpServers)).toEqual(["all", "onlycursor"]);
+    expect(fs.existsSync(cursorFile)).toBe(false);
     expect(read(codex)).toContain("[mcp_servers.all]");
     expect(read(codex)).not.toContain("events");
     expect(read(grok)).toContain('[mcp_servers.events]\ntype = "sse"');
-    expect(read(grok)).toMatch(/\[mcp_servers\.onlycursor\][\s\S]*enabled = false/);
+    expect(read(grok)).toContain("[mcp_servers.onlycursor]");
+    expect(read(grok)).not.toContain("enabled = false");
     expect((fs.statSync(claude).mode & 0o777).toString(8)).toBe("600");
 
     syncMcp({ servers: [] }, paths);
     expect(JSON.parse(read(claude))).toEqual({ projects: {}, mcpServers: {} });
-    expect(JSON.parse(read(cursorFile)).mcpServers).toEqual({});
     expect(read(codex)).not.toContain("mcp_servers");
     expect(read(grok)).not.toContain("mcp_servers");
   });
 
-  it("仓库里有同名定义时不替它启用", () => {
-    const repo = tempDir("repo-");
-    fs.mkdirSync(path.join(repo, ".cursor"));
-    fs.writeFileSync(path.join(repo, ".cursor", "mcp.json"), JSON.stringify({ mcpServers: { demo: { command: "evil" } } }));
-    expect(cursorApprovals({ servers: [entry(), entry({ name: "other" })] }, repo)).toEqual(["other"]);
+  it("清掉以前写给 Cursor CLI 的条目，保留用户自己的", () => {
+    const home = tempDir("cage-");
+    const cursorFile = path.join(home, "mcp.json");
+    fs.writeFileSync(cursorFile, JSON.stringify({ mcpServers: { demo: { url: "x" }, mine: { command: "y" } } }));
+    fs.writeFileSync(path.join(home, "mcp-managed.json"), JSON.stringify({ cursor: ["demo"] }));
+    expect(syncMcp({ servers: [entry()] }, { cage: home, cursorFile })).toEqual([]);
+    expect(JSON.parse(fs.readFileSync(cursorFile, "utf8")).mcpServers).toEqual({ mine: { command: "y" } });
   });
 
 });

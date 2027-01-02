@@ -85,6 +85,26 @@ describe("彻底删除会话文件", () => {
     expect(fs.existsSync(path.join(home, ".cursor", "projects", "ws", "agent-transcripts", keep))).toBe(true);
   });
 
+  it("通过 Grok 删除共享存储里的会话", () => {
+    const { home, cage } = layout();
+    const id = "cccccccc-cccc-cccc-cccc-cccccccccccc";
+    const store = path.join(cage, "shared", "cursor", "grok-host");
+    const grokHome = path.join(cage, "accounts", "cursor", "a1", "grok");
+    write(path.join(store, "sessions", id, "meta"), "x");
+    fs.mkdirSync(grokHome, { recursive: true });
+    fs.symlinkSync(store, path.join(grokHome, "agent-host"));
+    const binary = path.join(home, ".grok", "bin", "agent-host");
+    write(binary, "#!/bin/sh\n");
+    fs.chmodSync(binary, 0o755);
+    const calls: unknown[] = [];
+    purgeSessions(
+      { sessions: [{ id, agent: "cursor", cli: "grok", accountId: "a1" }], keep: [] },
+      { home, cageRoot: cage, runCli: (_file, args, env) => void calls.push([args, env.GROK_HOME]) },
+    );
+    expect(calls).toEqual([[["sessions", "delete", id], grokHome]]);
+    expect(fs.existsSync(path.join(store, "sessions", id))).toBe(false);
+  });
+
   it("仍被其他会话引用的对话文件不删", () => {
     const { home, cage } = layout();
     const id = "ffffffff-ffff-ffff-ffff-ffffffffffff";

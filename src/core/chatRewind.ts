@@ -1,6 +1,7 @@
 // 修改已发出的消息：哪些工具能把对话退回到某条消息之前，以及本地历史和工具重放的历史怎么对上。
 // 界面和主进程共用，不碰 DOM 和 Node。
 import { startsTurn } from "./chatGroups";
+import { CODEX_PLAN } from "./chatPlan";
 import type { ChatItem, ChatOrigin } from "./chats";
 
 /**
@@ -47,9 +48,10 @@ interface RawUpdate {
   messageId?: string | null;
   content?: { type?: string; text?: string };
   cursorId?: string;
+  plan?: { type?: string; planId?: string };
   capabilities?: { fork?: unknown };
   anchor?: { type?: string; messageId?: string; position?: string };
-  _meta?: { messageId?: string; promptIndex?: number; hostTurn?: boolean; claudeCode?: { parentToolUseId?: string } } | null;
+  _meta?: { messageId?: string; promptIndex?: number; hostTurn?: boolean; hideFromScrollback?: boolean; claudeCode?: { parentToolUseId?: string } } | null;
 }
 
 /** Claude 把中断标记和压缩摘要也当成用户消息重放。 */
@@ -73,7 +75,7 @@ export class ReplayLog {
       const id = update.messageId || meta.messageId || undefined;
       let turn = last;
       if (!turn || (id || turn.id ? id !== turn.id : !this.open)) {
-        turn = { ...(id ? { id } : {}), text: "", images: 0, replies: [], ...(meta.hostTurn ? { host: true } : {}) };
+        turn = { ...(id ? { id } : {}), text: "", images: 0, replies: [], ...(meta.hostTurn || meta.hideFromScrollback ? { host: true } : {}) };
         this.turns.push(turn);
       }
       if (typeof meta.promptIndex === "number") turn.promptIndex = meta.promptIndex;
@@ -92,7 +94,11 @@ export class ReplayLog {
     if (!/^(agent_|tool_call|plan)/.test(update.sessionUpdate ?? "")) return;
     this.open = false;
     if (!last) this.earlier = true;
-    else if (update.sessionUpdate === "agent_message_chunk" && update.messageId && !last.replies.includes(update.messageId)) last.replies.push(update.messageId);
+    else {
+      // Codex 的计划原来作为回复重放，编号相同。
+      const reply = update.sessionUpdate === "agent_message_chunk" ? update.messageId : update.plan?.type === "markdown" ? update.plan.planId : undefined;
+      if (reply && !last.replies.includes(reply)) last.replies.push(reply);
+    }
   }
 
   history(): NativeHistory {
@@ -154,7 +160,7 @@ const squash = (text: string) => text.replace(CLIPPED, "").replace(/\s+/g, "");
 function localTurns(items: ChatItem[], origin: ChatOrigin): LocalTurn[] {
   const turns: LocalTurn[] = [];
   items.forEach((item, seq) => {
-    if (!sameTool(item, origin) || !startsTurn(item) || (item.type === "notice" && item.compact)) return;
+    if (!sameTool(item, origin) || !startsTurn(item) || (item.type === "notice" && item.compact) || (item.type === "user" && item.executed)) return;
     let end = seq + 1;
     while (end < items.length && !startsTurn(items[end]!) && sameTool(items[end]!, origin)) end++;
     const body = items.slice(seq + 1, end);
@@ -167,7 +173,15 @@ function localTurns(items: ChatItem[], origin: ChatOrigin): LocalTurn[] {
       takeover: !user,
       images: !!user?.images?.length,
       files: (user?.files ?? []).map((file) => squash(file.agentPath)),
-      replies: new Set(body.flatMap((other) => (other.type === "assistant" && other.messageId ? [other.messageId] : []))),
+      replies: new Set(
+        body.flatMap((other) =>
+          other.type === "assistant" && other.messageId
+            ? [other.messageId]
+            : other.type === "tool" && other.proposal && other.toolCallId.startsWith(CODEX_PLAN)
+              ? [other.toolCallId.slice(CODEX_PLAN.length)]
+              : [],
+        ),
+      ),
       unsent: !output && body.some((other) => other.type === "notice"),
       command: !!user?.text.trimStart().startsWith("/"),
     });
@@ -278,6 +292,7 @@ const LOST = "在工具的会话记录里找不到这条消息，无法从这里
 export function planRewind(items: ChatItem[], seq: number, history: NativeHistory): RewindPlan {
   const target = items[seq];
   if (target?.type !== "user") throw new Error("只能修改自己发出的消息");
+  if (target.executed) throw new Error("执行计划的这一轮不能修改");
   const all = localTurns(items, target);
   const local = all.slice(-ALIGN_LIMIT);
   const native = history.turns.slice(-ALIGN_LIMIT).map(parse);

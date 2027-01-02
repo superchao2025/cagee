@@ -36,7 +36,7 @@ import { Daemon, type LimitChoice, type LimitProposal, type Status } from "../co
 import { runSessionLoop, type LimitDecision } from "../core/sessionLoop";
 import type { BridgeInfo } from "../core/hostBridge";
 import { AGENT_LABEL } from "../guest/common";
-import { isAgent, type Agent } from "../core/gateway/policy";
+import { agentSlug, parseAgent, type Agent } from "../core/gateway/policy";
 import { ensureDirs, paths } from "../core/paths";
 import { sessionContext } from "../core/sessionContext";
 import { LOW_MODEL, MODEL_NAME } from "../core/quickActions";
@@ -52,20 +52,19 @@ const HELP = `用法：cagemate <命令>
   check                    立即重新检查
   pause | resume           暂停 / 恢复出网
   claude [参数...]          在虚拟机内运行 Claude Code（--cagemate-account 指定账号）
-  cursor [参数...]          在虚拟机内运行 Cursor CLI（--cagemate-account 指定账号）
   grok [参数...]            在虚拟机内运行 Grok CLI（--cagemate-account 指定账号）
   codex [参数...]           在虚拟机内运行 Codex CLI（--cagemate-account 指定账号）
-  login <claude|cursor|grok|codex> [--name 名称]
+  login <claude|grok|codex> [--name 名称]
   accounts [list | usage | use <类型> <名称> | remove <类型> <名称>]
   workspace [list | add [目录] | remove <目录> | alias <目录> [别名|--clear]
             | group [list | add <名称> [--in 分组] | rename <分组> <新名称> | remove <分组> | move <目录> [分组]]]
   dep [list | add [目录] | add-common | remove <目录>]
   config [show | upstream system [绑定IP] | upstream proxy <URL> | upstream system-proxy
           | exit <static|dynamic> [any|country|region|city] | exit rebind | switch <ask|off>
-          | handoff claude,codex,cursor | ports on|off | vm cpus <核数> | vm memory <G>
+          | handoff claude,codex,grok | ports on|off | vm cpus <核数> | vm memory <G>
           | vm disk <G> | vm swap <G>
-          | bridge adb|emulators|ios|docker|docker-manage|host-build on|off | docker-prefer host|vm | env-agent <claude|cursor|codex> [模型]
-          | quick <claude|cursor|codex> [模型]]
+          | bridge adb|emulators|ios|docker|docker-manage|host-build on|off | docker-prefer host|vm | env-agent <claude|grok|codex> [模型]
+          | quick <claude|grok|codex> [模型]]
   env [list | scan]        查看本机编译环境，或让环境 agent 重新扫描
   devices                  查看虚拟机可用的本机设备与容器
   context                  查看发给每个会话的通用说明
@@ -133,13 +132,13 @@ function printStatus(status: Status): void {
   for (const [agent, verdict] of Object.entries(status.targets ?? {})) {
     const restricted = status.blocked?.[agent as Agent] ? "（当前受限）" : "";
     const skipped = verdict.skipped ? "－" : mark[verdict.state];
-    out(`  ${skipped} ${agent} 目标域名：${verdict.detail}${restricted}`);
+    out(`  ${skipped} ${agentSlug(agent as Agent)} 目标域名：${verdict.detail}${restricted}`);
   }
   for (const agent of ["claude", "cursor", "codex"] as const) {
     const install = status.vm.install?.[agent];
     if (!install) continue;
     const percent = install.progress == null ? "" : ` ${Math.round(install.progress)}%`;
-    out(`  ${agent} 安装：${install.state}${percent} ${install.message}`);
+    out(`  ${agentSlug(agent)} 安装：${install.state}${percent} ${install.message}`);
   }
   if (status.phase === "blocked" && !status.report) out(status.message);
   if (status.vm.needsRestart) out("虚拟机配置已变化，正在自动重启。");
@@ -262,13 +261,13 @@ export function takeOption(args: string[], name: string): { value: string | unde
   return { value, rest };
 }
 
-async function session(agent: Agent, argv: string[], cli?: "cursor" | "grok"): Promise<number> {
+async function session(agent: Agent, argv: string[]): Promise<number> {
   await requireDaemon();
   const { value: account, rest: args } = takeOption(argv, "--cagemate-account");
   const tty = !!process.stdin.isTTY && !!process.stdout.isTTY;
   return runSessionLoop(
     request,
-    { agent, cwd: process.cwd(), args, account, cli },
+    { agent, cwd: process.cwd(), args, account },
     {
       owner: "cli",
       exec: (run) => ssh(run.remoteCommand, tty),
@@ -295,30 +294,22 @@ async function session(agent: Agent, argv: string[], cli?: "cursor" | "grok"): P
 
 async function login(argv: string[]): Promise<number> {
   const { value: name, rest } = takeOption(argv, "--name");
-  const kind = rest[0] ?? "";
-  const grok = kind === "grok";
-  const agent = (grok ? "cursor" : kind) as Agent;
-  if (!grok && !isAgent(agent)) throw new Error("用法：cagemate login <claude|cursor|grok|codex> [--name 名称]");
+  const agent = parseAgent(rest[0] ?? "");
+  if (!agent) throw new Error("用法：cagemate login <claude|grok|codex> [--name 名称]");
   await requireDaemon();
   const status = await request("GET", "/status");
-  const fallback = `账号${status.accounts.filter((item) => item.agent === agent).length + 1}`;
+  const own = status.accounts.filter((item) => item.agent === agent);
+  // 换成 Grok 后要重新登录的旧账号，不指定名称时先登录它。
+  const pending = agent === "cursor" ? own.find((item) => !item.loggedIn)?.name : undefined;
+  const fallback = pending ?? `账号${own.length + 1}`;
   const command = await request<{ account: { id: string; name: string }; remoteCommand: string }>("POST", "/login-command", {
     agent,
-    name: name ?? (grok ? status.accounts.find((item) => item.agent === "cursor")?.name ?? fallback : fallback),
-    cli: grok ? "grok" : undefined,
+    name: name ?? fallback,
   });
   note("请在虚拟机浏览器窗口中完成登录。不要在本机浏览器打开登录链接，那样不经过网络检查。");
   await openBrowser();
   const code = await ssh(command.remoteCommand, !!process.stdin.isTTY);
   const account = await request<Status["accounts"][number]>("POST", "/accounts/usage", { id: command.account.id });
-  if (grok) {
-    if (code !== 0) {
-      note(`Grok 登录未完成（退出码 ${code}）`);
-      return 1;
-    }
-    out(`已为账号 ${account.name} 完成 Grok 登录`);
-    return 0;
-  }
   if (!account.loggedIn) {
     note(`账号 ${account.name} 未登录成功${account.usageError ? `：${account.usageError}` : ""}`);
     return 1;
@@ -340,14 +331,14 @@ async function accounts(argv: string[]): Promise<number> {
     }
     status = await request("GET", "/status");
   } else if (action === "use" || action === "remove") {
-    const account = status.accounts.find((item) => item.agent === agent && item.name === name);
-    if (!account) throw new Error(`找不到账号：cagemate accounts ${action} <claude|cursor|codex> <名称>`);
+    const account = status.accounts.find((item) => item.agent === parseAgent(agent ?? "") && item.name === name);
+    if (!account) throw new Error(`找不到账号：cagemate accounts ${action} <claude|grok|codex> <名称>`);
     await request("POST", `/accounts/${action}`, { id: account.id });
     status = await request("GET", "/status");
   } else if (action !== "list") {
     throw new Error("用法：cagemate accounts [list | usage | use <类型> <名称> | remove <类型> <名称>]");
   }
-  if (status.accounts.length === 0) out("还没有账号，使用 cagemate login claude、cagemate login cursor 或 cagemate login codex 添加。");
+  if (status.accounts.length === 0) out("还没有账号，使用 cagemate login claude、cagemate login grok 或 cagemate login codex 添加。");
   for (const account of status.accounts) {
     const usage = (account.windows ?? [])
       .map((w) => `${({ "5h": "5小时", "7d": "7天", cycle: "本周期", auto: "自有模型", api: "其他模型" } as Record<string, string>)[w.name] ?? w.name} ${Math.round(w.used)}%`)
@@ -357,7 +348,7 @@ async function accounts(argv: string[]): Promise<number> {
       account.cooling ? `冷却至 ${new Date(account.cooldownUntil!).toLocaleString()}` : "",
       account.usageError ? `查询失败：${account.usageError}` : "",
     ].filter(Boolean);
-    out(`${account.current ? "*" : " "} ${account.agent.padEnd(6)} ${account.name}  ${account.email ?? ""} ${usage} ${flags.join("，")}`.trimEnd());
+    out(`${account.current ? "*" : " "} ${agentSlug(account.agent).padEnd(6)} ${account.name}  ${account.email ?? ""} ${usage} ${flags.join("，")}`.trimEnd());
   }
   return 0;
 }
@@ -576,17 +567,20 @@ export function configPatch(argv: string[]): Partial<Config> {
   if (key === "switch" && (value === "ask" || value === "off" || value === "auto")) {
     return { switchMode: value === "off" ? "off" : "ask" };
   }
-  if (key === "handoff" && value) return { handoffOrder: value.split(",").map((item) => item.trim()) as Config["handoffOrder"] };
+  if (key === "handoff" && value) {
+    return { handoffOrder: value.split(",").map((item) => parseAgent(item.trim()) ?? item.trim()) as Config["handoffOrder"] };
+  }
   if (key === "ports" && (value === "on" || value === "off")) return { forwardPorts: value === "on" };
-  if (key === "env-agent" && value && isAgent(value)) {
+  const agent = parseAgent(value ?? "");
+  if (key === "env-agent" && agent) {
     const model = extra ?? "";
     if (!MODEL_NAME.test(model)) throw new Error("模型名无效");
-    return extra === undefined ? { envAgent: value } : { envAgent: value, envModel: model };
+    return extra === undefined ? { envAgent: agent } : { envAgent: agent, envModel: model };
   }
-  if (key === "quick" && value && isAgent(value)) {
-    const model = extra ?? LOW_MODEL[value];
+  if (key === "quick" && agent) {
+    const model = extra ?? LOW_MODEL[agent];
     if (!MODEL_NAME.test(model)) throw new Error("模型名无效");
-    return { quickTasks: { agent: value, model } };
+    return { quickTasks: { agent, model } };
   }
   if (key === "vm" && value === "cpus" && extra) return { vm: { cpus: Number(extra) } as Config["vm"] };
   if (key === "vm" && value === "memory" && extra) {
@@ -715,11 +709,12 @@ export async function main(argv: string[]): Promise<number> {
   await migrateLegacyHome();
   switch (command) {
     case "claude":
-    case "cursor":
     case "codex":
       return session(command, rest);
     case "grok":
-      return session("cursor", rest, "grok");
+    // 旧写法，帮助里不再列出。
+    case "cursor":
+      return session("cursor", rest);
     case "login":
       return login(rest);
     case "accounts":

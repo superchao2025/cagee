@@ -72,6 +72,7 @@ function exposeApp(): void {
       send: (message: unknown) => ipcRenderer.invoke("chat-send", message),
       cancel: (chainId: string) => ipcRenderer.invoke("chat-cancel", chainId),
       permission: (chainId: string, requestId: string, optionId: string) => ipcRenderer.invoke("chat-permission", chainId, requestId, optionId),
+      answer: (chainId: string, requestId: string, answers: unknown) => ipcRenderer.invoke("chat-answer", chainId, requestId, answers),
       setMode: (chainId: string, modeId: string) => ipcRenderer.invoke("chat-set-mode", chainId, modeId),
       setOption: (chainId: string, optionId: string, value: string) => ipcRenderer.invoke("chat-set-option", chainId, optionId, value),
       setup: (target: unknown) => ipcRenderer.invoke("chat-setup", target),

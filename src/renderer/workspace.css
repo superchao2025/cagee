@@ -110,7 +110,7 @@
   color: var(--claude-ink);
 }
 .ws-tool.cursor {
-  color: var(--cursor-ink);
+  color: var(--grok-ink);
 }
 .ws-tool.grok {
   color: var(--grok-ink);
@@ -302,8 +302,8 @@
   color: var(--claude-ink);
 }
 .home-tile.cursor {
-  background: var(--cursor-soft);
-  color: var(--cursor-ink);
+  background: var(--grok-soft);
+  color: var(--grok-ink);
 }
 .home-tile.grok {
   background: var(--grok-soft);

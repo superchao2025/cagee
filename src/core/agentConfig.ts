@@ -4,7 +4,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import type { Config } from "./config";
-import { AGENTS, isAgent } from "./gateway/policy";
+import { AGENTS, agentSlug, isAgent, parseAgent } from "./gateway/policy";
 import {
   addProjectGroup,
   listProjectPaths,
@@ -37,12 +37,12 @@ export const CONFIRM_VALUE_MAX = 4000;
 export const CONFIG_USAGE = `用法：
   cagemate-config show
   cagemate-config show prompt <操作>
-  cagemate-config set quick <claude|codex|cursor> [模型]
+  cagemate-config set quick <claude|codex|grok> [模型]
   cagemate-config set prompt <操作> <内容>
   cagemate-config reset prompt <操作>
   cagemate-config set context <内容>              会话通用说明，传 "" 清空
   cagemate-config set switch <ask|off>            额度用完时弹框确认或不切换
-  cagemate-config set handoff <claude,codex,cursor>
+  cagemate-config set handoff <claude,codex,grok>
   cagemate-config k8s save <名称> [--stage 测试|预发|生产] [--kubeconfig <Mac 上的文件路径>]
   cagemate-config k8s remove <名称>
   cagemate-config group add <名称> [--in 分组]
@@ -116,9 +116,9 @@ function summary(config: Config): string {
   );
   const projects = projectLines(treeOf(config));
   return [
-    `快捷任务：${config.quickTasks.agent} ${config.quickTasks.model}`.trimEnd(),
+    `快捷任务：${agentSlug(config.quickTasks.agent)} ${config.quickTasks.model}`.trimEnd(),
     `额度用完：${config.switchMode}`,
-    `接力顺序：${config.handoffOrder.join(",")}`,
+    `接力顺序：${config.handoffOrder.map(agentSlug).join(",")}`,
     "会话通用说明：",
     config.sessionContext.trim() || "  （空）",
     "k8s 环境：",
@@ -132,11 +132,12 @@ function summary(config: Config): string {
 
 function setCommand(config: Config, [key, ...rest]: string[]): ConfigCommand {
   if (key === "quick") {
-    const [agent = "", model] = rest;
-    if (!isAgent(agent) || rest.length > 2) throw usage();
+    const [kind = "", model] = rest;
+    const agent = parseAgent(kind);
+    if (!agent || rest.length > 2) throw usage();
     const next = model ?? LOW_MODEL[agent];
     if (!MODEL_NAME.test(next)) throw new Error("模型名无效");
-    return change("修改快捷任务的工具和模型", [`当前：${config.quickTasks.agent} ${config.quickTasks.model}`, `改为：${agent} ${next}`], () => ({
+    return change("修改快捷任务的工具和模型", [`当前：${agentSlug(config.quickTasks.agent)} ${config.quickTasks.model}`, `改为：${agentSlug(agent)} ${next}`], () => ({
       quickTasks: { agent, model: next },
     }));
   }
@@ -163,11 +164,11 @@ function setCommand(config: Config, [key, ...rest]: string[]): ConfigCommand {
     return change("修改额度用完时的处理", [`当前：${config.switchMode}`, `改为：${mode}`], () => ({ switchMode: mode }));
   }
   if (key === "handoff") {
-    const order = rest.join(",").split(",").map((item) => item.trim()).filter(Boolean);
+    const order = rest.join(",").split(",").map((item) => item.trim()).filter(Boolean).map((item) => parseAgent(item) ?? item);
     if (order.length !== AGENTS.length || new Set(order).size !== AGENTS.length || !order.every(isAgent)) {
-      throw new Error("接力顺序必须包含 claude、codex、cursor 且不重复");
+      throw new Error("接力顺序必须包含 claude、codex、grok 且不重复");
     }
-    return change("修改接力顺序", [`当前：${config.handoffOrder.join(",")}`, `改为：${order.join(",")}`], () => ({ handoffOrder: order }));
+    return change("修改接力顺序", [`当前：${config.handoffOrder.map(agentSlug).join(",")}`, `改为：${order.map(agentSlug).join(",")}`], () => ({ handoffOrder: order }));
   }
   throw usage();
 }

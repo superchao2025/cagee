@@ -26,7 +26,7 @@ export interface LoopHooks {
   aborted?(): boolean;
 }
 
-const vendor = { claude: "Anthropic", cursor: "Cursor", codex: "OpenAI" } as const;
+const vendor = { claude: "Anthropic", cursor: "xAI", codex: "OpenAI" } as const;
 
 export function confirmText(choice: LimitChoice, proposal: LimitProposal): string {
   const account = proposal.agents.flatMap((item) => item.accounts).find((item) => item.id === choice.accountId);

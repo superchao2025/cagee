@@ -1,6 +1,7 @@
 // 对话页怎么展示工具调用：一段连续活动并成一行汇总，子代理单独成行。界面和测试共用，不碰 DOM。
 import type { ChatEntry, ChatItem } from "./chats";
 import { CHANGE_KINDS, toolChanges } from "./chatChanges";
+import { hasProposal } from "./chatPlan";
 import { isAsyncLaunch, isHandbackPointer, jsonField, parseCutJson, parseJson, taskActive, workflowName, workflowOf, type ChatWorkflow, type TaskState, type WorkflowAgent, type WorkflowPhase } from "./chatTasks";
 
 export type ChatTool = Extract<ChatItem, { type: "tool" }>;
@@ -12,10 +13,13 @@ export type ChatBlock =
   /** entries 是这个子代理（含它再派出的子代理）的步骤。 */
   | { type: "subagent"; seq: number; item: ChatTool; entries: ChatEntry[] }
   /** continued：后来又接着这次运行跑过。 */
-  | { type: "workflow"; seq: number; item: ChatTool; entries: ChatEntry[]; continued?: boolean };
+  | { type: "workflow"; seq: number; item: ChatTool; entries: ChatEntry[]; continued?: boolean }
+  /** 等用户确认的计划，或者回答过的问题。 */
+  | { type: "review"; seq: number; item: ChatTool; entries: ChatEntry[] };
 
 export type SubagentBlock = Extract<ChatBlock, { type: "subagent" }>;
 export type WorkflowBlock = Extract<ChatBlock, { type: "workflow" }>;
+export type ReviewBlock = Extract<ChatBlock, { type: "review" }>;
 
 const LIVE_COMMANDS = 3;
 
@@ -30,6 +34,11 @@ export function chatBlocks(entries: ChatEntry[]): ChatBlock[] {
   let turn = 0;
   const turns = entries.map(({ item }) => (startsTurn(item) ? ++turn : turn));
   const delegated = new Set(turns.filter((_, index) => isTool(entries[index]!.item) && (entries[index]!.item as ChatTool).subagent));
+  // Cursor 给出计划时另发一份同样内容的清单，计划卡片里已经有了。
+  const planned = new Set(turns.filter((_, index) => {
+    const { item } = entries[index]!;
+    return isTool(item) && item.agent === "cursor" && item.cli !== "grok" && hasProposal(item.proposal);
+  }));
 
   const blocks: ChatBlock[] = [];
   const owners = new Map<string, SubagentBlock | WorkflowBlock>();
@@ -44,6 +53,11 @@ export function chatBlocks(entries: ChatEntry[]): ChatBlock[] {
         return;
       }
       if (item.control && delegated.has(turns[index]!)) return;
+      if (!item.parent && (hasProposal(item.proposal) || item.answers?.length)) {
+        blocks.push({ type: "review", seq, item, entries: [] });
+        group = undefined;
+        return;
+      }
       if (item.subagent) {
         const block: SubagentBlock = { type: "subagent", seq, item, entries: [] };
         owners.set(item.toolCallId, block);
@@ -69,6 +83,7 @@ export function chatBlocks(entries: ChatEntry[]): ChatBlock[] {
         return;
       }
     }
+    if (item.type === "plan" && (!item.entries.length || (item.agent === "cursor" && planned.has(turns[index]!)))) return;
     if (item.type !== "tool" && item.type !== "thought") {
       group = undefined;
       blocks.push({ type: "item", seq, item });
@@ -124,6 +139,7 @@ export function messageBody(item: ChatTool): string | undefined {
 /** 一个步骤的动词和对象；认不出来的调用只有标题。 */
 export function stepLabel(item: ChatTool): { verb: string; object: string } {
   if (item.subagent) return { verb: "", object: `子代理 ${subagentName(item)}` };
+  if ((item.agent === "claude" && item.title === "EnterPlanMode") || (item.cli === "grok" && item.title === "Plan: Enter")) return { verb: "", object: "切换到 Plan 模式" };
   if (isMessage(item)) return { verb: "发消息", object: item.description ?? jsonField(item.input, "summary") ?? jsonField(item.input, "to") ?? "给子代理" };
   if (item.kind === "execute") return { verb: "执行", object: commandLine(item) };
   const files = changedPaths(item);

@@ -70,17 +70,26 @@ const env = {
   CATCHUP_NO_UPDATE_CHECK: "1",
 };
 let temp;
-if (kind === "grok") {
+const read = (name) => spawnSync(lib + "/catchup", [name, "--id", id, "--json", "--show", "tools"], { env, encoding: "utf8", timeout: 60000, maxBuffer: 256 * 1024 * 1024 });
+let result;
+if (kind === "grok" || kind === "cursor") {
   const own = account ? path.join(root, "accounts", "cursor", account, "grok") : "";
-  if (own && fs.existsSync(path.join(own, "sessions"))) env.GROK_HOME = own;
+  if (own && fs.existsSync(path.join(own, "agent-host"))) env.GROK_HOME = own;
   else {
     temp = fs.mkdtempSync(path.join(os.tmpdir(), "cage-grok-"));
+    fs.symlinkSync(path.join(shared, "cursor", "grok-host"), path.join(temp, "agent-host"));
     fs.symlinkSync(path.join(shared, "cursor", "grok-sessions"), path.join(temp, "sessions"));
     env.GROK_HOME = temp;
   }
-}
-const result = spawnSync(lib + "/catchup", [kind, "--id", id, "--json", "--show", "tools"], { env, encoding: "utf8", timeout: 60000, maxBuffer: 256 * 1024 * 1024 });
-if (temp) fs.rmSync(temp, { recursive: true, force: true });
+  result = read("grok");
+  if (temp) fs.rmSync(temp, { recursive: true, force: true });
+  delete env.GROK_HOME;
+  // 还没用 Grok 续接过的旧会话在原来 Cursor CLI 的目录里。
+  if (result.status !== 0) {
+    const legacy = read("cursor");
+    if (legacy.status === 0 || kind === "cursor") result = legacy;
+  }
+} else result = read(kind);
 if (result.status !== 0) {
   const error = String(result.stderr || result.error || "catchup 退出码 " + result.status).trim();
   if (/no session with id/i.test(error)) {
@@ -343,7 +352,7 @@ export interface MergedChain {
   seen: Map<string, number>;
 }
 
-/** Cursor 的 ACP 会话另存一处，读不到终端会话，只能靠交接记录继续。 */
+/** 旧版 Cursor CLI 的终端会话转成对话后，靠交接记录交给 Grok 继续。 */
 export const resumesNatively = (origin: ChatOrigin): boolean => origin.agent !== "cursor" || origin.cli === "grok";
 
 /** 同一条接力链上的几个会话按时间合成一份历史。 */

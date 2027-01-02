@@ -45,6 +45,15 @@ describe("会话通用说明", () => {
     expect(on).toContain("用户的补充说明\n\n用中文回复");
   });
 
+  it("要求优先展示虚拟机内的端口", () => {
+    const base = defaultConfig();
+    const on = sessionContext({ ...base, forwardPorts: true });
+    expect(on).toContain("优先使用虚拟机内的原始端口（如 http://127.0.0.1:3000/）");
+    expect(on).toContain("只有用户明确要在 Mac 上直接输入的地址时");
+    expect(on).toContain("adb reverse tcp:<设备端口> tcp:<虚拟机端口>");
+    expect(sessionContext({ ...base, forwardPorts: false })).not.toContain("优先使用虚拟机内的原始端口");
+  });
+
   it("写入提示词文件时保留用户内容，可重复执行", () => {
     const file = path.join(root, "home", "AGENTS.md");
     fs.mkdirSync(path.dirname(file), { recursive: true });

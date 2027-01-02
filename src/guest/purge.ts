@@ -4,7 +4,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { root, type Agent } from "./common";
-import { findGrokCliBinary } from "./cursorCli";
+import { grokLegacyStore, grokStore, findGrokCliBinary, hasGrokSession } from "./cursorCli";
 
 /** 会话 ID：字母数字开头，避免路径穿越。 */
 export const SESSION_ID = /^[A-Za-z0-9][A-Za-z0-9_-]{0,80}$/;
@@ -188,15 +188,21 @@ function purgeGrok(target: PurgeTarget, home: string, cage: string, runCli: Purg
   const grokHome = target.accountId ? path.join(cage, "accounts", "cursor", target.accountId, "grok") : "";
   const binary = findGrokCliBinary(home, cliEnv(home));
   let warning: string | undefined;
-  if (binary && grokHome && fs.existsSync(grokHome)) {
+  const shared = grokStore(cage);
+  const saved = fs.existsSync(path.join(shared, "sessions", target.id)) || (!!grokHome && hasGrokSession({ GROK_HOME: grokHome }, target.id, ""));
+  if (binary && grokHome && fs.existsSync(grokHome) && (target.cli === "grok" || saved)) {
     try {
       runCli!(binary, ["sessions", "delete", target.id], cliEnv(home, { GROK_HOME: grokHome }));
     } catch (err) {
       warning = `Grok 未能删除会话文件：${(err as Error).message.slice(0, 200)}`;
     }
   }
-  walkNamed(path.join(cage, "shared", "cursor", "grok-sessions"), target.id, 6);
-  if (grokHome) walkNamed(path.join(grokHome, "sessions"), target.id, 6);
+  walkNamed(grokLegacyStore(cage), target.id, 6);
+  removeExact(path.join(shared, "sessions"), target.id);
+  if (grokHome) {
+    walkNamed(path.join(grokHome, "sessions"), target.id, 6);
+    removeExact(path.join(grokHome, "agent-host", "sessions"), target.id);
+  }
   return warning;
 }
 
@@ -293,8 +299,11 @@ export function purgeSessions(request: PurgeRequest, options: PurgeOptions = {})
       let warning: string | undefined;
       if (!referenced(target, reserved)) {
         if (target.agent === "claude") purgeClaude(target.id, home, cage);
-        else if (target.agent === "cursor" && target.cli === "grok") warning = purgeGrok(target, home, cage, runCli);
-        else if (target.agent === "cursor") purgeCursor(target.id, home, cage, reserved);
+        else if (target.agent === "cursor") {
+          // 旧版 Cursor CLI 的会话被 Grok 续接后两边都有记录。
+          warning = purgeGrok(target, home, cage, runCli);
+          purgeCursor(target.id, home, cage, reserved);
+        }
         else if (target.agent === "codex") warning = purgeCodex(target, home, cage, reserved, runCli);
         else {
           results.push({ id: target.id, ok: false, error: "工具类型无效" });

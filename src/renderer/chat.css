@@ -68,8 +68,12 @@
 }
 .chat-images img,
 .chat-files img {
+  /* 不跟随同一行里更高的图片拉伸，保持原来的宽高比。 */
+  align-self: flex-start;
+  flex: none;
   max-width: 220px;
   max-height: 180px;
+  object-fit: contain;
   border-radius: 8px;
   border: 1px solid var(--line);
 }
@@ -1469,6 +1473,8 @@ summary.chat-change-head:hover,
   gap: 8px;
 }
 .chat-gallery .chat-picture {
+  align-self: flex-start;
+  flex: none;
   max-width: min(100%, 320px);
   max-height: 220px;
   margin: 0;
@@ -1624,4 +1630,335 @@ summary.chat-change-head:hover,
 .chat-preview-list .muted {
   margin-left: auto;
   font-size: 12px;
+}
+
+/* Agent / Plan 模式开关。 */
+.chat-toolbar .chat-mode {
+  flex: none;
+  gap: 6px;
+  padding: 0 12px 0 10px;
+}
+.chat-toolbar .chat-mode .icon {
+  color: inherit;
+}
+.chat-toolbar .chat-mode.plan {
+  background: var(--warning-soft);
+  color: var(--warning);
+}
+.chat-toolbar .chat-mode.plan:hover:not(:disabled) {
+  border-color: var(--warning-line);
+  background: var(--warning-soft);
+}
+.chat-toolbar .chat-mode.ask {
+  background: var(--success-soft);
+  color: var(--success);
+}
+.chat-toolbar .chat-mode.ask:hover:not(:disabled) {
+  border-color: var(--success-line);
+  background: var(--success-soft);
+}
+.chat-box.planning,
+.chat-box.planning:focus-within {
+  border-color: var(--warning-line);
+}
+.menu .menu-text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.menu .menu-text small {
+  font-size: 12px;
+  font-weight: 400;
+  color: var(--muted);
+}
+.menu button.chat-mode-item.plan.checked .menu-text > span {
+  color: var(--warning);
+}
+.menu button.chat-mode-item.ask.checked .menu-text > span {
+  color: var(--success);
+}
+
+/* 消息区里的计划卡片和提问。 */
+.chat-asks:not(:empty) {
+  --chat-gutter: clamp(16px, 4%, 40px);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  width: 100%;
+  padding: 0 calc(var(--chat-gutter) + 16px) 20px;
+}
+.chat-pending:empty:has(+ .chat-asks:not(:empty)) {
+  display: none;
+}
+.chat-review,
+.chat-ask,
+.chat-answers {
+  display: flex;
+  flex-direction: column;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--raised);
+  overflow: hidden;
+}
+.chat-review.waiting {
+  border-color: var(--warning-line);
+}
+.chat-ask {
+  border-color: var(--line-strong);
+  user-select: none;
+}
+.review-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 38px;
+  padding: 6px 10px 6px 14px;
+  overflow-wrap: anywhere;
+}
+.review-head > strong {
+  min-width: 0;
+}
+.chat-review .review-head > strong {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.chat-review .review-head > .icon {
+  color: var(--warning);
+}
+.chat-review.approved .review-head > .icon {
+  color: var(--success);
+}
+.chat-ask .review-head > .icon {
+  color: var(--link);
+}
+.chat-answers .review-head {
+  min-height: 0;
+  padding-bottom: 2px;
+  color: var(--muted);
+  font-size: 12px;
+}
+.review-head.foldable {
+  cursor: pointer;
+}
+.review-head .icon-button {
+  flex: none;
+  color: var(--muted);
+}
+.review-head .icon-button .icon,
+.review-status .icon,
+.review-toggle .icon,
+.review-actions .icon,
+.review-todo .icon {
+  width: 14px;
+  height: 14px;
+}
+.review-status {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 4px;
+  padding: 1px 8px;
+  border-radius: 10px;
+  background: var(--chrome-dark);
+  color: var(--muted);
+  font-size: 12px;
+  white-space: nowrap;
+}
+.chat-review.waiting .review-status {
+  background: var(--warning-soft);
+  color: var(--warning);
+}
+.chat-review.approved .review-status {
+  background: var(--success-soft);
+  color: var(--success);
+}
+.review-body {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 4px 14px 12px;
+}
+.chat-review.clipped .review-body {
+  max-height: 360px;
+  overflow: hidden;
+  padding-bottom: 0;
+  mask-image: linear-gradient(#000 75%, transparent);
+}
+.chat-review.clipped .review-body > * {
+  flex: none;
+}
+.review-body .files-markdown > :first-child {
+  margin-top: 0;
+}
+.review-body .files-markdown h1,
+.review-body .files-markdown h2 {
+  font-size: 16px;
+}
+.review-body .files-markdown h3 {
+  font-size: 14px;
+}
+.review-overview {
+  margin: 0;
+  color: var(--muted);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.review-todos {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 8px 12px;
+  border-radius: 8px;
+  background: var(--chrome);
+}
+.review-todos-title,
+.review-phase {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--muted);
+}
+.review-phase {
+  margin-top: 4px;
+}
+.review-todo {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  overflow-wrap: anywhere;
+}
+.review-todo .icon {
+  margin-top: 3px;
+  color: var(--muted);
+}
+.review-todo.completed {
+  color: var(--muted);
+}
+.review-todo.in_progress .icon {
+  color: var(--success);
+}
+.review-toggle {
+  display: inline-flex;
+  align-self: flex-start;
+  align-items: center;
+  gap: 4px;
+  margin: 0 8px 8px;
+  padding: 2px 6px;
+  border: 0;
+  background: none;
+  color: var(--muted);
+  font-size: 12px;
+}
+.review-toggle:hover:not(:disabled) {
+  color: var(--ink);
+}
+.review-actions,
+.review-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 12px 10px 14px;
+}
+.review-actions {
+  border-top: 1px solid var(--line);
+}
+.review-actions button,
+.review-bar button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.review-bar {
+  border: 1px solid var(--warning-line);
+  border-radius: 12px;
+}
+.review-bar > .icon {
+  color: var(--warning);
+}
+.review-hint {
+  color: var(--muted);
+  font-size: 12px;
+}
+.review-split {
+  display: inline-flex;
+}
+.review-split > button:first-child {
+  border-radius: 7px 0 0 7px;
+}
+.review-actions .review-more {
+  padding: 4px 6px;
+  border-radius: 0 7px 7px 0;
+  border-left-color: color-mix(in srgb, var(--on-button) 30%, transparent);
+}
+.chat-answer {
+  padding: 4px 14px;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+.chat-answer:last-child {
+  padding-bottom: 10px;
+}
+.chat-answer-q {
+  color: var(--muted);
+  font-size: 12px;
+}
+.ask-question {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 4px 14px 14px;
+}
+.ask-text {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 8px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+.ask-choices {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.ask-choice {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: transparent;
+  text-align: left;
+}
+.ask-choice.on {
+  border-color: var(--link);
+  background: var(--selected);
+}
+.ask-mark {
+  display: inline-flex;
+  margin-top: 2px;
+  color: var(--muted);
+}
+.ask-choice.on .ask-mark {
+  color: var(--link);
+}
+.ask-choice-text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.ask-choice-text small {
+  color: var(--muted);
+  font-size: 12px;
+}
+.ask-input {
+  width: 100%;
+  padding: 7px 10px;
+  border-radius: 8px;
+  background: var(--surface);
+  user-select: text;
 }

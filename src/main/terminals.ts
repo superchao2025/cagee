@@ -15,7 +15,7 @@ import { sessionWorking, storableTitle } from "./sessionTitle";
 export interface TerminalRequest {
   kind: "session" | "login";
   agent: Agent;
-  /** Cursor 会话启动 Cursor CLI 或 Grok。 */
+  /** 兼容旧记录；后台一律启动 Grok。 */
   cli?: SessionCli;
   /** 会话的项目目录；登录时不用。 */
   cwd?: string;

@@ -2,7 +2,7 @@
   "name": "cagemate",
   "productName": "Cagemate",
   "version": "0.1.0",
-  "description": "在无网卡虚拟机中运行 Claude Code / Cursor CLI，出网必须经过检查网关",
+  "description": "在无网卡虚拟机中运行 Claude Code / Grok CLI / Codex，出网必须经过检查网关",
   "license": "MIT",
   "private": true,
   "main": "dist/main/main.js",

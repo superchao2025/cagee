@@ -77,7 +77,7 @@ describe("对话消息合并", () => {
     merge([{ sessionUpdate: "tool_call", toolCallId: "t", title: "编辑", status: "completed", content: [{ type: "diff", path: "/p/b.ts", newText: "x" }] }], items);
     const handoff = handoffText(items);
     expect(handoff).toContain("## 用户\n修一下 bug");
-    expect(handoff).toContain("## Cursor\n已修复");
+    expect(handoff).toContain("## Grok\n已修复");
     expect(handoff).toContain("改动文件：/p/b.ts");
     expect(handoff).not.toContain("内部思考");
   });

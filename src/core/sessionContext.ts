@@ -141,7 +141,11 @@ export function sessionContext(config: Config, registry: Registry = loadRegistry
     : "Mac 上原有的容器只能查看状态和日志。";
   const services = [
     ...(config.forwardPorts
-      ? ["- 虚拟机里启动的服务，在 Mac 上用“虚拟机端口 + 10000”访问（如 3000 对应 127.0.0.1:13000）。手机要访问它时用 adb reverse tcp:<设备端口> tcp:<虚拟机端口>。"]
+      ? [
+          "- 向用户展示虚拟机里服务的地址或端口时，优先使用虚拟机内的原始端口（如 http://127.0.0.1:3000/），不要自行换算。用户点击链接会在虚拟机浏览器里打开；按住 Ctrl 或 Command 点击时，Cagemate 会自动换成映射后的 Mac 端口再打开。",
+          "- 只有用户明确要在 Mac 上直接输入的地址时，才给出映射后的端口：通常是“虚拟机端口 + 10000”（如 3000 对应 127.0.0.1:13000），被占用时会继续加 10000，实际端口可在 Cagemate 左侧栏底部网络状态的“端口映射”里查看。",
+          "- 手机要访问虚拟机里的服务时用 adb reverse tcp:<设备端口> tcp:<虚拟机端口>。",
+        ]
       : []),
     ...(!docker
       ? []

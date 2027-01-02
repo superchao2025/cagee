@@ -3,6 +3,7 @@
 import type { ContentBlock, SessionUpdate, ToolCallContent, ToolCallStatus, ToolKind } from "@agentclientprotocol/sdk";
 import { createHash } from "node:crypto";
 import { STORED_IMAGE } from "./chatLinks";
+import { CODEX_PLAN, cursorProposal, hasProposal, proposalText, withPlanText, type ChatAnswer, type ChatProposal } from "./chatPlan";
 import {
   cleanReport,
   defined,
@@ -48,7 +49,8 @@ export interface ChatPlanEntry {
 }
 
 export type ChatBody =
-  | { type: "user"; text: string; images?: ChatImage[]; files?: ChatFile[] }
+  /** planning：这一轮是在 Plan 模式下进行的；executed：由 Grok 自己发起的执行计划，它的会话里没有这条消息。 */
+  | { type: "user"; text: string; images?: ChatImage[]; files?: ChatFile[]; planning?: boolean; executed?: boolean }
   | { type: "assistant" | "thought"; text: string; messageId?: string }
   | {
       type: "tool";
@@ -75,6 +77,10 @@ export type ChatBody =
       description?: string;
       exitCode?: number;
       background?: boolean;
+      /** Plan 模式下给出、等用户确认的计划。 */
+      proposal?: ChatProposal;
+      /** 工具提的问题和用户的回答。 */
+      answers?: ChatAnswer[];
     }
   | { type: "plan"; entries: ChatPlanEntry[] }
   /** 一轮结束后本轮改动过的文件。 */
@@ -225,6 +231,7 @@ interface ToolInput {
   model?: unknown;
   summary?: unknown;
   message?: unknown;
+  plan?: unknown;
 }
 
 const nonBlank = (value: unknown): string | undefined => (typeof value === "string" && value.trim() ? value : undefined);
@@ -238,10 +245,24 @@ function annotate(item: ChatTool, update: Extract<SessionUpdate, { sessionUpdate
   if (input.run_in_background === true || meta.claudeCode?.toolResponse?.backgroundTaskId) item.background = true;
 
   const tool = meta.claudeCode?.toolName;
+  const named = tool ?? (update as { name?: string | null }).name;
   const response = fieldsOf(meta.claudeCode?.toolResponse);
   const ended = item.status === "completed" || item.status === "failed";
   const result = () => item.content.flatMap((part) => (part.type === "text" ? [part.text] : [])).join("\n");
   const aborted = meta.claudeCode?.nonExecutionKind === "interrupted" || meta.claudeCode?.nonExecutionKind === "cancelled";
+
+  if (!item.parent) {
+    if (item.agent === "claude" && (named === "ExitPlanMode" || (item.kind === "switch_mode" && item.title === "Approve Plan") || item.proposal)) {
+      // 拒绝后 content 会换成拒绝的说明，只在还没拿到正文时从里面取。
+      const shown = !item.proposal?.text && !ended ? textOf(result()) : undefined;
+      item.proposal = withPlanText(item.proposal, textOf(input.plan) ?? textOf(response.plan) ?? shown);
+      if (item.status === "completed" && !item.proposal.decision && !response.isAgent && !response.awaitingLeaderApproval) item.proposal.decision = "approved";
+    } else if (item.agent === "codex" && item.toolCallId.startsWith(CODEX_PLAN)) {
+      item.proposal = withPlanText(item.proposal, textOf(input.plan));
+    } else if (item.agent === "cursor" && input._toolName === "createPlan") {
+      item.proposal = cursorProposal(input, item.proposal);
+    }
+  }
 
   if (tool === "Workflow" || item.workflow) {
     let workflow = workflowInput(item.workflow, input as Fields);
@@ -412,10 +433,24 @@ export function mergeUpdate(items: ChatItem[], update: SessionUpdate, origin: Ch
     items[index] = next;
     return index;
   }
-  if (update.sessionUpdate === "plan") {
+  if (update.sessionUpdate === "plan_update" && update.plan.type === "markdown") {
+    if (parentId) return -1;
+    const toolCallId = `${CODEX_PLAN}${update.plan.planId}`;
+    const index = items.findLastIndex((item) => item.type === "tool" && item.toolCallId === toolCallId && same(item, origin));
+    const found = items[index];
+    if (found?.type === "tool") {
+      items[index] = { ...found, proposal: withPlanText(found.proposal, update.plan.content) };
+      return index;
+    }
+    if (!update.plan.content.trim()) return -1;
+    const proposal = withPlanText(undefined, update.plan.content);
+    return items.push({ ...origin, at: now, type: "tool", toolCallId, title: "计划", kind: "switch_mode", status: "completed", content: [], locations: [], proposal }) - 1;
+  }
+  if (update.sessionUpdate === "plan" || (update.sessionUpdate === "plan_update" && update.plan.type === "items")) {
     // 子代理自己的清单不覆盖主对话的。
     if (parentId) return -1;
-    const entries = update.entries.map((entry) => ({ content: entry.content, status: entry.status }));
+    const list = update.sessionUpdate === "plan" ? update.entries : update.plan.type === "items" ? update.plan.entries : [];
+    const entries = list.map((entry) => ({ content: entry.content, status: entry.status }));
     // 同一轮里只保留一份清单，后续更新原地替换。
     for (let i = items.length - 1; i >= 0 && items[i]!.type !== "user"; i--) {
       const item = items[i]!;
@@ -433,12 +468,12 @@ export function chatTitle(text: string): string {
   return (text.trim().split("\n")[0] ?? "").slice(0, 60);
 }
 
-const AGENT_NAME: Record<Agent, string> = { claude: "Claude Code", cursor: "Cursor", codex: "Codex" };
-export const speaker = (origin: ChatOrigin) => (origin.cli === "grok" ? "Grok" : AGENT_NAME[origin.agent]);
+const AGENT_NAME: Record<Agent, string> = { claude: "Claude Code", cursor: "Grok", codex: "Codex" };
+export const speaker = (origin: ChatOrigin) => AGENT_NAME[origin.agent];
 
 /** 对话记录发给哪家服务。 */
-const PROVIDER: Record<Agent, string> = { claude: "Anthropic", cursor: "Cursor", codex: "OpenAI" };
-export const provider = (origin: ChatOrigin) => (origin.cli === "grok" ? "xAI" : PROVIDER[origin.agent]);
+const PROVIDER: Record<Agent, string> = { claude: "Anthropic", cursor: "xAI", codex: "OpenAI" };
+export const provider = (origin: ChatOrigin) => PROVIDER[origin.agent];
 
 const HANDOFF_LIMIT = 200_000;
 
@@ -455,6 +490,11 @@ export function handoffText(items: ChatItem[]): string {
     if (item.type === "assistant") return [`## ${speaker(item)}\n${item.text}`];
     if (item.type === "plan") return [`## ${speaker(item)} 的计划\n${item.entries.map((entry) => `- [${entry.status}] ${entry.content}`).join("\n")}`];
     if (item.type !== "tool" || item.parent) return [];
+    if (hasProposal(item.proposal)) {
+      const state = item.proposal.decision === "approved" ? "用户已同意执行" : item.proposal.decision === "declined" ? "用户要求继续修改" : "用户还没有确认";
+      return [`## ${speaker(item)} 给出的计划（${state}）\n${proposalText(item.proposal)}`];
+    }
+    if (item.answers?.length) return [`## ${speaker(item)} 的提问和用户的回答\n${item.answers.map((entry) => `- ${entry.question}：${entry.answer}`).join("\n")}`];
     if (item.subagent) {
       const handed = items.findLast((other) => other.type === "tool" && other.handback && other.parent === item.toolCallId && other.status !== "failed");
       const said = item.subagent.final ? item.subagent.report : ((handed?.type === "tool" ? handed.input : undefined) ?? item.subagent.report);

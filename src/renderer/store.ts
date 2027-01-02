@@ -58,20 +58,23 @@ export const state = {
 
 const RATE_SAMPLES = 60;
 
-export const agentName: Record<Agent, string> = { claude: "Claude Code", cursor: "Cursor", codex: "Codex" };
-export const agentTag: Record<Agent, string> = { claude: "CC", cursor: "CS", codex: "CX" };
+export const agentName: Record<Agent, string> = { claude: "Claude Code", cursor: "Grok", codex: "Codex" };
+export const agentTag: Record<Agent, string> = { claude: "CC", cursor: "GK", codex: "CX" };
 
-export function toolName(agent: Agent, cli?: SessionCli): string {
-  return cli === "grok" ? "Grok" : agentName[agent];
+// 旧版 Cursor CLI 留下的记录也按 Grok 显示。
+export function toolName(agent: Agent, _cli?: SessionCli): string {
+  return agentName[agent];
 }
 
-export function toolTag(agent: Agent, cli?: SessionCli): string {
-  return cli === "grok" ? "GK" : agentTag[agent];
+export function toolTag(agent: Agent, _cli?: SessionCli): string {
+  return agentTag[agent];
 }
 
-export function toolClass(agent: Agent, cli?: SessionCli): string {
-  return cli === "grok" ? "grok" : agent;
+export function toolClass(agent: Agent, _cli?: SessionCli): string {
+  return agent === "cursor" ? "grok" : agent;
 }
+
+const cliOf = (agent: Agent): SessionCli | undefined => (agent === "cursor" ? "grok" : undefined);
 
 export const phaseName: Record<Status["phase"], string> = {
   stopped: "环境未启动",
@@ -121,7 +124,6 @@ export function agentHasAccount(agent: Agent): boolean {
 export function sessionKinds(): { agent: Agent; cli?: SessionCli }[] {
   const kinds: { agent: Agent; cli?: SessionCli }[] = [
     { agent: "claude" },
-    { agent: "cursor", cli: "cursor" },
     { agent: "cursor", cli: "grok" },
     { agent: "codex" },
   ];
@@ -334,13 +336,7 @@ export function focusTerminal(info: TerminalInfo): void {
 /** 续接需要网络放行和可用账号；不满足时提示并跳到对应页面。 */
 function canReconnect(info: TerminalInfo): boolean {
   if (!requireOpen(info.agent)) return false;
-  if (info.cli === "grok") {
-    if (!state.status?.accounts.some((a) => a.agent === "cursor")) {
-      toast("还没有 Cursor 账号，请先添加账号后再启动 Grok");
-      showAccounts("cursor");
-      return false;
-    }
-  } else if (!state.status?.accounts.some((a) => a.agent === info.agent && a.loggedIn)) {
+  if (!state.status?.accounts.some((a) => a.agent === info.agent && a.loggedIn)) {
     toast(`还没有已登录的 ${agentName[info.agent]} 账号，请先添加并登录`);
     showAccounts(info.agent);
     return false;
@@ -398,33 +394,26 @@ export function startMcpInstall(text: string): void {
   void openTerminal({
     kind: "session",
     agent,
-    cli: agent === "cursor" ? "cursor" : undefined,
+    cli: cliOf(agent),
     cwd: GENERAL_AGENT_DIR,
     mcpInstall: text,
   });
 }
 
-export function openSession(agent: Agent, cwd: string, resume?: string, from?: string, cli?: SessionCli): void {
+export function openSession(agent: Agent, cwd: string, resume?: string, from?: string, _cli?: SessionCli): void {
   const pending = convertsOnResume(resume);
   if (pending) return void resumeAsChat(pending, false);
   if (!requireOpen(agent)) return;
-  const record = resume ? state.status?.sessions.find((item) => item.id === resume) : undefined;
-  const launch = cli ?? record?.cli;
-  if (launch === "grok") {
-    if (!state.status?.accounts.some((a) => a.agent === "cursor")) {
-      toast("还没有 Cursor 账号，请先添加账号后再启动 Grok");
-      showAccounts("cursor");
-      return;
-    }
-  } else if (!state.status?.accounts.some((a) => a.agent === agent && a.loggedIn)) {
+  if (!state.status?.accounts.some((a) => a.agent === agent && a.loggedIn)) {
     toast(`还没有已登录的 ${agentName[agent]} 账号，请先添加并登录`);
     showAccounts(agent);
     return;
   }
-  const open = () => void openTerminal({ kind: "session", agent, cli: launch, cwd, resume, from });
+  const open = () => void openTerminal({ kind: "session", agent, cli: cliOf(agent), cwd, resume, from });
   // 新建会话要先在下拉菜单里选工具，不再另外确认；续接是单击即启动。
   if (!resume) return open();
-  const lines = [...(record?.title ? [`会话：${record.title}`] : []), `项目：${locationName(cwd)}`, `会启动 ${toolName(agent, launch)} 续接这个会话。`];
+  const record = state.status?.sessions.find((item) => item.id === resume);
+  const lines = [...(record?.title ? [`会话：${record.title}`] : []), `项目：${locationName(cwd)}`, `会启动 ${toolName(agent)} 续接这个会话。`];
   void askConfirm("续接会话", lines, "续接").then((ok) => {
     if (ok) open();
   });
@@ -567,7 +556,7 @@ export async function runAction(action: QuickAction, cwd: string, choose?: Choos
   try {
     if (task === "deploy" && (await resumeDeploy(confirmed.action, cwd, agent, key, target))) return;
     actionSentAt.set(key, Date.now());
-    await openTerminal({ kind: "session", agent, cli: agent === "cursor" ? "cursor" : undefined, cwd, action: confirmed.action, target }, false);
+    await openTerminal({ kind: "session", agent, cli: cliOf(agent), cwd, action: confirmed.action, target }, false);
   } finally {
     launching.delete(key);
   }
@@ -588,13 +577,13 @@ export function openContinue(choice: LimitChoice, cwd: string, sessionId: string
   });
 }
 
-export function openLogin(agent: Agent, account: string, cli?: SessionCli): void {
+export function openLogin(agent: Agent, account: string): void {
   if (!requireOpen(agent)) return;
   const running = state.terminals.find(
-    (t) => t.kind === "login" && t.agent === agent && t.cli === cli && t.account === account && t.running,
+    (t) => t.kind === "login" && t.agent === agent && t.account === account && t.running,
   );
   if (running) focusTerminal(running);
-  else void openTerminal({ kind: "login", agent, cli, account });
+  else void openTerminal({ kind: "login", agent, account });
 }
 
 export function closeTerminal(info: TerminalInfo): void {

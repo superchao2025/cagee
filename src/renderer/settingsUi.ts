@@ -1,5 +1,5 @@
 // 设置页共用的版式和控件：页头、分组卡片、设置行、开关、分段选择、保存条。
-import { Check, ChevronDown, ChevronRight, CodeXml, Ellipsis, Info, MousePointer2, RotateCw, Search, Sparkles, TriangleAlert, type IconNode } from "lucide";
+import { Check, ChevronDown, ChevronRight, CodeXml, Ellipsis, Info, RotateCw, Search, Sparkles, TriangleAlert, Zap, type IconNode } from "lucide";
 import type { Agent } from "../core/gateway/agents";
 import { dropdown, h, infoButton, keyed, menu, toast, type MenuItem } from "./dom";
 import { lucide, lucideButton } from "./lucideIcon";
@@ -10,7 +10,7 @@ export type Child = Node | string | false | null | undefined;
 
 export const errorText = (err: unknown): string => ((err as Error)?.message ?? String(err)).replace(/^Error invoking remote method '[^']+': Error: /, "");
 
-export const toolIcon: Record<Agent, IconNode> = { claude: Sparkles, cursor: MousePointer2, codex: CodeXml };
+export const toolIcon: Record<Agent, IconNode> = { claude: Sparkles, cursor: Zap, codex: CodeXml };
 
 export const toolGlyph = (agent: Agent): HTMLElement => h("span", { class: `set-glyph ${agent}` }, lucide(toolIcon[agent]));
 export const glyph = (icon: IconNode, tone = ""): HTMLElement => h("span", { class: `set-glyph ${tone}` }, lucide(icon));

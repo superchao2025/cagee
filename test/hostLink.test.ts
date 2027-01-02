@@ -17,6 +17,24 @@ describe("本机打开终端链接", () => {
     );
   });
 
+  it("链接已经是映射后的本机端口时直接打开", () => {
+    const ports = [{ guest: 8080, host: 18080, state: "mapped" as const }];
+    expect(hostUrlForGuestLink("http://127.0.0.1:18080/", ports, true)).toBe("http://127.0.0.1:18080/");
+    expect(hostUrlForGuestLink("http://localhost:18080/app?a=1#b", ports, true)).toBe("http://127.0.0.1:18080/app?a=1#b");
+    expect(() => hostUrlForGuestLink("http://127.0.0.1:18080/", ports, false)).toThrow(/端口映射已关闭/);
+    expect(() => hostUrlForGuestLink("http://127.0.0.1:28080/", ports, true)).toThrow(/尚未映射/);
+  });
+
+  it("同一端口既是虚拟机端口又是本机端口时，按虚拟机端口处理", () => {
+    const first = { guest: 8080, host: 18080, state: "mapped" as const };
+    expect(hostUrlForGuestLink("http://127.0.0.1:18080/", [first, { guest: 18080, host: 28080, state: "mapped" }], true)).toBe(
+      "http://127.0.0.1:28080/",
+    );
+    expect(() => hostUrlForGuestLink("http://127.0.0.1:18080/", [first, { guest: 18080, host: null, state: "conflict" }], true)).toThrow(
+      /尚未映射/,
+    );
+  });
+
   it("外部链接保持原样", () => {
     expect(hostUrlForGuestLink("https://example.com/a", [], true)).toBe("https://example.com/a");
   });

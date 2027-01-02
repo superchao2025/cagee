@@ -5,7 +5,7 @@ import { hostUrlForGuestLink } from "../core/hostLink";
 import type { ShellInfo, ShellWhere } from "../main/shells";
 import { $, h, keyed, toast } from "./dom";
 import { lucide, lucideButton } from "./lucideIcon";
-import { changed, show, start, state } from "./store";
+import { changed, refresh, show, start, state } from "./store";
 import { inside, persistWorkspace, workspace } from "./workspaceState";
 import { createPane, disposePane, loadPane, refreshPane, writePane, type Pane } from "./xtermPane";
 
@@ -69,6 +69,16 @@ function switchWhere(scope: string, where: ShellWhere): void {
   changed();
 }
 
+async function openHostLink(url: string): Promise<void> {
+  try {
+    await refresh();
+    const target = hostUrlForGuestLink(url, state.status?.ports ?? [], state.status?.config.forwardPorts ?? false);
+    await window.cagemate.openHostLink(target);
+  } catch (err) {
+    toast((err as Error).message);
+  }
+}
+
 function openLink(where: ShellWhere, url: string, event?: MouseEvent): void {
   if (!/^https?:\/\//i.test(url)) return;
   if (where === "mac") {
@@ -76,8 +86,7 @@ function openLink(where: ShellWhere, url: string, event?: MouseEvent): void {
     return;
   }
   if (event && (event.ctrlKey || event.metaKey)) {
-    const target = hostUrlForGuestLink(url, state.status?.ports ?? [], state.status?.config.forwardPorts ?? false);
-    void window.cagemate.openHostLink(target).catch((err: Error) => toast(err.message));
+    void openHostLink(url);
     return;
   }
   void window.cagemate.openLink(url, "").catch((err: Error) => toast(err.message));

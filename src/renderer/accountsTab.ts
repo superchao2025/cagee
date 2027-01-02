@@ -1,5 +1,5 @@
-// 设置里的账号页：Claude Code、Cursor、Codex 的账号按工具分组放在同一页。
-import { CodeXml, Ellipsis, Gift, MousePointer2, Plus, RotateCw, Sparkles, TriangleAlert, type IconNode } from "lucide";
+// 设置里的账号页：Claude Code、Grok、Codex 的账号按工具分组放在同一页。
+import { CodeXml, Ellipsis, Gift, Plus, RotateCw, Sparkles, TriangleAlert, Zap, type IconNode } from "lucide";
 import type { ResetCredit, UsageWindow } from "../core/accounts";
 import type { Status } from "../core/daemon";
 import { AGENTS, type Agent } from "../core/gateway/agents";
@@ -13,11 +13,11 @@ import { act, agentHasAccount, agentInstalled, agentInstallLabel, agentName, isO
 
 type Account = Status["accounts"][number];
 
-const toolIcon: Record<Agent, IconNode> = { claude: Sparkles, cursor: MousePointer2, codex: CodeXml };
+const toolIcon: Record<Agent, IconNode> = { claude: Sparkles, cursor: Zap, codex: CodeXml };
 
 const toolNote: Record<Agent, string> = {
   claude: "Anthropic 账号",
-  cursor: "Cursor 与 Grok 共用",
+  cursor: "Grok 账号",
   codex: "仅支持 ChatGPT 订阅账号",
 };
 
@@ -278,12 +278,6 @@ function accountRow(account: Account): HTMLElement {
       h(
         "div",
         { class: "acct-actions" },
-        account.agent === "cursor" &&
-          button("登录 Grok", () => openLogin("cursor", account.name, "grok"), {
-            class: "acct-small ghost",
-            disabled: !ready,
-            title: ready ? "为这个账号登录 Grok" : "现在不能登录，原因见上方提示",
-          }),
         !account.current &&
           button("切换", () => useAccount(account), { class: "acct-small", title: `把 ${agentName[account.agent]} 的当前账号换成 ${account.name}` }),
         !account.loggedIn &&
@@ -298,7 +292,7 @@ function accountRow(account: Account): HTMLElement {
     ),
     windows.length > 0 && h("div", { class: "acct-quotas" }, ...windows.map((window) => quotaCell(window, now))),
     creditBlock(account, now),
-    account.loggedIn && !windows.length && !account.usageError && h("div", { class: "acct-note acct-meta", textContent: "正在获取额度…" }),
+    account.loggedIn && !windows.length && !account.usageError && h("div", { class: "acct-note acct-meta", textContent: account.usageAt != null && !refreshing ? "这个账号没有可显示的额度" : "正在获取额度…" }),
     account.usageError && h("div", { class: "acct-note error", textContent: `额度查询失败：${account.usageError}` }),
   );
 }
@@ -325,7 +319,7 @@ function toolGroup(status: Status, agent: Agent): HTMLElement[] {
           h("strong", { textContent: agentName[agent] }),
           accounts.length > 0 && h("span", { class: "acct-state" }, h("span", { class: `dot ${dot}` }), label),
         ),
-        h("div", { class: "acct-meta", textContent: agent === "cursor" && accounts.length ? `${summary} · ${toolNote.cursor}` : summary }),
+        h("div", { class: "acct-meta", textContent: summary }),
       ),
       ring && h("span", { class: "acct-left", title: `当前账号 ${current!.name} 的余额` }, ring, `${Math.round(left!)}%`),
       accounts.length
@@ -444,7 +438,7 @@ function reveal(page: HTMLElement, agent: Agent): void {
 export function renderAccounts(body: HTMLElement, status: Status): void {
   // 先补查额度：refreshAccountUsage 会同步触发一次重绘。
   for (const account of status.accounts) {
-    if (account.agent === "cursor" || !account.loggedIn || account.windows?.length || account.usageAt || account.usageError) continue;
+    if (!account.loggedIn || account.windows?.length || account.usageAt || account.usageError) continue;
     if (!isOpen() || status.blocked?.[account.agent] || Date.now() - (asked.get(account.id) ?? 0) < RETRY_MS) continue;
     asked.set(account.id, Date.now());
     refreshAccountUsage(account.id);

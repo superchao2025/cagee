@@ -1,6 +1,5 @@
-// 把宿主统一管理的 MCP 服务写进虚拟机里四种工具各自的配置。不得引用 src/core。
+// 把宿主统一管理的 MCP 服务写进虚拟机里三种工具各自的配置。不得引用 src/core。
 // 只改 Cagemate 写进去的条目（记在 ~/.cage/mcp-managed.json），用户自己加的保持原样；同名时以 Cagemate 为准。
-import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -56,13 +55,6 @@ export function claudeEntry(server: McpEntry): Record<string, unknown> {
     return { type: "stdio", command: server.command, args: server.args, env: server.env };
   }
   return { type: server.transport, url: server.url, ...(hasKeys(server.headers) ? { headers: server.headers } : {}) };
-}
-
-export function cursorEntry(server: McpEntry): Record<string, unknown> {
-  if (server.transport === "stdio") {
-    return { command: server.command, args: server.args, ...(hasKeys(server.env) ? { env: server.env } : {}) };
-  }
-  return { url: server.url, ...(hasKeys(server.headers) ? { headers: server.headers } : {}) };
 }
 
 /**
@@ -214,7 +206,7 @@ function accountsOf(home: string, agent: string): string[] {
 export interface SyncPaths {
   /** ~/.cage */
   cage: string;
-  /** Cursor 的用户级配置文件。 */
+  /** 以前写给 Cursor CLI 的用户级配置文件。 */
   cursorFile: string;
 }
 
@@ -266,7 +258,8 @@ export function syncMcp(payload: McpPayload, paths: SyncPaths = defaultPaths()):
       targeted("claude"),
       claudeEntry,
     );
-    json("cursor", [paths.cursorFile], targeted("cursor"), cursorEntry);
+    // 只清掉以前写进去的条目，Grok 统一从自己的配置读。
+    if (previous.cursor?.length) json("cursor", [paths.cursorFile], [], () => ({}));
 
     // Codex 不支持 SSE。
     const codex = targeted("codex").filter((server) => server.transport !== "sse");
@@ -277,12 +270,10 @@ export function syncMcp(payload: McpPayload, paths: SyncPaths = defaultPaths()):
     );
     next.codex = names(codex);
 
-    // Grok 也会读 Cursor 的 mcp.json：只给 Cursor 的服务要在 Grok 里显式停用。
+    // 旧版宿主下发的 cursor 也算 grok。
     const grok = payload.servers.filter((server) => server.targets.includes("grok") || server.targets.includes("cursor"));
-    const blocks = Object.fromEntries(
-      grok.map((server) => [server.name, tomlServer(server, "grok", server.targets.includes("grok"))]),
-    );
-    // Cursor 会话和 Grok 会话共用账号目录，只有用过 Grok 的账号才有这个子目录。
+    const blocks = Object.fromEntries(grok.map((server) => [server.name, tomlServer(server, "grok")]));
+    // 启动过的账号才有这个子目录，启动时会再同步一次。
     for (const account of accountsOf(paths.cage, "cursor")) {
       const home = path.join(account, "grok");
       if (fs.existsSync(home)) toml(path.join(home, "config.toml"), blocks, previous.grok ?? []);
@@ -292,38 +283,6 @@ export function syncMcp(payload: McpPayload, paths: SyncPaths = defaultPaths()):
     writeText(state, `${JSON.stringify(next, null, 2)}\n`);
     return failed;
   });
-}
-
-/**
- * 需要在 Cursor 里启用的服务。项目及上级目录的 .cursor/mcp.json 里有同名定义时跳过，
- * 避免替仓库自带的服务点了同意。
- */
-export function cursorApprovals(payload: McpPayload, cwd: string): string[] {
-  const repo = new Set<string>();
-  for (let dir = cwd; dir !== path.dirname(dir); dir = path.dirname(dir)) {
-    // 主目录下的 .cursor/mcp.json 就是 Cagemate 写的用户级配置。
-    if (dir === os.homedir()) continue;
-    try {
-      const data = JSON.parse(readText(path.join(dir, ".cursor", "mcp.json")) || "{}") as { mcpServers?: object };
-      for (const name of Object.keys(data.mcpServers ?? {})) repo.add(name);
-    } catch {
-      // 读不懂的项目配置 Cursor 自己也用不了。
-    }
-  }
-  return payload.servers.filter((server) => server.targets.includes("cursor") && !repo.has(server.name)).map((server) => server.name);
-}
-
-/** Cursor 默认不启用用户没确认过的服务；只对 Cagemate 管理的这些执行启用。 */
-export function enableCursorServers(binary: string, env: NodeJS.ProcessEnv): void {
-  const payload = readPayload();
-  if (!payload) return;
-  for (const name of cursorApprovals(payload, process.cwd())) {
-    try {
-      execFileSync(binary, ["mcp", "enable", name], { env, stdio: "ignore", timeout: 10_000 });
-    } catch {
-      // 启用失败不拦会话，可在会话里用 /mcp 处理。
-    }
-  }
 }
 
 /** 读宿主下发的列表并同步；还没下发过就什么也不做。 */

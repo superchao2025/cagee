@@ -22,7 +22,7 @@ install_grok() {
     if [ -x "$HOME/.grok/bin/agent-host" ] || [ -x "$HOME/.local/bin/grok" ]; then
       exit 0
     fi
-    if curl -fsSL --connect-timeout 8 --max-time 60 https://x.ai/cli/unified/install.sh | bash; then
+    if curl -fsSL --connect-timeout 8 --max-time 60 https://x.ai/cli/unified/install.sh | bash && { [ -x "$HOME/.grok/bin/agent-host" ] || [ -x "$HOME/.local/bin/grok" ]; }; then
       exit 0
     fi
     ver=$(curl -fsS --max-time 20 https://storage.googleapis.com/grok-build-public-artifacts/cli/unified/latest | tr -d "[:space:]")
@@ -113,12 +113,8 @@ for component in "$@"; do
   case "$component" in
     base) install_base ;;
     claude) as_user 'set -o pipefail; curl -fsSL https://claude.ai/install.sh | bash' ;;
-    cursor)
-      as_user 'set -o pipefail; curl -fsS https://cursor.com/install | bash'
-      install_grok || echo "Grok CLI 安装失败，Cursor CLI 仍可使用" >&2
-      pin_cli
-      ;;
-    grok)
+    # 组件名沿用 cursor，装的是 Grok CLI。
+    cursor|grok)
       install_grok
       pin_cli
       ;;

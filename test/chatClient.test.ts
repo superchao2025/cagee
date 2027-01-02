@@ -7,6 +7,7 @@ import type { request } from "../src/core/api";
 import type { ChatStart } from "../src/core/daemon";
 import type { GitRepo } from "../src/core/git";
 import { ChatFiles, type ChatAttachment } from "../src/main/chatFiles";
+import { ChatOptions } from "../src/main/chatOptions";
 import { Chats, type ChatDeps, type ChatEvent, type ChatLive } from "../src/main/chats";
 import { tempDir } from "./helpers";
 
@@ -231,6 +232,32 @@ describe("对话客户端", () => {
     expect((await textsOf(chats, chainId)).at(-1)).toBe("assistant:b/high");
   });
 
+  it("Cursor 的模型参数跟着模型走，旧缓存换成新写法", async () => {
+    const options = new ChatOptions();
+    const old = { options: [{ id: "model", name: "Model", category: "model", value: "a[effort=high]", choices: [{ value: "a[effort=high]", name: "a" }] }] };
+    options.saveTool("cursor:cursor", old);
+    options.saveChat("chat-1", "cursor:cursor", old);
+    const { chats, events } = setup(["--params"], undefined, { options });
+    const shown = (view: { options: { id: string; value: string }[] }) => view.options.map((item) => `${item.id}=${item.value}`);
+    expect(shown(await chats.setup(message))).toEqual(["model=a", "effort=low"]);
+    await chats.preset(message, "effort", "high");
+    expect(shown(await chats.preset(message, "model", "b"))).toEqual(["model=b", "reasoning=medium"]);
+    await expect(chats.preset(message, "effort", "high")).rejects.toThrow();
+    await chats.preset(message, "reasoning", "max");
+    const chainId = await chats.send({ ...message, text: "配置" });
+    await ready(events);
+    expect(await textsOf(chats, chainId)).toEqual(["user:配置", "assistant:b/max"]);
+  });
+
+  it("旧写法记下的 Cursor 模型在续接时还原成模型和参数", async () => {
+    const options = new ChatOptions();
+    options.saveChat("chat-1", "cursor:cursor", { options: [{ id: "model", name: "Model", category: "model", value: "b[reasoning=max]", choices: [{ value: "b[reasoning=max]", name: "b" }] }] });
+    const { chats, events } = setup(["--params"], undefined, { options });
+    const chainId = await chats.send({ ...message, text: "配置" });
+    await ready(events);
+    expect(await textsOf(chats, chainId)).toEqual(["user:配置", "assistant:b/max"]);
+  });
+
   it("预先选的权限模式没生效时不发送", async () => {
     const { chats, events } = setup(["--no-mode"]);
     await chats.setup(message);
@@ -349,7 +376,7 @@ describe("对话客户端", () => {
     await ready(events, mark);
     const reply = (await textsOf(chats, chainId)).at(-1)!;
     expect(reply).toContain("[Cagemate 交接]");
-    expect(reply).toContain("## Cursor\n收到：第一句");
+    expect(reply).toContain("## Grok\n收到：第一句");
     expect(records[0]!.nativeId).not.toBe("missing");
   });
 
@@ -437,7 +464,7 @@ describe("对话客户端", () => {
   it.each([
     ["claude", { agent: "claude" as const }, {}],
     ["codex", { agent: "codex" as const }, { subagents: {} }],
-    ["cursor", { agent: "cursor" as const }, { _meta: { subagents: true } }],
+    ["cursor", { agent: "cursor" as const }, { _meta: { subagents: true, parameterizedModelPicker: true } }],
     ["grok", { agent: "cursor" as const, cli: "grok" as const }, {}],
   ])("%s 的子代理步骤记在发起它的调用下，不混进主回复", async (kind, tool, capabilities) => {
     const { chats, events } = setup();

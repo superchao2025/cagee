@@ -329,7 +329,7 @@ export function validateConfig(config: Config): void {
   if (!["both", "chat"].includes(config.sessionTypes)) throw new Error("会话类型必须是 both 或 chat");
   if (!["enter", "modifier"].includes(config.sendKey)) throw new Error("发送键必须是 enter 或 modifier");
   if (!Array.isArray(config.handoffOrder) || config.handoffOrder.length !== AGENTS.length || new Set(config.handoffOrder).size !== AGENTS.length || config.handoffOrder.some((agent) => !AGENTS.includes(agent))) {
-    throw new Error("接力顺序必须包含 claude、codex、cursor 且不重复");
+    throw new Error("接力顺序必须包含 claude、codex、grok 且不重复");
   }
   if (!["static", "dynamic"].includes(config.exitRule.mode)) throw new Error("出口规则模式无效");
   if (!["any", "country", "region", "city"].includes(config.exitRule.scope)) throw new Error("出口规则范围无效");
@@ -353,10 +353,10 @@ export function validateConfig(config: Config): void {
   config.projectTree = validateProjectTree(config.projectTree, config.workspaces);
   if (typeof config.sessionContext !== "string" || config.sessionContext.length > 20_000) throw new Error("会话通用说明最多 20000 个字符");
   validateHostBridge(config.hostBridge);
-  if (!AGENTS.includes(config.envAgent)) throw new Error("编译环境工具必须是 claude、codex 或 cursor");
+  if (!AGENTS.includes(config.envAgent)) throw new Error("编译环境工具必须是 claude、codex 或 grok");
   if (typeof config.envModel !== "string" || !MODEL_NAME.test(config.envModel)) throw new Error("编译环境模型名无效");
   const quick = config.quickTasks;
-  if (!quick || !AGENTS.includes(quick.agent)) throw new Error("快捷任务的工具必须是 claude、codex 或 cursor");
+  if (!quick || !AGENTS.includes(quick.agent)) throw new Error("快捷任务的工具必须是 claude、codex 或 grok");
   if (typeof quick.model !== "string" || !MODEL_NAME.test(quick.model)) throw new Error("快捷任务的模型名无效");
   for (const [action, text] of Object.entries(config.quickPrompts)) {
     if (!isQuickAction(action) || typeof text !== "string") throw new Error("快捷操作提示词无效");
@@ -430,7 +430,7 @@ export function checkWorkspace(dir: string, home = os.homedir(), appHome = paths
 export function checkWorkspacePath(real: string, home = os.homedir(), appHome = paths.home): string {
   const realHome = fs.realpathSync(home);
   if (contains(real, realHome)) throw new Error("不能共享家目录或包含家目录的上级目录");
-  const sensitive = [".ssh", "Library", ".aws", ".gnupg", ".claude", ".claude-cage", ".cursor", ".codex", ".config", ".kube", ".docker"].map(
+  const sensitive = [".ssh", "Library", ".aws", ".gnupg", ".claude", ".claude-cage", ".cursor", ".grok", ".codex", ".config", ".kube", ".docker"].map(
     (name) => path.join(realHome, name),
   );
   sensitive.push(path.resolve(appHome));

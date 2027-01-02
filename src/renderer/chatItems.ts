@@ -189,7 +189,7 @@ function body(item: ChatMessage, cwd: string, diffs: ChatDiff[]): HTMLElement {
 
 /** 一条消息的外框；换了说话方时在前面标出是哪个工具。 */
 export function itemShell(item: ChatItem, previous: ChatItem | undefined, content: HTMLElement): HTMLElement {
-  const speaker = item.type !== "user" && (!previous || previous.type === "user" || previous.agent !== item.agent || previous.cli !== item.cli);
+  const speaker = item.type !== "user" && (!previous || previous.type === "user" || previous.agent !== item.agent);
   return h(
     "div",
     { class: `chat-item ${item.type}` },

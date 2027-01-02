@@ -4,24 +4,15 @@ import {
   claudeUsage,
   codexIdentity,
   codexRateLimits,
-  cursorIdentity,
-  cursorUsage,
+  grokIdentity,
+  grokUsage,
   parseCodexUsage,
   prepareEnv,
   type Agent,
   type UsageWindow,
 } from "./common";
-import { prepareCursorEnv, resolveCursorLaunch } from "./cursorCli";
+import { prepareGrok } from "./cursorCli";
 import { claudeResets, parseCodexResets } from "./resets";
-
-async function cursorAccount(env: NodeJS.ProcessEnv, account: string) {
-  const launch = resolveCursorLaunch(env, undefined, "cursor");
-  env.CAGE_CURSOR_BIN = launch.binary;
-  prepareCursorEnv(env, account, "cursor");
-  const cursor = await cursorIdentity(env);
-  if (cursor) return { identity: cursor, windows: await cursorUsage(env) };
-  return { identity: null, windows: [] };
-}
 
 async function main(): Promise<void> {
   const [agent, account, mode] = process.argv.slice(2) as [Agent, string, string?];
@@ -29,8 +20,12 @@ async function main(): Promise<void> {
   const out: Record<string, unknown> = { loggedIn: false, windows: [] };
   try {
     if (agent === "cursor") {
-      const result = await cursorAccount(env, account);
-      if (result.identity) Object.assign(out, result.identity, { loggedIn: true, windows: result.windows });
+      prepareGrok(env, account);
+      const identity = await grokIdentity(env);
+      if (identity) {
+        Object.assign(out, identity, { loggedIn: true });
+        out.windows = await grokUsage(env);
+      }
     } else {
       const identity = await (agent === "claude" ? claudeIdentity(env) : codexIdentity(env));
       if (identity) {

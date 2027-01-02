@@ -2,7 +2,8 @@
 import { ArrowUp, FileText, Folder, Plus, ShieldQuestion, Square, X } from "lucide";
 import { defaultCompact } from "../core/chatContext";
 import { chatBlocks, chatViews, isRunning, runningTasks, startsTurn, type ChatView } from "../core/chatGroups";
-import { rewindSupport } from "../core/chatRewind";
+import { hasProposal, modeSwitch, nextMode, openPlan, type ModeSwitch, type OpenPlan } from "../core/chatPlan";
+import { rewindSupport, sameTool } from "../core/chatRewind";
 import type { ChatEntry, ChatItem } from "../core/chats";
 import type { Agent } from "../core/gateway/agents";
 import { newlineKeyLabel, sendKeyLabel, sendsOnEnter, type SendKey } from "../core/sendKey";
@@ -18,6 +19,7 @@ import { imageSource, itemShell, outputBlock, renderItem, toolParts, type ChatDi
 import { attachmentMenu, openFile, previewAttachment, setLinkContext } from "./chatLinks";
 import { choiceCategory, choiceName, modeLabel, optionLabel, type OptionLabel } from "./chatLabels";
 import { renderQueue } from "./chatQueue";
+import { dropForm, executeBar, formCard, modeButton, reviewView, type ReviewState } from "./chatReview";
 import { closeTaskPanel, openedTasks, placeTaskPanel, renderTaskStrip, subagentView, teamView, tickTaskPanel, tickTasks, workflowView } from "./chatTasks";
 import { $, askText, dropdown, h, keyed, toast } from "./dom";
 import { lucide, lucideButton } from "./lucideIcon";
@@ -45,7 +47,7 @@ const FILE_COUNT = 20;
 const FILE_BYTES = 100_000_000;
 
 const kindKey = (kind: Kind) => `${kind.agent}:${kind.cli ?? ""}`;
-const kindOf = (value: { agent: Agent; cli?: SessionCli }): Kind => ({ agent: value.agent, cli: value.agent === "cursor" ? (value.cli ?? "cursor") : undefined });
+const kindOf = (value: { agent: Agent; cli?: SessionCli }): Kind => ({ agent: value.agent, cli: value.agent === "cursor" ? "grok" : undefined });
 
 /** 当前打开的对话；空字符串是还没发出第一条消息的新对话。 */
 let selected = "";
@@ -78,6 +80,8 @@ let ticker: number | undefined;
 interface Frame {
   scroll: HTMLElement;
   messages: HTMLElement;
+  /** 消息末尾的提问表单和执行入口。 */
+  asks: HTMLElement;
   pending: HTMLElement;
   banner: HTMLElement;
   permissions: HTMLElement;
@@ -131,7 +135,7 @@ function currentKind(): Kind | undefined {
   if (picked) return picked;
   if (selected) return live ? kindOf(live) : lastUsed();
   const kinds = sessionKinds().map(kindOf);
-  const preferred = localStorage.getItem("chatAgent");
+  const preferred = localStorage.getItem("chatAgent")?.replace(/^cursor:.*/, "cursor:grok");
   return kinds.find((item) => kindKey(item) === preferred) ?? kinds[0];
 }
 
@@ -154,6 +158,14 @@ function turnDiffs(seq: number): ChatDiff[] {
 
 function blockView(block: Exclude<ChatView, { type: "item" }>, active: boolean, context: ActivityContext): HTMLElement {
   if (block.type === "activity") return activityView(block, active, context);
+  if (block.type === "review") {
+    const chat = context.chat ?? "";
+    return reviewView(block, reviewState(block.seq), context, {
+      decide: (id, optionId) => void window.cagemate.chats.permission(chat, id, optionId).catch(report),
+      execute: () => void executePlan({ seq: block.seq, at: block.item.at }),
+      revise: revisePlan,
+    });
+  }
   if (block.type === "team") return teamView(block, context);
   return block.type === "workflow" ? workflowView(block, context) : subagentView(block, context);
 }
@@ -176,22 +188,24 @@ function sync(): void {
     edit = undefined;
   }
   const canEdit = !!selected && !editBlocked();
+  plan = planNow(entries, running || !!edit);
   let previous: ChatItem | undefined;
   let next = frame.messages.firstChild;
   for (const block of blocks) {
     const key = `${block.type}:${block.seq}`;
     const item = block.type === "activity" ? block.entries[0]!.item : block.item;
     const before = previous;
-    const speaker = !before || before.type === "user" || before.agent !== item.agent || before.cli !== item.cli;
+    const speaker = !before || before.type === "user" || before.agent !== item.agent;
     const turnLive = running && block.seq >= turnStart;
     // 回合里的最后一组一直算进行中，步骤之间不来回切换。
     const active = block.type === "activity" && turnLive && (block === blocks.at(-1) || block.entries.some((entry) => isRunning(entry.item)));
     const parts: unknown[] = [cwd, speaker, turnLive, active];
     const editing = block.type === "item" && edit?.seq === block.seq ? edit : undefined;
-    const mayEdit = canEdit && !editing && block.type === "item" && block.item.type === "user" && !!rewindSupport(block.item);
+    const mayEdit = canEdit && !editing && block.type === "item" && block.item.type === "user" && !block.item.executed && !!rewindSupport(block.item);
     if (editing) parts.push(editing);
     else if (block.type !== "activity") parts.push(block.item, mayEdit);
     if (block.type === "workflow") parts.push(!!block.continued);
+    if (block.type === "review") parts.push(JSON.stringify(reviewState(block.seq)));
     if (block.type === "team") parts.push(...block.members.flatMap((member) => [member.seq, member.item]));
     if (block.type !== "item") parts.push(...block.entries.map((entry) => entry.item));
     if (block.type !== "item" && block.type !== "activity") {
@@ -264,6 +278,7 @@ function sync(): void {
     ticker = undefined;
   }
   if (edit) refreshEditor(edit);
+  renderAsks(frame.asks, cwd);
   if (stick) frame.scroll.scrollTop = frame.scroll.scrollHeight;
 }
 
@@ -385,6 +400,108 @@ async function submit(): Promise<void> {
   }
 }
 
+// ---- Agent / Plan 模式 ----
+
+interface PlanNow {
+  /** 回合结束后可以执行的计划。 */
+  open?: OpenPlan;
+  /** 最近一张计划卡片。 */
+  latest?: number;
+  resume?: string;
+}
+
+let plan: PlanNow = {};
+
+function modeNow(): { mode?: ModeSwitch; configure?: Configure } {
+  const kind = currentKind();
+  const config = setupFor(kind, live && kind && kindKey(kindOf(live)) === kindKey(kind) ? live : null);
+  return config ? { mode: modeSwitch(config.setup), configure: config.configure } : {};
+}
+
+function planNow(entries: ChatEntry[], held: boolean): PlanNow {
+  const latest = entries.findLast(({ item }) => item.type === "tool" && !item.parent && hasProposal(item.proposal))?.seq;
+  const found = held || !selected ? undefined : openPlan(entries);
+  const source = found && items.get(found.seq);
+  const kind = currentKind();
+  if (!found || !source || !kind || !sameTool(source, kind)) return { latest };
+  const { mode, configure } = modeNow();
+  // 只写在回复里的方案，用户自己离开 Plan 后就不再提示。
+  if (!mode || (!found.proposal && mode.current !== "plan")) return { latest };
+  const resume = mode.permissions.find((item) => item.value === mode.agent);
+  return { open: found, latest, resume: resume && choiceName(resume.name, "mode", resume.value) };
+}
+
+function reviewState(seq: number): ReviewState {
+  const review = live?.permissions.find((item) => item.plan?.seq === seq);
+  if (review?.plan) return { review: { id: review.id, choices: review.plan.choices } };
+  if (plan.open?.proposal && plan.open.seq === seq) return { open: true, resume: plan.resume, busy: sending };
+  return plan.latest !== undefined && seq < plan.latest ? { replaced: true } : {};
+}
+
+/** 交给给出这份计划的工具执行；输入框里没发出的内容留着。 */
+async function executePlan(target: { seq: number; at: number }): Promise<void> {
+  const conversation = current();
+  const kind = currentKind();
+  if (!conversation || !kind || sending) return;
+  const key = shownKey;
+  sending = true;
+  redraw();
+  try {
+    await window.cagemate.chats.send({ chainId: conversation.chainId, agent: kind.agent, cli: kind.cli, cwd: conversation.cwd, text: "", execute: target });
+    chosen.delete(key);
+    limited.delete(conversation.chainId);
+    if (frame && shownKey === key) frame.scroll.scrollTop = frame.scroll.scrollHeight;
+    await refresh();
+  } catch (err) {
+    toast((err as Error).message);
+  } finally {
+    sending = false;
+    redraw();
+  }
+}
+
+function revisePlan(): void {
+  if (!frame) return;
+  if (!live?.permissions.some((item) => item.plan)) {
+    const { mode, configure } = modeNow();
+    if (mode && mode.current !== "plan") configure?.(mode.id, "plan");
+  }
+  frame.input.focus();
+  frame.input.setSelectionRange(frame.input.value.length, frame.input.value.length);
+}
+
+function renderAsks(node: HTMLElement, cwd: string): void {
+  const chat = selected;
+  const forms = (live?.permissions ?? []).filter((item) => item.form);
+  const bar = plan.open && !plan.open.proposal ? plan.open : undefined;
+  keyed(node, [chat, forms.map((item) => item.id), bar && [bar.seq, bar.at, sending, plan.resume]], () => [
+    ...forms.map((item) =>
+      formCard(item.id, item.form!, item.from, cwd, (answers) => {
+        dropForm(item.id);
+        void window.cagemate.chats.answer(chat, item.id, answers).catch(report);
+      }),
+    ),
+    bar && executeBar(sending, plan.resume, { execute: () => void executePlan({ seq: bar.seq, at: bar.at }) }),
+  ]);
+}
+
+/** 回复中途换模式，各工具的表现不一，等这一轮结束再换。 */
+const modeBlocked = (): string | undefined => (live && live.status !== "ready" ? "回复结束后可以切换模式" : undefined);
+
+function modeField(config: { setup: ChatSetup; configure: Configure } | undefined, blocked: string | undefined, input: () => HTMLElement | undefined, shortcut: boolean): HTMLElement | undefined {
+  const mode = config && modeSwitch(config.setup);
+  if (!config || !mode) return undefined;
+  return modeButton(
+    mode,
+    (value) => {
+      config.configure(mode.id, value);
+      input()?.focus({ preventScroll: true });
+    },
+    blocked,
+    shortcut,
+  );
+}
+
 // ---- 修改已发出的消息 ----
 
 /** 现在不能修改消息的原因。 */
@@ -461,9 +578,10 @@ function refreshEditor(edit: ChatEdit): void {
   paintEditor(
     edit,
     {
-      key: [config?.setup.options, config?.loading, !!view],
+      key: [config?.setup.options, config?.setup.modes, config?.setup.resume, config?.loading, !!view],
       fields: () => [
         h("span", { class: "chat-edit-tool", textContent: toolName(kind.agent, kind.cli) }),
+        modeField(config, undefined, () => edit.view?.input, false),
         ...(config ? modelFields(config.setup, config.configure) : []),
         config?.loading && h("span", { class: "chat-setup-loading", title: "正在读取模型和配置" }, h("span", { class: "spinner" }), "读取模型…"),
       ],
@@ -563,7 +681,7 @@ async function compactContext(kind: Kind): Promise<void> {
 /** 工具在运行时用实时数据，否则用上一轮记下的。 */
 function contextControl(kind: Kind | undefined, view: ChatLive | null, busy: boolean): ContextControl | undefined {
   if (!kind || !selected) return undefined;
-  const record = view ? undefined : state.status?.chatSessions.find((item) => (item.chainId || item.id) === selected && kindKey(kindOf(item)) === kindKey(kind));
+  const record = view ? undefined : state.status?.chatSessions.find((item) => (item.chainId || item.id) === selected && `${item.agent}:${item.cli ?? ""}` === kindKey(kind));
   if (!view && !record?.nativeId) return undefined;
   const usage = view ? view.usage : record?.context?.usage;
   const command = view ? view.compact : record?.context ? record.context.compact : defaultCompact(kind.agent);
@@ -799,6 +917,17 @@ function onKey(event: KeyboardEvent): void {
       return;
     }
   }
+  if (event.key === "Tab" && event.shiftKey && !event.ctrlKey && !event.metaKey && !event.altKey) {
+    const { mode, configure } = modeNow();
+    if (mode && configure) {
+      event.preventDefault();
+      if (event.repeat) return;
+      const blocked = modeBlocked();
+      if (blocked) toast(blocked);
+      else configure(mode.id, nextMode(mode));
+      return;
+    }
+  }
   if (send) sendByKey(event);
 }
 
@@ -807,7 +936,8 @@ function onKey(event: KeyboardEvent): void {
 function build(): Frame {
   const messages = h("div", { class: "chat-messages" });
   const pending = h("div", { class: "chat-pending" });
-  const scroll = h("div", { class: "chat-scroll" }, messages, pending);
+  const asks = h("div", { class: "chat-asks" });
+  const scroll = h("div", { class: "chat-scroll" }, messages, pending, asks);
   const banner = h("div", { class: "chat-banner", hidden: true });
   const permissions = h("div", { class: "chat-permissions" });
   const slash = h("div", { class: "chat-slash", hidden: true });
@@ -868,7 +998,7 @@ function build(): Frame {
     if ((event.target as Element).closest(".task-panel")) openLink(event);
   });
   root.replaceChildren(scroll, banner, permissions, composer);
-  return { scroll, messages, pending, banner, permissions, queue, tasks, slash, images, input, toolbar };
+  return { scroll, messages, asks, pending, banner, permissions, queue, tasks, slash, images, input, toolbar };
 }
 
 /** 带名称的下拉：名称说明这一项管什么，悬停看解释。 */
@@ -896,16 +1026,30 @@ function settings(view: ChatSetup, configure: Configure): Setting[] {
   const byMode = view.options.some((option: ChatOption) => option.category === "mode");
   const choices = (option: ChatOption): [string, string][] =>
     option.choices.map((item): [string, string] => [item.value, choiceName(item.name, choiceCategory(option), item.value)]);
+  // 工作模式单独放在工具栏上；和权限合在一项里时，这里只留权限。
+  const mode = modeSwitch(view);
+  const permission: Setting[] =
+    mode && !mode.exclusive
+      ? [
+          {
+            label: mode.current === "plan" ? { label: modeLabel.label, hint: "退出 Plan 模式后，改文件、执行命令前是否需要你确认" } : modeLabel,
+            value: mode.agent,
+            choices: mode.permissions.map((item): [string, string] => [item.value, choiceName(item.name, "mode", item.value)]),
+            pick: (value: string) => configure(mode.current === "plan" ? RESUME : mode.id, value),
+          },
+        ]
+      : [];
   return [
+    ...permission,
     ...view.options
-      .filter((option) => !isModel(option))
+      .filter((option) => !isModel(option) && option.id !== mode?.id)
       .map((option) => ({
         label: optionLabel(option),
         value: option.value,
         choices: choices(option),
         pick: (value: string) => configure(option.id, value),
       })),
-    ...(view.modes && !byMode
+    ...(view.modes && !byMode && mode?.id !== MODE
       ? [
           {
             label: modeLabel,
@@ -930,6 +1074,7 @@ function modelFields(view: ChatSetup, configure: Configure): HTMLElement[] {
 }
 
 const MODE = "__mode";
+const RESUME = "__resume";
 const SETUP_RETRY_MS = 60_000;
 /** 工具没启动时显示的配置，按对话和工具分开。 */
 const setups = new Map<string, { setup?: ChatSetup; loading: boolean; at: number }>();
@@ -944,7 +1089,7 @@ function setupFor(kind: Kind | undefined, view: ChatLive | null): { setup: ChatS
   const key = `${selected || `draft:${cwd}`}|${kindKey(kind)}`;
   if (view && view.status !== "starting") {
     // 记下最新的，进程释放后接着显示。
-    if (!emptySetup(view)) setups.set(key, { setup: { modes: view.modes, options: view.options }, loading: false, at: Date.now() });
+    if (!emptySetup(view)) setups.set(key, { setup: { modes: view.modes, options: view.options, resume: view.resume }, loading: false, at: Date.now() });
     const { chainId } = view;
     return {
       setup: view,
@@ -1023,10 +1168,14 @@ function renderToolbar(target: Frame): void {
   const context = contextControl(kind, view, busy);
   const queueing = busy && (!!target.input.value.trim() || attachments.length > 0);
   const shortcut = sendKeyLabel(sendKey());
-  target.input.placeholder = `给 Agent 发消息，${shortcut} 发送，${newlineKeyLabel(sendKey())} 换行，可粘贴图片和文件`;
+  const reviewing = !!view?.permissions.some((item) => item.plan);
+  const mode = config && modeSwitch(config.setup)?.current;
+  const lead = reviewing || (plan.open?.proposal && mode === "plan") ? "写下对计划的修改意见" : mode === "plan" ? "说说要规划什么" : mode === "ask" ? "提个问题" : "给 Agent 发消息";
+  target.input.placeholder = `${lead}，${shortcut} 发送，${newlineKeyLabel(sendKey())} 换行，可粘贴图片和文件`;
+  target.input.closest(".chat-box")?.classList.toggle("planning", mode === "plan");
   keyed(
     target.toolbar,
-    [selected, kind && kindKey(kind), kinds.map(kindKey), busy, queueing, shortcut, sending, config && [config.setup.modes, config.setup.options, config.loading, view?.status === "starting", !!view], context && [context.usage, !!context.compact, context.compacting, context.blocked], account?.id, account?.loggedIn, account?.windows],
+    [selected, kind && kindKey(kind), kinds.map(kindKey), busy, queueing, reviewing, shortcut, sending, config && [config.setup.modes, config.setup.options, config.setup.resume, config.loading, view?.status === "starting", !!view], context && [context.usage, !!context.compact, context.compacting, context.blocked], account?.id, account?.loggedIn, account?.windows],
     () => {
       const agent = kind
         ? field(
@@ -1053,7 +1202,7 @@ function renderToolbar(target: Frame): void {
       action.classList.add("primary", "chat-round", "chat-send");
       if (busy) action.classList.add("stop");
       else action.disabled = sending;
-      const enqueue = queueing ? lucideButton(ArrowUp, `加入队列（${shortcut}）`, () => void submit()) : undefined;
+      const enqueue = queueing ? lucideButton(ArrowUp, `${reviewing ? "发送修改意见" : "加入队列"}（${shortcut}）`, () => void submit()) : undefined;
       if (enqueue) {
         enqueue.classList.add("primary", "chat-round", "chat-send");
         enqueue.disabled = sending;
@@ -1063,6 +1212,7 @@ function renderToolbar(target: Frame): void {
         attachButton,
         // 额度圆环和工具名并排成两个按钮，回复中不能换工具时仍可查看额度。
         kind ? h("span", { class: "chat-agent" }, agent, quotaMeter(account)) : agent,
+        modeField(config, modeBlocked(), () => target.input, true),
         ...(config ? modelFields(config.setup, config.configure) : []),
         config?.loading && h("span", { class: "chat-setup-loading", title: "正在读取模型和配置" }, h("span", { class: "spinner" }), "读取模型…"),
         settingsButton(options),
@@ -1168,7 +1318,9 @@ function redraw(): void {
   renderToolbar(target);
   renderBanner(target.banner);
   renderQueue(target.queue, selected, queues.get(selected), !!live && live.status !== "ready", queueActions);
-  keyed(target.permissions, [selected, live?.permissions.map((item) => item.id)], () => (live?.permissions ?? []).map(permissionCard));
+  // 计划确认和提问都在消息区里。
+  const permissions = (live?.permissions ?? []).filter((item) => !item.plan && !item.form);
+  keyed(target.permissions, [selected, permissions.map((item) => item.id)], () => permissions.map(permissionCard));
   placeTaskPanel();
   keyed(target.pending, [live?.status, live?.compacting, live?.permissions.length, !items.size, selected, loading], () => {
     if (live && live.status !== "ready" && !live.permissions.length) {

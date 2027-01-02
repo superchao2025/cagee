@@ -28,13 +28,11 @@
   --find-current: light-dark(#f0b429, #9a7300);
   --claude-soft: light-dark(#f6e3d8, #3f2c21);
   --claude-ink: light-dark(#9a4e23, #e08a63);
-  --cursor-soft: light-dark(#e0e6f5, #252e49);
-  --cursor-ink: light-dark(#3a4f8c, #8ea8f0);
-  --grok-soft: light-dark(#ece4f6, #322a4c);
+    --grok-soft: light-dark(#ece4f6, #322a4c);
   --grok-ink: light-dark(#5b3d8c, #b495e8);
   --codex-soft: light-dark(#dcefe4, #1f372a);
   --codex-ink: light-dark(#1f6b45, #5fc593);
-  --sidebar-width: 292px;
+  --sidebar-width: 256px;
   color-scheme: light dark;
   font: 13px/1.5 -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif;
   color: var(--ink);
@@ -349,7 +347,7 @@ nav {
   right: 4px;
   display: none;
   align-items: center;
-  gap: 1px;
+  gap: 0;
   padding: 1px;
   border-radius: 6px;
   background: var(--hover);
@@ -362,13 +360,13 @@ nav {
   display: inline-flex;
 }
 .project-tree .row:hover .label {
-  padding-right: 92px;
+  padding-right: 80px;
 }
 .project-tree .row.folder:hover .label {
-  padding-right: 52px;
+  padding-right: 40px;
 }
 .project-tree .row .icon-button {
-  width: 22px;
+  width: 20px;
   height: 22px;
   align-items: center;
   justify-content: center;
@@ -444,8 +442,8 @@ nav {
   color: var(--claude-ink);
 }
 .tag.cursor {
-  background: var(--cursor-soft);
-  color: var(--cursor-ink);
+  background: var(--grok-soft);
+  color: var(--grok-ink);
 }
 .tag.grok {
   background: var(--grok-soft);
@@ -791,8 +789,8 @@ pre {
 }
 .acct-group.cursor,
 .acct-glyph.cursor {
-  --tool-soft: var(--cursor-soft);
-  --tool-ink: var(--cursor-ink);
+  --tool-soft: var(--grok-soft);
+  --tool-ink: var(--grok-ink);
 }
 .acct-group.codex,
 .acct-glyph.codex {
@@ -1782,6 +1780,10 @@ pre {
 .status-entry.active {
   background: var(--selected);
 }
+.status-entry .meta {
+  flex: none;
+  white-space: nowrap;
+}
 .status-entry .label {
   flex: 1;
   overflow: hidden;
@@ -1806,6 +1808,8 @@ pre {
 .status-popover {
   position: fixed;
   z-index: 20;
+  /* 比侧栏宽一些，出口地址和时区不用折成好几行。 */
+  width: 276px;
   display: flex;
   flex-direction: column;
   gap: 10px;

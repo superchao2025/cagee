@@ -88,7 +88,7 @@ export class AccountStore {
   }
 
   add(agent: Agent, name: string): Account {
-    if (!isAgent(agent)) throw new Error("账号类型必须是 claude、cursor 或 codex");
+    if (!isAgent(agent)) throw new Error("账号类型必须是 claude、grok 或 codex");
     const trimmed = name.trim();
     if (!trimmed || trimmed.length > 40) throw new Error("账号名称应为 1-40 个字符");
     return this.change((db) => {

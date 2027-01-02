@@ -2,8 +2,8 @@ import fs from "node:fs";
 import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { configPatch, takeOption } from "../src/cli/index";
-import { exhausted, linkShared, parseClaudeUsage, parseCodexUsage, parseCursorUsage, parseGrokUsage, trustClaudeProject } from "../src/guest/common";
-import { findCursorCliBinary, findGrokCliBinary, isGrokCli, pinCliLinks, prepareCursorEnv, resolveCursorLaunch } from "../src/guest/cursorCli";
+import { exhausted, linkShared, parseClaudeUsage, parseCodexUsage, parseGrokIdentity, parseGrokUsage, trustClaudeProject } from "../src/guest/common";
+import { findGrokCliBinary, grokStore, hasGrokSession, isGrokCli, pinCliLinks, prepareGrok } from "../src/guest/cursorCli";
 import { applyHook } from "../src/guest/hook";
 import { QUOTA_RESUME_PROMPT } from "../src/guest/common";
 import {
@@ -13,11 +13,12 @@ import {
   CURSOR_LIMIT,
   codexOmitsAddDirOnResume,
   commandUsesCodexResume,
-  commandUsesCursorResume,
+  createMissingSession,
   filterResumeArgs,
-  grokOmitsAddDirOnResume,
+  grokLoginUrl,
   prepareRunFifo,
   stripAddDir,
+  trustGrokFolder,
   withDependencyDirs,
 } from "../src/guest/run";
 import { oscClipboardText } from "../src/main/oscClipboard";
@@ -30,7 +31,7 @@ import { tempDir } from "./helpers";
 describe("会话监督", () => {
   it("新会话注入会话 ID，子命令与续接参数原样透传", () => {
     expect(buildCommand("claude", "s1", false, ["fix it"])).toEqual(["claude", "--session-id", "s1", "fix it"]);
-    expect(buildCommand("cursor", "s1", false, [])).toEqual(["agent", "--resume", "s1"]);
+    expect(buildCommand("cursor", "s1", false, [])).toEqual(["grok", "--session-id", "s1"]);
     expect(buildCommand("codex", "s1", false, ["fix it"])).toEqual(["codex", "fix it"]);
     expect(buildCommand("codex", "s1", true, ["--model", "x"], false, undefined, "native-1")).toEqual([
       "codex", "--model", "x", "resume", "native-1",
@@ -197,75 +198,72 @@ describe("会话监督", () => {
     ]);
   });
 
-  it("识别 Grok Build，并在切换后找回原来的 Cursor CLI", () => {
+  it("识别 Grok CLI", () => {
     expect(isGrokCli("grok 2.0.25 (d45bc0d81417, public 1.0.116) [unified]")).toBe(true);
     expect(isGrokCli("2026.12.23-045d656")).toBe(false);
     expect(isGrokCli("", "/home/cage/.grok/bin/agent-host")).toBe(true);
-    const home = tempDir("cursor-cli-");
-    const previous = path.join(home, "cursor-agent");
-    fs.writeFileSync(previous, "#!/bin/sh\necho 2026.12.23-045d656\n", { mode: 0o755 });
-    const config = path.join(home, "cursor-config");
-    fs.mkdirSync(config, { recursive: true });
-    fs.writeFileSync(path.join(config, "grok-switch.json"), JSON.stringify({ state: "active", previous: { cursorAgentTarget: previous } }));
-    expect(findCursorCliBinary(home, { PATH: "" }, config)).toBe(previous);
   });
 
-  it("沿用 Cursor CLI 时阻止它在终端里转交给 Grok", () => {
-    const env: NodeJS.ProcessEnv = {};
-    prepareCursorEnv(env, "a1", "cursor");
-    expect(env).toEqual({ CURSOR_AGENT_GROK_HANDOFF: "1" });
-  });
+  const install = (file: string, version: string) => {
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, `#!/bin/sh\necho ${version}\n`, { mode: 0o755 });
+    return file;
+  };
 
-  it("Cursor 与 Grok 同时安装时按会话指定的 CLI 启动，互不回退", () => {
-    const home = tempDir("dual-cli-");
-    const cursor = path.join(home, ".local", "share", "cursor-agent", "versions", "2026.12.23-045d656", "cursor-agent");
-    const grok = path.join(home, ".grok", "bin", "agent-host");
-    fs.mkdirSync(path.dirname(cursor), { recursive: true });
-    fs.mkdirSync(path.dirname(grok), { recursive: true });
-    fs.writeFileSync(cursor, "#!/bin/sh\necho 2026.12.23-045d656\n", { mode: 0o755 });
-    fs.writeFileSync(grok, "#!/bin/sh\necho grok 2.0.25\n", { mode: 0o755 });
-    fs.mkdirSync(path.join(home, ".local", "bin"), { recursive: true });
-    fs.symlinkSync(grok, path.join(home, ".local", "bin", "agent"));
-    const env = { PATH: path.join(home, ".local", "bin") };
-    pinCliLinks(home, env);
-    expect(fs.realpathSync(path.join(home, ".local", "bin", "agent"))).toBe(fs.realpathSync(cursor));
-    expect(fs.realpathSync(path.join(home, ".local", "bin", "grok"))).toBe(fs.realpathSync(grok));
-    expect(fs.realpathSync(findCursorCliBinary(home, env))).toBe(fs.realpathSync(cursor));
-    expect(findGrokCliBinary(home, env)).toBe(fs.realpathSync(grok));
-    expect(fs.realpathSync(resolveCursorLaunch(env, home, "cursor").binary)).toBe(fs.realpathSync(cursor));
-    expect(resolveCursorLaunch(env, home, "cursor").dialect).toBe("cursor");
-    expect(resolveCursorLaunch(env, home, "grok")).toEqual({ binary: fs.realpathSync(grok), dialect: "grok" });
-  });
-
-  it("指定 Cursor 会话时，即使只剩 Grok 也不改去启动 Grok", () => {
+  it("只装了旧版 Cursor CLI 时提示安装 Grok", () => {
     const home = tempDir("cursor-only-");
-    const grok = path.join(home, ".grok", "bin", "agent-host");
-    fs.mkdirSync(path.dirname(grok), { recursive: true });
-    fs.writeFileSync(grok, "#!/bin/sh\necho grok 2.0.25\n", { mode: 0o755 });
+    const cursor = install(path.join(home, ".local", "share", "cursor-agent", "cursor-agent"), "2026.12.23-045d656");
     fs.mkdirSync(path.join(home, ".local", "bin"), { recursive: true });
-    fs.symlinkSync(grok, path.join(home, ".local", "bin", "agent"));
-    expect(() => resolveCursorLaunch({ PATH: path.join(home, ".local", "bin") }, home, "cursor")).toThrow(/Cursor CLI/);
+    fs.symlinkSync(cursor, path.join(home, ".local", "bin", "agent"));
+    expect(pinCliLinks(home, { PATH: "" })).toBe("");
+    expect(() => prepareGrok({ PATH: "" }, "a1", home)).toThrow(/Grok CLI/);
   });
 
-  it("Grok 新建会话用 --session-id，续接时去掉 --add-dir", () => {
-    expect(buildCommand("cursor", "s1", false, [], false, undefined, "", false, "grok")).toEqual(["agent", "--session-id", "s1"]);
-    expect(buildCommand("cursor", "", false, [], true, undefined, "", false, "grok")).toEqual(["agent", "login", "--oauth"]);
-    expect(buildCommand("cursor", "s1", true, ["--model", "x", "--add-dir", "/dep"], false, undefined, "", false, "grok")).toEqual([
-      "agent",
-      "--model",
-      "x",
-      "--resume",
-      "s1",
-    ]);
-    const resume = withDependencyDirs(["agent", "--resume", "s1"], ["/Users/me/.m2/repository"]);
-    expect(commandUsesCursorResume(resume)).toBe(true);
-    expect(commandUsesCursorResume(["agent", "--session-id", "s1"])).toBe(false);
-    expect(grokOmitsAddDirOnResume(resume, "grok")).toBe(true);
-    expect(grokOmitsAddDirOnResume(resume, "cursor")).toBe(false);
-    expect(stripAddDir(resume)).toEqual(["agent", "--resume", "s1"]);
-    expect(parseGrokUsage({ usedPercent: 12, resetsAt: "2026-12-27T00:00:00.000Z" })).toEqual([
-      { name: "plan", used: 12, resetsAt: "2026-12-27T00:00:00.000Z" },
-    ]);
+  it("原来的 agent 命令都指向 Grok，凭据按账号隔离、会话共享", () => {
+    const previous = process.env.HOME;
+    const home = (process.env.HOME = tempDir("grok-cli-"));
+    try {
+      const cursor = install(path.join(home, ".local", "share", "cursor-agent", "cursor-agent"), "2026.12.23-045d656");
+      const grok = fs.realpathSync(install(path.join(home, ".grok", "bin", "agent-host"), "grok 2.0.25"));
+      const bin = path.join(home, ".local", "bin");
+      fs.mkdirSync(bin, { recursive: true });
+      fs.symlinkSync(cursor, path.join(bin, "agent"));
+      const first: NodeJS.ProcessEnv = { PATH: bin, XAI_API_KEY: "leak" };
+      const second: NodeJS.ProcessEnv = { PATH: bin };
+      expect(prepareGrok(first, "a1", home)).toBe(grok);
+      prepareGrok(second, "a2", home);
+      expect(findGrokCliBinary(home, first)).toBe(grok);
+      for (const name of ["grok", "agent", "cursor-agent"]) expect(fs.realpathSync(path.join(bin, name))).toBe(grok);
+      expect(first.GROK_HOME).not.toBe(second.GROK_HOME);
+      expect(first.XAI_API_KEY).toBeUndefined();
+      expect(fs.realpathSync(path.join(second.GROK_HOME!, "agent-host"))).toBe(fs.realpathSync(grokStore()));
+
+      expect(hasGrokSession(second, "s1")).toBe(false);
+      fs.mkdirSync(path.join(first.GROK_HOME!, "agent-host", "sessions", "s1"), { recursive: true });
+      expect(hasGrokSession(second, "s1")).toBe(true);
+      fs.mkdirSync(path.join(home, ".cage", "shared", "cursor", "chats", "hash", "old"), { recursive: true });
+      expect(hasGrokSession(second, "old")).toBe(true);
+    } finally {
+      process.env.HOME = previous;
+    }
+  });
+
+  it("Grok 续接保留模型和推理强度，没保存过的会话用同一 ID 新建", () => {
+    const resume = buildCommand("cursor", "s1", true, ["--model", "x", "--effort", "high", "--sandbox", "off", "--add-dir", "/dep", "提示"]);
+    expect(resume).toEqual(["grok", "--model", "x", "--effort", "high", "--resume", "s1"]);
+    expect(createMissingSession(resume, "s1", () => true)).toEqual(resume);
+    expect(createMissingSession(resume, "s1", () => false)).toContain("--session-id");
+    expect(createMissingSession(["grok", "--resume", "other"], "s1", () => false)).toEqual(["grok", "--resume", "other"]);
+    expect(trustGrokFolder(["grok", "--session-id", "s1"])).toEqual(["grok", "--trust", "--session-id", "s1"]);
+    expect(trustGrokFolder(buildCommand("cursor", "s1", false, ["models"]))).toEqual(["grok", "models"]);
+    expect(trustGrokFolder(["grok", "--version"])).toEqual(["grok", "--version"]);
+  });
+
+  it("从 Grok 登录输出里取完整的链接", () => {
+    expect(grokLoginUrl("Open this URL in a browser to sign in:\n\n  https://cursor.com/loginDeepControl?a=1")).toBe("");
+    expect(grokLoginUrl("Open this URL in a browser to sign in:\n\n  https://cursor.com/loginDeepControl?a=1\n")).toBe(
+      "https://cursor.com/loginDeepControl?a=1",
+    );
   });
 
   it("预先信任依赖目录，避免启动时再确认 --add-dir", () => {
@@ -287,7 +285,7 @@ describe("会话监督", () => {
 
   it("登录走官方登录命令", () => {
     expect(buildCommand("claude", "", false, [], true)).toEqual(["claude", "auth", "login", "--claudeai"]);
-    expect(buildCommand("cursor", "", false, [], true)).toEqual(["agent", "login"]);
+    expect(buildCommand("cursor", "", false, [], true)).toEqual(["grok", "login"]);
     expect(buildCommand("codex", "", false, [], true)).toEqual(["codex", "login"]);
   });
 
@@ -406,21 +404,15 @@ describe("额度", () => {
     expect(parseClaudeUsage({ rate_limits: { five_hour: { utilization: 42, resets_at: "x" } } })).toEqual([
       { name: "5h", used: 42, resetsAt: "x" },
     ]);
-    expect(parseCursorUsage({ planUsage: { includedSpend: 50, limit: 200 } })[0].used).toBe(25);
-    expect(parseCursorUsage({})).toEqual([]);
-    expect(
-      parseCursorUsage({
-        billingCycleEnd: "1798008636000",
-        planUsage: { autoPercentUsed: 8.2, apiPercentUsed: "46.4", totalPercentUsed: 17.3 },
-      }),
-    ).toEqual([
-      { name: "auto", used: 8.2, resetsAt: "2026-12-23T06:50:36.000Z" },
-      { name: "api", used: 46.4, resetsAt: "2026-12-23T06:50:36.000Z" },
+    expect(parseGrokIdentity({ status: "unauthenticated", isAuthenticated: false })).toBeNull();
+    expect(parseGrokIdentity({ isAuthenticated: true, userInfo: { email: "A@b.c", userId: 42 } })).toEqual({ identity: "grok:42", email: "a@b.c" });
+    expect(parseGrokUsage({ usedPercent: 12, resetsAt: "2026-12-27T00:00:00.000Z" })).toEqual([
+      { name: "cycle", used: 12, resetsAt: "2026-12-27T00:00:00.000Z" },
     ]);
-    expect(parseCursorUsage({ planUsage: { apiPercentUsed: 12 }, billingCycleEnd: "2026-12-27T08:50:36.000Z" })).toEqual([
-      { name: "auto", used: 0, resetsAt: "2026-12-27T08:50:36.000Z" },
-      { name: "api", used: 12, resetsAt: "2026-12-27T08:50:36.000Z" },
+    expect(parseGrokUsage({ payAsYouGo: { usedPercent: 90 }, plan: { period: "weekly", usedPercent: 30, resetsAtMs: 1798008636000 } })).toEqual([
+      { name: "7d", used: 30, resetsAt: "2026-12-23T06:50:36.000Z" },
     ]);
+    expect(parseGrokUsage({ status: "unavailable" })).toEqual([]);
     expect(
       parseCodexUsage({
         rateLimits: {
@@ -460,6 +452,8 @@ describe("命令行", () => {
     expect(configPatch(["exit", "static"]).exitRule).toMatchObject({ mode: "static", scope: "any" });
     expect(configPatch(["ports", "off"])).toEqual({ forwardPorts: false });
     expect(configPatch(["env-agent", "cursor"])).toEqual({ envAgent: "cursor" });
+    expect(configPatch(["env-agent", "grok"])).toEqual({ envAgent: "cursor" });
+    expect(configPatch(["handoff", "grok,claude,codex"])).toEqual({ handoffOrder: ["cursor", "claude", "codex"] });
     expect(configPatch(["env-agent", "claude", "haiku"])).toEqual({ envAgent: "claude", envModel: "haiku" });
     expect(() => configPatch(["env-agent", "claude", "--yolo"])).toThrow(/模型名无效/);
     expect(configPatch(["handoff", "cursor,claude,codex"])).toEqual({ handoffOrder: ["cursor", "claude", "codex"] });

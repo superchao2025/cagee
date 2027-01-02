@@ -2,7 +2,7 @@
 import { execFile, spawn } from "node:child_process";
 import { promisify } from "node:util";
 import { prepareEnv, type Agent } from "./common";
-import { prepareCursorEnv, resolveCursorLaunch } from "./cursorCli";
+import { prepareGrok } from "./cursorCli";
 
 const execFileAsync = promisify(execFile);
 const LIST_TIMEOUT_MS = 30_000;
@@ -21,15 +21,13 @@ const option = (id: string, name: string): ModelOption | undefined => {
   return { id: value, name: (name || value).trim() || value };
 };
 
-/** Cursor / Grok：`id - 显示名`，可带 (default) / (current)。 */
-export function parseCursorModels(text: string): ModelOption[] {
+/** Grok：`Available models:` 下面每行一个 `  - id`，默认项是 `  * id (default)`。 */
+export function parseGrokModels(text: string): ModelOption[] {
   const models: ModelOption[] = [];
   const seen = new Set<string>();
   for (const raw of text.split("\n")) {
-    const line = raw.replace(/\u200b/g, "").trim();
-    const match = /^(\S+)\s+-\s+(.+)$/.exec(line);
-    if (!match) continue;
-    const item = option(match[1]!, match[2]!.replace(/\s+\((?:default|current)\)\s*$/i, ""));
+    const match = /^[*-]\s+(\S+)(?:\s+\([^)]*\))*$/.exec(raw.replace(/\u200b/g, "").trim());
+    const item = match ? option(match[1]!, match[1]!) : undefined;
     if (!item || seen.has(item.id)) continue;
     seen.add(item.id);
     models.push(item);
@@ -130,12 +128,9 @@ function listClaude(env: NodeJS.ProcessEnv): Promise<ModelOption[]> {
   });
 }
 
-async function listCursor(env: NodeJS.ProcessEnv, account: string): Promise<ModelOption[]> {
-  const launch = resolveCursorLaunch(env, undefined, "cursor");
-  env.CAGE_CURSOR_BIN = launch.binary;
-  prepareCursorEnv(env, account, "cursor");
-  const models = parseCursorModels(await run(launch.binary, ["models"], env));
-  if (!models.length) throw new Error("Cursor CLI 没有返回可用模型");
+async function listGrok(env: NodeJS.ProcessEnv, account: string): Promise<ModelOption[]> {
+  const models = parseGrokModels(await run(prepareGrok(env, account), ["models"], env));
+  if (!models.length) throw new Error("Grok CLI 没有返回可用模型");
   return models;
 }
 
@@ -159,7 +154,7 @@ export async function listModels(agent: Agent, account: string): Promise<ModelOp
     if (!models.length) throw new Error("Claude CLI 没有返回可用模型");
     return models;
   }
-  if (agent === "cursor") return listCursor(env, account);
+  if (agent === "cursor") return listGrok(env, account);
   return listCodex(env);
 }
 

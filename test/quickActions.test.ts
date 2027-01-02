@@ -49,7 +49,8 @@ describe("快捷操作的启动参数", () => {
     for (const agent of AGENTS) {
       const flags = actionFlags("commit", agent, defaultQuickTask());
       const command = buildCommand(agent, "id-1", true, [...flags, prompt], false, undefined, "native-1");
-      for (const flag of flags) expect(command).toContain(flag);
+      // Grok 续接时沿用创建会话时的沙箱。
+      for (const flag of flags.filter((item) => agent !== "cursor" || !["--sandbox", "off"].includes(item))) expect(command).toContain(flag);
       expect(command).not.toContain(prompt);
     }
   });

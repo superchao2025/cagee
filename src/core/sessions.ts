@@ -17,7 +17,7 @@ export function isSessionCli(value: string): value is SessionCli {
 export interface SessionRecord {
   id: string;
   agent: Agent;
-  /** Cursor 会话实际启动的 CLI；缺省为 Cursor CLI。 */
+  /** 现在新建的一律是 grok；cursor 或缺省表示旧版 Cursor CLI 留下的记录。 */
   cli?: SessionCli;
   cwd: string;
   title: string;

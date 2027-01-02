@@ -13,6 +13,11 @@ for f in tun-up.sh setup-software.sh setup-disk.sh setup-swap.sh pin-cli.sh; do
   install -m 755 "$src/$f" "$lib/$f"
 done
 bash "$lib/setup-disk.sh"
+# 以前只装过 Cursor CLI 的虚拟机，联网后补装 Grok CLI。
+if [ -e /var/lib/cage/installed-cursor ]; then
+  sudo -u cage -H bash "$lib/pin-cli.sh" || true
+  [ -x /home/cage/.local/bin/grok ] || rm -f /var/lib/cage/installed-cursor
+fi
 install -m 755 "$src/hev-socks5-tunnel" "$lib/hev-socks5-tunnel"
 install -m 755 "$src/cage-open" /usr/local/bin/cage-open
 install -m 755 "$src/cage-keep-tab" /usr/local/bin/cage-keep-tab

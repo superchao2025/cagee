@@ -175,7 +175,7 @@ export function normalizeQuickTask(saved: unknown): QuickTaskSetting {
 const PERMISSION_FLAGS: Record<Agent, string[]> = {
   claude: ["--allowedTools=Bash,Read,Grep,Glob,Write,Edit"],
   codex: ["--dangerously-bypass-approvals-and-sandbox"],
-  cursor: ["--force", "--sandbox", "disabled"],
+  cursor: ["--always-approve", "--sandbox", "off"],
 };
 
 /** 每个动作固定复用的脚本，相对项目目录；子目录里的应用各用各的。 */
@@ -300,10 +300,10 @@ function startPrompt(hostBuild: boolean): string {
     "4. 已经在运行的服务不要重复启动。端口被别的程序占用时用启动参数或环境变量换一个端口，前端代理跟着改，不要结束占用端口的程序。缺少依赖时按项目说明安装。",
     "5. 在虚拟机里还是在 Mac 上启动，遵循当前环境说明。虚拟机里的服务用 setsid nohup <命令> > <日志文件> 2>&1 < /dev/null & 放到后台，日志写到 ~/.cage/logs/ 下，不要写进项目目录。",
     "6. 启动后检查进程、端口和日志，任何一个服务没起来就打印它的名字和日志末尾，并返回非 0。",
-    "7. 最后打印每个服务的状态、访问地址、日志位置和停止方法。",
+    "7. 最后打印每个服务的状态、访问地址、日志位置和停止方法。虚拟机里的服务用虚拟机内的原始端口，不要换算成映射到 Mac 的端口。",
     ...resolveRules("要删除或清空数据（数据库、数据卷等），或结束不是本次启动的程序"),
     "项目代码导致启动失败时，做最小的修改让它通过，不要提交 git，汇报里列出改了哪些文件和原因。",
-    "全部启动后向我汇报脚本打印的结果和解决过的问题。",
+    "全部启动后向我汇报脚本打印的结果和解决过的问题。已有脚本打印的若是映射到 Mac 的端口，汇报时改回虚拟机内的原始端口。",
   ].join("\n");
 }
 

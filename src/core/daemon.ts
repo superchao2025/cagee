@@ -46,7 +46,7 @@ import { CONFIG_CONFLICT } from "./configRevision";
 import { documentRevision, readDocument, transaction, writeDocument } from "./db";
 import { Gate, HOLD_MS } from "./gateway/gate";
 import { probeableHostAddresses, watchHostNetwork } from "./gateway/hostnet";
-import { AGENTS, isAgent, type Agent } from "./gateway/policy";
+import { AGENTS, agentSlug, isAgent, type Agent } from "./gateway/policy";
 import { HostBridge, type BridgeInfo } from "./hostBridge";
 import { hostEnv, resetHostEnv } from "./hostBridge/build";
 import { listenGateway } from "./gateway/socks";
@@ -215,7 +215,7 @@ export interface SessionRequest {
   from?: string;
   /** 命令行发起的会话在守护进程看来始终算忙，重启前要等它结束。 */
   owner?: "desktop" | "cli";
-  /** Cursor 会话启动 Cursor CLI 或 Grok；缺省为 Cursor CLI。 */
+  /** 旧版调用方还会传；现在一律启动 Grok。 */
   cli?: SessionCli;
   /** 项目快捷按钮：新建会话时带内置指令。 */
   action?: QuickAction;
@@ -1066,7 +1066,7 @@ export class Daemon extends EventEmitter {
       if (token !== this.installToken || this.gate.mode !== "open" || !this.vm.running) return;
       if (!this.hasAccount(name)) {
         this.setInstall(name, { state: "skipped", message: "没有账号，暂不安装", progress: null });
-        this.log(`跳过安装 ${name}：没有账号`);
+        this.log(`跳过安装 ${agentSlug(name)}：没有账号`);
         continue;
       }
       if (this.targets?.[name]?.state !== "passed" || this.targets[name]?.skipped) {
@@ -1075,10 +1075,10 @@ export class Daemon extends EventEmitter {
           message: `目标域名未通过，暂不安装（${this.targets?.[name]?.detail ?? "尚未检查"}）`,
           progress: null,
         });
-        this.log(`跳过安装 ${name}：目标域名未通过（${this.targets?.[name]?.detail ?? "尚未检查"}）`);
+        this.log(`跳过安装 ${agentSlug(name)}：目标域名未通过（${this.targets?.[name]?.detail ?? "尚未检查"}）`);
         continue;
       }
-      this.setInstall(name, { state: "installing", message: `正在安装 ${name}`, progress: 0 });
+      this.setInstall(name, { state: "installing", message: `正在安装 ${agentSlug(name)}`, progress: 0 });
       try {
         await this.vm.installComponent(name, (update) => {
           if (token === this.installToken) this.onInstallProgress(name, update);
@@ -1090,7 +1090,7 @@ export class Daemon extends EventEmitter {
       } catch (err) {
         if (token !== this.installToken) return;
         this.setInstall(name, { state: "failed", message: (err as Error).message, progress: null });
-        this.log(`安装 ${name} 失败，稍后重试：${(err as Error).message}`);
+        this.log(`安装 ${agentSlug(name)} 失败，稍后重试：${(err as Error).message}`);
       }
     }
   }
@@ -1117,7 +1117,8 @@ export class Daemon extends EventEmitter {
         this.setPhase("ready", this.readyMessage());
         this.schedule(this.nextRecheckDelay(), "recheck");
         void this.restoreClaudeIfReplaced();
-        void this.ensureCliCoexist();
+        // 有账号且还没装时交给 installTools，避免同时装两份。
+        if (!(this.installed.cursor === false && this.hasAccount("cursor"))) void this.ensureGrokCli();
         this.installTools();
         return;
       }
@@ -1540,10 +1541,10 @@ export class Daemon extends EventEmitter {
   }
 
   private requireOpen(agent: Agent): void {
-    if (!isAgent(agent)) throw new Error("只支持 claude、cursor 或 codex");
+    if (!isAgent(agent)) throw new Error("只支持 claude、grok 或 codex");
     this.gate.expireIfNeeded();
     if (this.gate.mode !== "open") throw new Error(`网络未放行，拒绝启动：${this.message}`);
-    if (this.installed[agent] === false) throw new Error(`虚拟机内尚未安装 ${agent}，请运行 cagemate up`);
+    if (this.installed[agent] === false) throw new Error(`虚拟机内尚未安装 ${agentSlug(agent)}，请运行 cagemate up`);
     if (this.agentBlocked(agent)) {
       throw new Error(`${AGENT_LABEL[agent]} 当前受限：${this.targets?.[agent]?.detail ?? "目标域名尚未检查"}`);
     }
@@ -1570,7 +1571,7 @@ export class Daemon extends EventEmitter {
     await this.refreshInstalled().catch(() => undefined);
     if (this.installed[agent] !== false) return;
     if (this.targets?.[agent]?.state !== "passed" || this.targets[agent]?.skipped) return;
-    this.setInstall(agent, { state: "installing", message: `正在安装 ${agent}`, progress: 0 });
+    this.setInstall(agent, { state: "installing", message: `正在安装 ${agentSlug(agent)}`, progress: 0 });
     try {
       await this.vm.installComponent(agent, (update) => this.onInstallProgress(agent, update));
       await this.refreshInstalled();
@@ -1578,7 +1579,7 @@ export class Daemon extends EventEmitter {
       else this.setInstall(agent, { state: "failed", message: "安装结束但未检测到组件", progress: null });
     } catch (err) {
       this.setInstall(agent, { state: "failed", message: (err as Error).message, progress: null });
-      this.log(`安装 ${agent} 失败，稍后重试：${(err as Error).message}`);
+      this.log(`安装 ${agentSlug(agent)} 失败，稍后重试：${(err as Error).message}`);
     }
   }
 
@@ -1597,7 +1598,7 @@ export class Daemon extends EventEmitter {
   }
 
   async addAccount(agent: Agent, name: string): Promise<Account> {
-    if (!isAgent(agent)) throw new Error("账号类型必须是 claude、cursor 或 codex");
+    if (!isAgent(agent)) throw new Error("账号类型必须是 claude、grok 或 codex");
     const first = !this.hasAccount(agent);
     const account = this.accounts.add(agent, name);
     this.emit("status");
@@ -1631,10 +1632,8 @@ export class Daemon extends EventEmitter {
     return `cd ${quote(cwd)} && exec ${prefix}${LIB}/node ${LIB}/run.js ${args.map(quote).join(" ")}`;
   }
 
-  private sessionCli(request: SessionRequest, record?: SessionRecord): SessionCli | undefined {
-    if (request.agent !== "cursor") return undefined;
-    if (record?.cli === "grok" || request.cli === "grok") return "grok";
-    return "cursor";
+  private sessionCli(request: Pick<SessionRequest, "agent">): SessionCli | undefined {
+    return request.agent === "cursor" ? "grok" : undefined;
   }
 
   private catchupId(record: SessionRecord): string {
@@ -1645,7 +1644,7 @@ export class Daemon extends EventEmitter {
     const runId = randomUUID();
     const { handoff } = options;
     const record = this.sessions.get(options.sessionId);
-    const cli = this.sessionCli(request, record);
+    const cli = this.sessionCli(request);
     const args = record?.action
       ? [...actionFlags(record.action, record.agent, this.config.quickTasks), ...request.args]
       : record?.mcpInstall
@@ -1791,8 +1790,8 @@ export class Daemon extends EventEmitter {
     return real;
   }
 
-  /** 把 agent 钉回 Cursor CLI，并在缺少 Grok 时补装，保证两种 CLI 同时可用。 */
-  private async ensureCliCoexist(): Promise<void> {
+  /** 缺少 Grok CLI 时补装，并让原来的 agent 命令也指向它。 */
+  private async ensureGrokCli(): Promise<void> {
     try {
       await this.exec(
         [
@@ -1805,7 +1804,7 @@ export class Daemon extends EventEmitter {
         { timeoutMs: 180_000 },
       );
     } catch (err) {
-      this.log(`检查 Cursor / Grok CLI 失败：${(err as Error).message}`);
+      this.log(`检查 Grok CLI 失败：${(err as Error).message}`);
     }
   }
 
@@ -1874,8 +1873,8 @@ export class Daemon extends EventEmitter {
   }
 
   private async launchSession(request: SessionRequest, resuming?: SessionRecord, origin?: SessionRecord): Promise<Run> {
-    if (request.cli && !isSessionCli(request.cli)) throw new Error("只支持 cursor 或 grok");
-    if (request.cli === "grok" && request.agent !== "cursor") throw new Error("Grok 会话使用 Cursor 账号");
+    if (request.cli && !isSessionCli(request.cli)) throw new Error("命令行类型无效");
+    if (request.cli === "grok" && request.agent !== "cursor") throw new Error("Grok 会话需要使用 Grok 账号");
     if (request.action && !isQuickAction(request.action)) throw new Error("快捷操作无效");
     if (isDeployAction(request.action) && !this.config.hostBridge.hostBuild) throw new Error("部署需要先开启“在 Mac 上编译和安装”");
     if (request.mcpInstall !== undefined) {
@@ -1890,7 +1889,7 @@ export class Daemon extends EventEmitter {
     await this.serial(() => this.syncAccountTargets());
     this.requireOpen(request.agent);
     if (request.agent === "claude") await this.restoreClaudeIfReplaced();
-    if (request.agent === "cursor") await this.ensureCliCoexist();
+    if (request.agent === "cursor") await this.ensureGrokCli();
     let source: SessionRecord | undefined;
     if (request.from) {
       source = this.sessions.get(request.from);
@@ -1902,7 +1901,6 @@ export class Daemon extends EventEmitter {
     const cwd = this.mountedCwd(source?.cwd ?? (request.mcpInstall !== undefined ? GENERAL_AGENT_DIR : request.cwd));
     if (request.resume) {
       const existing = this.sessions.get(request.resume);
-      if (existing?.cli === "grok") request = { ...request, cli: "grok" };
       // Codex 续接要先找到真实 ID。放在选账号之前，选定账号后就不再等待。
       if (existing && existing.agent === request.agent) await this.ensureCodexNative(existing);
       if (resuming) this.stillWanted(resuming);
@@ -1910,8 +1908,8 @@ export class Daemon extends EventEmitter {
     let account: Account | undefined;
     if (request.account) {
       account = this.accounts.find(request.agent, request.account);
-      if (!account) throw new Error(`没有名为 ${request.account} 的 ${request.agent} 账号`);
-      if (request.cli !== "grok" && !account.loggedIn) throw new Error(`账号 ${account.name} 尚未登录`);
+      if (!account) throw new Error(`没有名为 ${request.account} 的 ${agentSlug(request.agent)} 账号`);
+      if (!account.loggedIn) throw new Error(`账号 ${account.name} 尚未登录`);
     } else if (request.resume) {
       // 续接跟当前账号走；用户刚切换账号时，会话应使用刚选中的那个。
       const current = this.accounts.current(request.agent);
@@ -1920,17 +1918,11 @@ export class Daemon extends EventEmitter {
       // 额度用完时仍启动当前已登录账号，让 CLI 自己展示限额界面。
       account = this.accounts.candidates(request.agent)[0] ?? this.loggedInAccount(request.agent);
     }
-    if (!account && request.cli === "grok") {
-      account = this.accounts.current("cursor") ?? this.accounts.list("cursor")[0];
-    }
     if (!account) {
-      throw new Error(
-        request.cli === "grok"
-          ? "没有 Cursor 账号，请先添加账号后再启动 Grok"
-          : `没有已登录的 ${request.agent} 账号，请先执行 cagemate login ${request.agent}`,
-      );
+      const slug = agentSlug(request.agent);
+      throw new Error(`没有已登录的 ${slug} 账号，请先执行 cagemate login ${slug}`);
     }
-    if (request.cli !== "grok" && !account.loggedIn) {
+    if (!account.loggedIn) {
       throw new Error(`账号 ${account.name} 尚未登录`);
     }
     if (source) {
@@ -1943,7 +1935,6 @@ export class Daemon extends EventEmitter {
     if (request.resume) {
       const record = this.sessions.get(request.resume);
       if (!record || record.agent !== request.agent) throw new Error("找不到这个会话");
-      if (record.cli === "grok") request = { ...request, cli: "grok" };
       sessionId = record.id;
       chain = record.chainId || record.id;
       const previousAccount = this.accountSwitchFrom.get(record.id) || record.accountId;
@@ -1985,7 +1976,7 @@ export class Daemon extends EventEmitter {
     return this.buildRun({ ...request, args, cwd }, account, { chain, sessionId, resume, seedFrom: "" });
   }
 
-  /** 虚拟机内监督脚本和 hook 记录的本次运行状态；cursor 没有 hook。 */
+  /** 虚拟机内监督脚本和 hook 记录的本次运行状态；grok 没有 hook。 */
   private async runState(runId: string): Promise<SessionState> {
     if (!/^[0-9a-f-]{36}$/.test(runId)) throw new Error("运行编号无效");
     const out = await this.exec(`cat ~/.cage/runs/${runId}.json 2>/dev/null || echo '{}'`, { timeoutMs: 20_000 });
@@ -2292,7 +2283,7 @@ export class Daemon extends EventEmitter {
       } else targets = this.sessions.list().filter((item) => item.open && convertible(item));
 
       const groups: SessionRecord[][] = [];
-      const kind = (item: SessionRecord) => `${item.agent}:${item.cli ?? ""}`;
+      const kind = (item: SessionRecord) => item.agent;
       for (const record of targets) {
         if (this.cliSessions.has(record.id) || record.limitWait?.owner === "cli") {
           result.failed.push({ id: record.id, title: record.title, error: "正在命令行里使用" });
@@ -2393,12 +2384,12 @@ export class Daemon extends EventEmitter {
 
   async startChat(request: ChatStartRequest): Promise<ChatStart> {
     const { agent } = request;
-    if (!isAgent(agent)) throw new Error("只支持 claude、cursor 或 codex");
-    const cli: SessionCli | undefined = agent === "cursor" ? (request.cli === "grok" ? "grok" : "cursor") : undefined;
+    if (!isAgent(agent)) throw new Error("只支持 claude、grok 或 codex");
+    const cli = this.sessionCli({ agent });
     await this.serial(() => this.syncAccountTargets());
     this.requireOpen(agent);
     if (agent === "claude") await this.restoreClaudeIfReplaced();
-    if (agent === "cursor") await this.ensureCliCoexist();
+    if (agent === "cursor") await this.ensureGrokCli();
     const records = request.chainId ? this.chatRecords(request.chainId) : [];
     if (request.chainId && !records.length) throw new Error("找不到这个对话");
     if (records.some((item) => this.purging.has(item.id))) throw new Error("这个对话正在删除");
@@ -2407,8 +2398,7 @@ export class Daemon extends EventEmitter {
     const current = this.accounts.current(agent);
     // 续接跟当前账号走；新会话优先挑没有在等额度恢复的账号。
     const preferred = current?.loggedIn ? current : this.loggedInAccount(agent);
-    let account = existing ? preferred : (this.accounts.candidates(agent)[0] ?? preferred);
-    if (!account && cli === "grok") account = current ?? this.accounts.list("cursor")[0];
+    const account = existing ? preferred : (this.accounts.candidates(agent)[0] ?? preferred);
     if (!account) throw new Error(`还没有已登录的 ${AGENT_LABEL[agent]} 账号，请先添加并登录`);
     const sessionId = existing?.id ?? randomUUID();
     const chainId = request.chainId ?? sessionId;
@@ -2452,14 +2442,14 @@ export class Daemon extends EventEmitter {
   /** 只为读取工具的模型和配置而启动，不建会话记录，也不切换账号。 */
   async probeChat(request: ChatStartRequest): Promise<ChatStart> {
     const { agent } = request;
-    if (!isAgent(agent)) throw new Error("只支持 claude、cursor 或 codex");
-    const cli: SessionCli | undefined = agent === "cursor" ? (request.cli === "grok" ? "grok" : "cursor") : undefined;
+    if (!isAgent(agent)) throw new Error("只支持 claude、grok 或 codex");
+    const cli = this.sessionCli({ agent });
     await this.serial(() => this.syncAccountTargets());
     this.requireOpen(agent);
+    if (agent === "cursor") await this.ensureGrokCli();
     const cwd = this.mountedCwd(request.cwd);
     const current = this.accounts.current(agent);
-    let account = current?.loggedIn ? current : this.loggedInAccount(agent);
-    if (!account && cli === "grok") account = current ?? this.accounts.list("cursor")[0];
+    const account = current?.loggedIn ? current : this.loggedInAccount(agent);
     if (!account) throw new Error(`还没有已登录的 ${AGENT_LABEL[agent]} 账号`);
     return {
       sessionId: "",
@@ -2733,7 +2723,7 @@ export class Daemon extends EventEmitter {
     const chain = source.chainId || source.id;
     if (choice.target === "new" || (choice.target === "current" && !carry)) {
       if (carry) return this.handoffRun(source, request, account, chain, { forceNew: true });
-      return this.startFresh(choice.agent, source.cwd, account, args, cli);
+      return this.startFresh(choice.agent, source.cwd, account, args);
     }
     if (choice.target === "current") return this.handoffRun(source, request, account, chain);
     const target = this.sessions.get(choice.target);
@@ -2806,11 +2796,12 @@ export class Daemon extends EventEmitter {
     this.emit("status");
   }
 
-  private startFresh(agent: Agent, cwd: string, account: Account, args: string[], cli?: SessionCli): Run {
+  private startFresh(agent: Agent, cwd: string, account: Account, args: string[]): Run {
+    const cli = this.sessionCli({ agent });
     const sessionId = randomUUID();
     transaction(() => {
       this.accounts.use(account.id);
-      this.sessions.add({ id: sessionId, agent, cli: agent === "cursor" ? cli ?? "cursor" : undefined, cwd, title: "", accountId: account.id, chainId: sessionId });
+      this.sessions.add({ id: sessionId, agent, cli, cwd, title: "", accountId: account.id, chainId: sessionId });
     });
     return this.buildRun({ agent, cli, cwd: this.mountedCwd(cwd), args }, account, {
       chain: sessionId,
@@ -3058,6 +3049,8 @@ export class Daemon extends EventEmitter {
       else if (result.identity !== account.identity) patch.resets = undefined;
     } else if (!result.error) {
       patch.resets = undefined;
+      // 换成 Grok CLI 后，旧版 Cursor CLI 留下的额度不再有效。
+      if (account.agent === "cursor") patch.windows = [];
     }
     const quota = exhausted((result.windows ?? []) as UsageWindow[]);
     const updated = transaction(() => {
@@ -3141,27 +3134,16 @@ export class Daemon extends EventEmitter {
   }
 
   /** 登录流程在调用方的终端里运行，登录页在虚拟机浏览器里完成。 */
-  async loginCommand(agent: Agent, name: string, cli?: SessionCli): Promise<{ account: Account; remoteCommand: string }> {
-    if (cli === "grok") {
-      const account =
-        (name ? this.accounts.find("cursor", name) : undefined) ??
-        this.accounts.current("cursor") ??
-        this.accounts.list("cursor")[0] ??
-        this.accounts.add("cursor", name || "账号1");
-      await this.serial(async () => {
-        await this.prepareAgent("cursor");
-        if (this.targets?.cursor?.state === "passed" && !this.targets.cursor.skipped) await this.installOne("cursor");
-      });
-      this.requireOpen("cursor");
-      return { account, remoteCommand: this.remote("/home/cage", "cursor", account, ["--login", "--cli", "grok"]) };
-    }
+  async loginCommand(agent: Agent, name: string): Promise<{ account: Account; remoteCommand: string }> {
     const account = this.accounts.find(agent, name) ?? this.accounts.add(agent, name);
     await this.serial(async () => {
       await this.prepareAgent(agent);
       if (this.targets?.[agent]?.state === "passed" && !this.targets[agent]?.skipped) await this.installOne(agent);
     });
     this.requireOpen(agent);
-    return { account, remoteCommand: this.remote("/home/cage", agent, account, ["--login"]) };
+    if (agent === "cursor") await this.ensureGrokCli();
+    const cli = this.sessionCli({ agent });
+    return { account, remoteCommand: this.remote("/home/cage", agent, account, ["--login", ...(cli ? ["--cli", cli] : [])]) };
   }
 
   status() {

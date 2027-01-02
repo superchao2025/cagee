@@ -86,6 +86,15 @@ describe("交接记录", () => {
       expect(text).not.toContain("第一次");
     });
 
+    it("先读 Grok 的会话存储，读不到再读旧版 Cursor CLI 的记录", () => {
+      const binary = fakeCatchup(`printf '## 1. user\\n\\n%s %s\\n' "$1" "$(readlink "$GROK_HOME/agent-host")"`);
+      expect(fs.readFileSync(exportHandoff("cursor", "s1", "k1", false, 0, binary), "utf8")).toContain(
+        `grok ${path.join(process.env.HOME!, ".cage", "shared", "cursor", "grok-host")}`,
+      );
+      const legacy = fakeCatchup(`[ "$1" = cursor ] || exit 1; printf '## 1. user\\n\\n旧记录\\n'`);
+      expect(fs.readFileSync(exportHandoff("cursor", "s2", "k2", false, 0, legacy), "utf8")).toContain("旧记录");
+    });
+
     it("读取失败时带上原因；拒绝可疑参数", () => {
       const binary = fakeCatchup(`echo 'catchup: claude: no session with id "s9"' >&2; exit 1`);
       expect(() => exportHandoff("claude", "s9", "k1", false, 0, binary)).toThrow(/读取 Claude Code 会话记录失败.*s9/);
@@ -103,9 +112,8 @@ describe("接力命令", () => {
     const args = ["--model", "x", "原提示词"];
     expect(buildCommand("claude", "s1", false, args, false, handoff(false))).toEqual(["claude", "--model", "x", "--session-id", "s1", "P"]);
     expect(buildCommand("claude", "s1", false, args, false, handoff(true))).toEqual(["claude", "--model", "x", "--resume", "s1", "P"]);
-    expect(buildCommand("cursor", "k1", false, [], false, handoff(false))).toEqual(["agent", "--resume", "k1", "P"]);
-    expect(buildCommand("cursor", "k1", false, [], false, handoff(false), "", false, "grok")).toEqual(["agent", "--session-id", "k1", "P"]);
-    expect(buildCommand("cursor", "k1", false, [], false, handoff(true), "", false, "grok")).toEqual(["agent", "--resume", "k1", "P"]);
+    expect(buildCommand("cursor", "k1", false, [], false, handoff(false))).toEqual(["grok", "--session-id", "k1", "P"]);
+    expect(buildCommand("cursor", "k1", false, [], false, handoff(true))).toEqual(["grok", "--resume", "k1", "P"]);
     expect(buildCommand("codex", "x1", false, [], false, handoff(false))).toEqual(["codex", "P"]);
     expect(buildCommand("codex", "x1", false, [], false, handoff(true), "n1")).toEqual(["codex", "resume", "n1", "P"]);
   });
@@ -113,7 +121,7 @@ describe("接力命令", () => {
   it("换工具只映射非交互输出和计划模式，不放宽权限", () => {
     expect(crossArgs("cursor", ["--model", "opus", "--dangerously-skip-permissions", "提示"])).toEqual([]);
     expect(crossArgs("cursor", ["-p", "--permission-mode=plan", "--output-format", "json"])).toEqual([
-      "-p", "--trust", "--output-format", "json", "--mode", "plan",
+      "-p", "--output-format", "json", "--permission-mode", "plan",
     ]);
     expect(crossArgs("claude", ["--force", "--mode", "ask"])).toEqual(["--permission-mode", "plan"]);
     expect(crossArgs("claude", ["--print", "--trust"])).toEqual(["-p"]);
@@ -239,7 +247,7 @@ describe("跨工具接力", () => {
   });
   const start = () => ({ agent: "claude" as const, cwd: workspace, args: ["--model", "opus", "原始任务"] });
 
-  it("额度用完转到 Cursor，再用完切回 Claude 原会话", async () => {
+  it("额度用完转到 Grok，再用完切回 Claude 原会话", async () => {
     const claude = addAccount("claude", "A");
     addAccount("cursor", "K");
     const code = await runSessionLoop(
@@ -272,7 +280,7 @@ describe("跨工具接力", () => {
     expect(daemon.sessions.get(second.sessionId)?.open).toBe(true);
     expect(daemon.sessions.get(second.sessionId)?.stopped).toBe(true);
     expect(daemon.sessions.list()).toHaveLength(2);
-    expect(notes.join("\n")).toContain("会话记录会发送给 Cursor");
+    expect(notes.join("\n")).toContain("会话记录会发送给 xAI");
   });
 
   it("同一工具还有账号时不换工具", async () => {
@@ -317,7 +325,7 @@ describe("跨工具接力", () => {
       suggested: { agent: "cursor" as const, accountId: "x", target: "current" as const, carry: true },
       agents: [{ agent: "cursor" as const, available: true, accounts: [{ id: "x", name: "K", available: true }] }],
     };
-    expect(confirmText(proposal.suggested, proposal as never)).toContain("发送给 Cursor");
+    expect(confirmText(proposal.suggested, proposal as never)).toContain("发送给 xAI");
   });
 
   it("关闭切换或没有另一工具的账号时等待原账号恢复", async () => {

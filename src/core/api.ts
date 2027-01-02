@@ -77,7 +77,7 @@ export function createApi(daemon: Daemon, shutdown: () => Promise<void>): http.S
       return daemon.status();
     },
     "POST /login-command": (body) =>
-      daemon.loginCommand(body.agent as Agent, String(body.name ?? ""), body.cli === "grok" ? "grok" : undefined),
+      daemon.loginCommand(body.agent as Agent, String(body.name ?? "")),
     "POST /sessions": (body) =>
       daemon.startSession({
         agent: body.agent as Agent,

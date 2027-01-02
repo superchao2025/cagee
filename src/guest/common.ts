@@ -20,9 +20,10 @@ export const AUTO_RESUME_PROMPT = "继续";
 /** 跨工具接力时首条提示词的开头；导出增量记录时靠它定位上一次交接。 */
 export const HANDOFF_MARKER = "[cage-handoff]";
 
+/** cursor 是沿用下来的内部名，实际运行的是 Grok CLI。 */
 export type Agent = "claude" | "cursor" | "codex";
 export const AGENTS: Agent[] = ["claude", "codex", "cursor"];
-export const AGENT_LABEL: Record<Agent, string> = { claude: "Claude Code", cursor: "Cursor", codex: "Codex" };
+export const AGENT_LABEL: Record<Agent, string> = { claude: "Claude Code", cursor: "Grok", codex: "Codex" };
 
 const argValue = (args: string[], name: string) => {
   const index = args.findIndex((item) => item === name || item.startsWith(`${name}=`));
@@ -30,7 +31,7 @@ const argValue = (args: string[], name: string) => {
   return args[index].includes("=") ? args[index].slice(name.length + 1) : args[index + 1];
 };
 
-const wantsPrint = (args: string[]) => args.includes("-p") || args.includes("--print") || args[0] === "exec";
+const wantsPrint = (args: string[]) => args.includes("-p") || args.includes("--print") || args.includes("--single") || args[0] === "exec";
 
 const wantsPlan = (args: string[]) =>
   argValue(args, "--permission-mode") === "plan" ||
@@ -49,15 +50,13 @@ export function crossArgs(to: Agent, args: string[]): string[] {
     if (to === "codex") out.push("exec");
     else {
       out.push("-p");
-      if (to === "cursor") out.push("--trust");
       const format = argValue(args, "--output-format");
       if (format) out.push("--output-format", format);
       if (to === "claude" && format === "stream-json") out.push("--verbose");
     }
   }
   if (wantsPlan(args)) {
-    if (to === "cursor") out.push("--mode", "plan");
-    else if (to === "codex") out.push("-s", "read-only");
+    if (to === "codex") out.push("-s", "read-only");
     else out.push("--permission-mode", "plan");
   }
   return out;
@@ -74,7 +73,6 @@ export interface Identity {
   email: string | null;
 }
 
-const CURSOR_USAGE_URL = "https://api2.cursor.sh/aiserver.v1.DashboardService/GetCurrentPeriodUsage";
 const CLAUDE_UNSET = [
   "ANTHROPIC_API_KEY",
   "ANTHROPIC_AUTH_TOKEN",
@@ -373,45 +371,30 @@ export async function claudeUsage(env: NodeJS.ProcessEnv): Promise<UsageWindow[]
   }
 }
 
-function cursorToken(env: NodeJS.ProcessEnv): string | undefined {
-  return readJson<{ accessToken?: string }>(path.join(env.XDG_CONFIG_HOME!, "cursor", "auth.json"), {}).accessToken;
-}
-
-export function jwtSubject(token: string): string | null {
-  try {
-    const payload = token.split(".")[1];
-    return (JSON.parse(Buffer.from(payload, "base64url").toString("utf8")) as { sub?: string }).sub ?? null;
-  } catch {
-    return null;
-  }
-}
-
-export async function cursorIdentity(env: NodeJS.ProcessEnv): Promise<Identity | null> {
-  const token = cursorToken(env);
-  const subject = token ? jwtSubject(token) : null;
-  return subject ? { identity: subject, email: null } : null;
-}
-
 function grokBinary(env: NodeJS.ProcessEnv): string {
-  return env.CAGE_CURSOR_BIN || "agent";
+  return env.CAGE_GROK_BIN || "grok";
 }
 
-/** Grok Build 的登录状态；whoami 在未登录时也会给出 JSON。 */
+/** `grok whoami --format json` 的结果；账号信息在 userInfo 里。 */
+export function parseGrokIdentity(data: Record<string, any>): Identity | null {
+  if (data.isAuthenticated !== true && data.status !== "authenticated") return null;
+  const user = (data.userInfo ?? data) as Record<string, any>;
+  const email = typeof user.email === "string" && user.email ? user.email.toLowerCase() : null;
+  const id = user.userId ?? user.accountId ?? user.id;
+  // 读不到身份时留空，免得不同账号被当成同一个人。
+  return { identity: id != null && id !== "" ? `grok:${id}` : (email ?? ""), email };
+}
+
+/** Grok 的登录状态；whoami 在未登录时也会给出 JSON。查询失败时抛错，宿主沿用原来的状态。 */
 export async function grokIdentity(env: NodeJS.ProcessEnv): Promise<Identity | null> {
+  const out = await capture(grokBinary(env), ["whoami", "--format", "json"], env, { timeoutMs: 30_000 });
+  let data: Record<string, any>;
   try {
-    const out = execFileSync(grokBinary(env), ["whoami", "--format", "json"], {
-      encoding: "utf8",
-      timeout: 15_000,
-      env,
-    });
-    const data = JSON.parse(out) as Record<string, unknown>;
-    if (data.isAuthenticated !== true && data.status !== "authenticated") return null;
-    const email = typeof data.email === "string" && data.email ? data.email.toLowerCase() : null;
-    const identity = String(data.userId ?? data.accountId ?? data.identity ?? email ?? "grok");
-    return { identity, email };
+    data = JSON.parse(out) as Record<string, any>;
   } catch {
-    return null;
+    throw new Error(`Grok 返回的登录状态无法解析：${out.trim().slice(0, 200)}`);
   }
+  return parseGrokIdentity(data);
 }
 
 function asNumber(value: unknown): number | undefined {
@@ -420,8 +403,8 @@ function asNumber(value: unknown): number | undefined {
   return Number.isFinite(number) ? number : undefined;
 }
 
-/** billingCycleEnd 可能是毫秒时间戳、数字字符串或 ISO 时间。 */
-function cursorCycleEnd(raw: unknown): string | null {
+/** 重置时间可能是毫秒时间戳、数字字符串或 ISO 时间。 */
+function resetTime(raw: unknown): string | null {
   if (raw == null || raw === "") return null;
   const numeric = asNumber(raw);
   if (numeric !== undefined) {
@@ -431,24 +414,6 @@ function cursorCycleEnd(raw: unknown): string | null {
   }
   const stamp = Date.parse(String(raw));
   return Number.isNaN(stamp) ? null : new Date(stamp).toISOString();
-}
-
-export function parseCursorUsage(data: Record<string, any>): UsageWindow[] {
-  const plan = data.planUsage ?? {};
-  const resetsAt = cursorCycleEnd(data.billingCycleEnd);
-  const auto = asNumber(plan.autoPercentUsed);
-  const api = asNumber(plan.apiPercentUsed);
-  // 自有模型（Auto / Composer / Grok）与其他模型（Claude / GPT 等）是两套独立额度。
-  if (auto !== undefined || api !== undefined) {
-    return [
-      { name: "auto", used: auto ?? 0, resetsAt },
-      { name: "api", used: api ?? 0, resetsAt },
-    ];
-  }
-  let used = asNumber(plan.totalPercentUsed);
-  if (used === undefined && plan.limit) used = (100 * Number(plan.includedSpend ?? 0)) / Number(plan.limit);
-  if (used === undefined || !Number.isFinite(used)) return [];
-  return [{ name: "cycle", used, resetsAt }];
 }
 
 function jwtPayload(token: string): Record<string, any> | null {
@@ -535,43 +500,40 @@ export async function codexRateLimits(env: NodeJS.ProcessEnv): Promise<Record<st
   }
 }
 
-export async function cursorUsage(env: NodeJS.ProcessEnv): Promise<UsageWindow[]> {
-  const token = cursorToken(env);
-  if (!token) throw new Error("尚未登录");
-  const response = await fetch(CURSOR_USAGE_URL, {
-    method: "POST",
-    headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json", "Connect-Protocol-Version": "1" },
-    body: "{}",
-    redirect: "error",
-    signal: AbortSignal.timeout(20_000),
-  });
-  if (!response.ok) throw new Error(`额度接口返回 HTTP ${response.status}`);
-  return parseCursorUsage((await response.json()) as Record<string, any>);
+/** 在 `grok usage --json` 的结果里找带已用百分比的那一项。 */
+function findGrokLimit(data: unknown, depth = 0): Record<string, any> | undefined {
+  if (!data || typeof data !== "object" || depth > 3) return undefined;
+  const item = data as Record<string, any>;
+  if (asNumber(item.usedPercent) !== undefined) return item;
+  for (const [key, value] of Object.entries(item)) {
+    if (/payAsYouGo|spend|onDemand/i.test(key)) continue;
+    const found = findGrokLimit(value, depth + 1);
+    if (found) return found;
+  }
+  return undefined;
 }
 
+/** 团队统一管理、没有账单数据的账号没有额度周期。 */
 export function parseGrokUsage(data: Record<string, any>): UsageWindow[] {
-  const windows: UsageWindow[] = [];
-  const push = (name: string, used: unknown, resetsAt?: unknown) => {
-    const value = asNumber(used);
-    if (value === undefined) return;
-    windows.push({ name, used: value, resetsAt: resetsAt == null ? null : String(resetsAt) });
-  };
-  push("plan", data.usedPercent ?? data.percentUsed ?? data.usagePercent, data.resetsAt ?? data.resetAt);
-  const plan = data.planUsage ?? data.usage ?? {};
-  if (plan && typeof plan === "object") {
-    push("auto", plan.autoPercentUsed, data.billingCycleEnd ?? plan.resetsAt);
-    push("api", plan.apiPercentUsed, data.billingCycleEnd ?? plan.resetsAt);
-    push("plan", plan.totalPercentUsed ?? plan.usedPercent, data.billingCycleEnd ?? plan.resetsAt);
-  }
-  return windows;
+  const limit = findGrokLimit(data);
+  if (!limit) return [];
+  const name = String(limit.period ?? "").toLowerCase() === "weekly" ? "7d" : "cycle";
+  return [{ name, used: asNumber(limit.usedPercent)!, resetsAt: resetTime(limit.resetsAt ?? limit.resetsAtMs ?? limit.resetAt) }];
 }
 
 export async function grokUsage(env: NodeJS.ProcessEnv): Promise<UsageWindow[]> {
+  let out: string;
   try {
-    const out = execFileSync(grokBinary(env), ["usage", "--json"], { encoding: "utf8", timeout: 20_000, env });
-    return parseGrokUsage(JSON.parse(out) as Record<string, any>);
+    out = await capture(grokBinary(env), ["usage", "--json"], env, { timeoutMs: 40_000 });
   } catch (err) {
-    throw new Error((err as Error).message.slice(0, 300) || "尚未登录");
+    const stderr = String((err as { stderr?: unknown }).stderr ?? "").trim();
+    throw new Error((stderr.split("\n")[0] || (err as Error).message).replace(/^Error:\s*/, "").slice(0, 300));
+  }
+  try {
+    return parseGrokUsage(JSON.parse(out) as Record<string, any>);
+  } catch {
+    // 没有可报告的额度时只打印一句说明。
+    return [];
   }
 }
 

@@ -1,20 +1,12 @@
 import { describe, expect, it } from "vitest";
-import { parseClaudeModels, parseCodexModels, parseCursorModels } from "../src/guest/models";
+import { parseClaudeModels, parseCodexModels, parseGrokModels } from "../src/guest/models";
 
 describe("CLI 模型列表", () => {
-  it("解析 Cursor models 输出", () => {
-    const text = [
-      "Available models",
-      "",
-      "auto - Auto (default)",
-      "composer-2.5 - Composer 2.5",
-      "claude-opus-5-high - Claude Opus 5 1M  (current)",
-      "Tip: use --model <id>",
-    ].join("\n");
-    expect(parseCursorModels(text)).toEqual([
-      { id: "auto", name: "Auto" },
-      { id: "composer-2.5", name: "Composer 2.5" },
-      { id: "claude-opus-5-high", name: "Claude Opus 5 1M" },
+  it("解析 grok models 输出", () => {
+    const text = ["You are logged in.", "", "Default model: grok-5", "", "Available models:", "  * grok-5 (default)", "  - composer-2.5", "  - grok-5"].join("\n");
+    expect(parseGrokModels(text)).toEqual([
+      { id: "grok-5", name: "grok-5" },
+      { id: "composer-2.5", name: "composer-2.5" },
     ]);
   });
 

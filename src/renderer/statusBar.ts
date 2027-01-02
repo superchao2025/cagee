@@ -242,7 +242,6 @@ function togglePopover(): void {
   document.body.append(node);
   const rect = entry!.getBoundingClientRect();
   node.style.left = `${rect.left}px`;
-  node.style.width = `${rect.width}px`;
   node.style.bottom = `${innerHeight - rect.top + 6}px`;
   popover = { node, info, ports, actions };
   entry!.classList.add("active");
@@ -260,7 +259,7 @@ export function renderStatusBar(): void {
   const latency = latencyText();
   keyed(entry, [tone, label, latency], () => [
     h("span", { class: `status-shield ${tone}` }, icon("shield")),
-    h("span", { class: "label", textContent: label }),
+    h("span", { class: "label", textContent: label, title: label }),
     h("span", { class: "meta", textContent: latency }),
   ]);
   drawPopover();
