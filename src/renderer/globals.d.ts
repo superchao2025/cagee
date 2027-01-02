@@ -5,7 +5,12 @@ type TerminalRequest = import("../main/terminals").TerminalRequest;
 interface CagemateBridge {
   api<T>(method: "GET" | "POST" | "PUT", route: string, body?: unknown): Promise<T>;
   vncUrl(): Promise<string>;
-  pickDirectory(): Promise<string | null>;
+  pickDirectory(start?: string, message?: string): Promise<string | null>;
+  projects: {
+    parent(groupId?: string, recent?: string): Promise<string>;
+    plan(input: import("../core/newProject").NewProjectInput): Promise<import("../core/newProject").NewProjectPlan>;
+    create(input: import("../core/newProject").NewProjectInput): Promise<string>;
+  };
   showLogs(): Promise<void>;
   files: {
     list(dir?: string): Promise<import("../core/files").FileListing>;
@@ -50,6 +55,8 @@ interface CagemateBridge {
     permission(chainId: string, requestId: string, optionId: string): Promise<void>;
     setMode(chainId: string, modeId: string): Promise<void>;
     setOption(chainId: string, optionId: string, value: string): Promise<void>;
+    setup(target: import("../main/chats").ChatTarget): Promise<import("../main/chatOptions").ChatSetup>;
+    preset(target: import("../main/chats").ChatTarget, id: string, value: string): Promise<import("../main/chatOptions").ChatSetup>;
     unqueue(chainId: string, id: string): Promise<{ text: string; attachments: import("../main/chatFiles").ChatAttachment[] } | null>;
     resumeQueue(chainId: string, id: string, target: Pick<import("../main/chats").ChatSend, "agent" | "cli">): Promise<void>;
     release(chainId: string): Promise<void>;

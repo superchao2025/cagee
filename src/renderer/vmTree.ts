@@ -41,10 +41,11 @@ export function withAncestors<T extends TreeProc>(all: T[], matched: T[]): T[] {
   for (const proc of matched) {
     let ppid = proc.ppid;
     const seen = new Set<number>();
-    while (ppid > 0 && !seen.has(ppid)) {
+    // init 不会成为树里的父节点，不必带上。
+    while (ppid > 1 && !seen.has(ppid)) {
       seen.add(ppid);
       const parent = byPid.get(ppid);
-      if (!parent) break;
+      if (!parent || (parent.sessionId ?? "") !== (proc.sessionId ?? "")) break;
       keep.add(parent.pid);
       if (isSessionRoot(parent)) break;
       ppid = parent.ppid;
@@ -88,12 +89,27 @@ export function buildProcForest<T extends TreeProc>(list: T[]): ProcTreeNode<T>[
   return roots;
 }
 
-function sortValue<T extends TreeProc>(node: ProcTreeNode<T>, key: TreeSortKey, sessionKey: (proc: T) => string): string | number {
+/** 平铺列表：每个进程各占一行，数值只算自身。 */
+export function buildProcList<T extends TreeProc>(list: T[]): ProcTreeNode<T>[] {
+  return list.map((proc) => ({ proc, children: [], descendants: 0, cpu: proc.cpu, rssBytes: proc.rssBytes }));
+}
+
+function sortValue<T extends TreeProc>(
+  node: ProcTreeNode<T>,
+  key: TreeSortKey,
+  sessionKey: (proc: T) => string,
+  nameKey: (proc: T) => string,
+): string | number {
   if (key === "session") return sessionKey(node.proc);
+  if (key === "name") return nameKey(node.proc);
   if (key === "cpu") return node.cpu;
   if (key === "rssBytes") return node.rssBytes;
-  if (key === "name" || key === "user") return node.proc[key];
   return node.proc[key];
+}
+
+/** 数值相同时会话进程在前，其次内存大的在前，最后按 PID，避免行来回跳动。 */
+function tieBreak<T extends TreeProc>(a: ProcTreeNode<T>, b: ProcTreeNode<T>): number {
+  return Number(!!b.proc.sessionId) - Number(!!a.proc.sessionId) || b.rssBytes - a.rssBytes || a.proc.pid - b.proc.pid;
 }
 
 export function sortProcForest<T extends TreeProc>(
@@ -101,14 +117,23 @@ export function sortProcForest<T extends TreeProc>(
   key: TreeSortKey,
   dir: number,
   sessionKey: (proc: T) => string,
+  nameKey: (proc: T) => string = (proc) => proc.name,
 ): void {
   nodes.sort((a, b) => {
-    const left = sortValue(a, key, sessionKey);
-    const right = sortValue(b, key, sessionKey);
-    if (typeof left === "string" && typeof right === "string") return left.localeCompare(right) * dir;
-    return ((left as number) - (right as number)) * dir;
+    const left = sortValue(a, key, sessionKey, nameKey);
+    const right = sortValue(b, key, sessionKey, nameKey);
+    // 没有关联会话的进程不论升降序都排在后面。
+    if (key === "session" && !left !== !right) return left ? -1 : 1;
+    const order =
+      typeof left === "string" && typeof right === "string" ? left.localeCompare(right) : (left as number) - (right as number);
+    return order * dir || tieBreak(a, b);
   });
-  for (const node of nodes) sortProcForest(node.children, key, dir, sessionKey);
+  for (const node of nodes) sortProcForest(node.children, key, dir, sessionKey, nameKey);
+}
+
+/** 所有带子进程的节点。 */
+export function branchPids<T extends TreeProc>(nodes: ProcTreeNode<T>[]): number[] {
+  return nodes.flatMap((node) => (node.children.length ? [node.proc.pid, ...branchPids(node.children)] : []));
 }
 
 export function flattenProcForest<T extends TreeProc>(

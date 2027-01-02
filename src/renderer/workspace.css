@@ -113,7 +113,8 @@
 .ws-tab.active .ws-tab-close,
 .ws-tab:hover .ws-tab-close,
 .ws-tab.dirty .ws-tab-close {
-  visibility: visible;
+  /* 跟随所在层，切到其他页面时不能露出来。 */
+  visibility: inherit;
 }
 .ws-dirty-dot {
   position: absolute;
@@ -513,14 +514,40 @@
 }
 
 /* 侧栏项目行的会话状态 */
-.row .project-status {
+.row .project-status,
+.nav-general .project-status {
   display: inline-flex;
   flex: none;
   align-items: center;
 }
-.row .project-status:empty {
+.row .project-status:empty,
+.nav-general .project-status:empty {
   display: none;
 }
-.row.project:hover .project-status {
+.row.project:hover .project-status,
+.nav-general:hover .project-status {
   display: none;
+}
+/* 通用 Agent 跟在导航项后面，新建按钮叠在右侧。 */
+.nav-general {
+  position: relative;
+}
+.nav-general .project-status {
+  margin-left: auto;
+}
+.nav-general:hover .nav-item {
+  background: var(--hover);
+}
+.nav-general:hover .nav-item.active {
+  background: var(--selected);
+}
+.nav-general > .icon-button {
+  display: none;
+  position: absolute;
+  top: 3px;
+  right: 7px;
+}
+.nav-general:hover > .icon-button,
+.nav-general > .icon-button:focus-visible {
+  display: inline-flex;
 }

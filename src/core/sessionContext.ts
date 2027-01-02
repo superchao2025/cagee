@@ -87,7 +87,7 @@ function buildLines(config: Config): string[] {
     return [
       "## 编译和安装",
       "",
-      "没有开启“在 Mac 上编译和安装”，虚拟机里无法编译、打包 Android 或 iOS 应用。需要时请让用户在“设置 → 设备与 Docker”里开启，不要自行下载工具链。",
+      "没有开启“在 Mac 上编译和安装”，虚拟机里无法编译、打包 Android 或 iOS 应用。需要时请让用户在“设置 → 编译与部署”里开启，不要自行下载工具链。",
       ...(adb ? ["可以用 adb 操作 Mac 上的 Android 设备和模拟器。"] : []),
       ...(ios ? ["可以用 xcrun simctl 操作 Mac 上的 iOS 模拟器。"] : []),
     ];

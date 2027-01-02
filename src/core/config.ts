@@ -423,6 +423,11 @@ const DEPENDENCY_LIBRARY_SHARES = [
 export function checkWorkspace(dir: string, home = os.homedir(), appHome = paths.home): string {
   const real = fs.realpathSync(path.resolve(dir));
   if (!fs.statSync(real).isDirectory()) throw new Error(`${dir} 不是目录`);
+  return checkWorkspacePath(real, home, appHome);
+}
+
+/** 同 checkWorkspace，但只看路径，目录可以还不存在。real 须是解析过软链的绝对路径。 */
+export function checkWorkspacePath(real: string, home = os.homedir(), appHome = paths.home): string {
   const realHome = fs.realpathSync(home);
   if (contains(real, realHome)) throw new Error("不能共享家目录或包含家目录的上级目录");
   const sensitive = [".ssh", "Library", ".aws", ".gnupg", ".claude", ".claude-cage", ".cursor", ".codex", ".config", ".kube", ".docker"].map(

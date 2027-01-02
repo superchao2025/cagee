@@ -1,6 +1,25 @@
 // 对话页的历史：ACP 更新合并成消息条目、存进数据库，以及换工具时的交接文本。
 // 界面只从这里引用类型。
 import type { ContentBlock, SessionUpdate, ToolCallContent, ToolCallStatus, ToolKind } from "@agentclientprotocol/sdk";
+import {
+  cleanReport,
+  defined,
+  fieldsOf,
+  isAsyncLaunch,
+  isHandbackPointer,
+  launchedAgent,
+  numberOf,
+  plainText,
+  textOf,
+  workflowInput,
+  workflowLaunch,
+  workflowLaunched,
+  workflowName,
+  workflowOf,
+  type ChatTask,
+  type ChatWorkflow,
+  type Fields,
+} from "./chatTasks";
 import { database, transaction } from "./db";
 import type { Agent } from "./gateway/policy";
 import { paths } from "./paths";
@@ -43,6 +62,12 @@ export type ChatBody =
       parent?: string;
       /** 这次调用发起了一个子代理。 */
       subagent?: ChatSubagent;
+      /** 这次调用启动了一个动态工作流。 */
+      workflow?: ChatWorkflow;
+      /** 子代理或工作流实际的运行情况。 */
+      task?: ChatTask;
+      /** 子代理用这次调用交回结论，input 就是结论。 */
+      handback?: boolean;
       /** 子代理的调度调用，子代理单独显示时不再重复列出。 */
       control?: boolean;
       description?: string;
@@ -64,6 +89,21 @@ export interface ChatSubagent {
   /** 上次写 report 时的条目数，之后子代理又调用了工具时重新记。 */
   reportAt?: number;
   cancelled?: boolean;
+  /** 给子代理起的名字。 */
+  name?: string;
+  model?: string;
+  /** 过程中说的话；at 是说这句话时的条目数，用来插回步骤之间。 */
+  notes?: { at: number; text: string }[];
+  reportId?: string;
+  /** report 是正式交回的结论，之后零碎的话不再改它。 */
+  final?: boolean;
+  warning?: string;
+  /** 用 SendMessage 让之前的子代理接着做。 */
+  resumed?: boolean;
+  /** 接着做时，步骤仍记在最初那次调用下面。 */
+  lane?: string;
+  /** 接口出错后正在重试。 */
+  retry?: string;
 }
 
 export interface ChatFile {
@@ -96,6 +136,10 @@ export interface ChatEntry {
 const TEXT_LIMIT = 100_000;
 const INPUT_LIMIT = 2_000;
 const OUTPUT_LIMIT = 20_000;
+/** 子代理的任务说明单独留长一些。 */
+export const PROMPT_LIMIT = 20_000;
+const NOTE_LIMIT = 4_000;
+const NOTE_COUNT = 100;
 
 const clip = (text: string, limit = TEXT_LIMIT) => (text.length > limit ? `${text.slice(0, limit)}\n…（内容过长，已截断）` : text);
 
@@ -129,7 +173,7 @@ type ChatTool = Extract<ChatItem, { type: "tool" }>;
 
 /** 适配器放在 _meta 里的信息：Claude 的子代理归属和工具名，Codex 的命令输出，Grok 的工具名。 */
 interface ToolMeta {
-  claudeCode?: { toolName?: string; parentToolUseId?: string; toolResponse?: { backgroundTaskId?: string } };
+  claudeCode?: { toolName?: string; parentToolUseId?: string; toolResponse?: Fields & { backgroundTaskId?: string }; nonExecutionKind?: string };
   terminal_output?: { data?: unknown };
   terminal_output_delta?: { data?: unknown };
   terminal_exit?: { exit_code?: unknown };
@@ -146,6 +190,10 @@ interface ToolInput {
   receiverThreadIds?: unknown;
   agentThreadId?: unknown;
   activityKind?: unknown;
+  name?: unknown;
+  model?: unknown;
+  summary?: unknown;
+  message?: unknown;
 }
 
 const nonBlank = (value: unknown): string | undefined => (typeof value === "string" && value.trim() ? value : undefined);
@@ -158,16 +206,74 @@ function annotate(item: ChatTool, update: Extract<SessionUpdate, { sessionUpdate
   if (description) item.description = clip(description, 200);
   if (input.run_in_background === true || meta.claudeCode?.toolResponse?.backgroundTaskId) item.background = true;
 
-  const claudeAgent = meta.claudeCode?.toolName === "Agent" || meta.claudeCode?.toolName === "Task";
+  const tool = meta.claudeCode?.toolName;
+  const response = fieldsOf(meta.claudeCode?.toolResponse);
+  const ended = item.status === "completed" || item.status === "failed";
+  const result = () => item.content.flatMap((part) => (part.type === "text" ? [part.text] : [])).join("\n");
+  const aborted = meta.claudeCode?.nonExecutionKind === "interrupted" || meta.claudeCode?.nonExecutionKind === "cancelled";
+
+  if (tool === "Workflow" || item.workflow) {
+    let workflow = workflowInput(item.workflow, input as Fields);
+    const launch = textOf(response.taskId) ? response : ended ? workflowLaunch(plainText(item.output ?? result())) : {};
+    workflow = workflowLaunched(workflow, launch);
+    item.workflow = workflow;
+    const id = textOf(launch.taskId);
+    if (id && !item.task) item.task = { id, state: "running", startedAt: item.at };
+    const error = textOf(response.error) ?? (item.status === "failed" && !item.task?.id ? textOf(plainText(result() || (item.output ?? ""))) : undefined);
+    if (error) item.task = { ...item.task, state: aborted ? "stopped" : "failed", error: clip(error, 2_000) };
+  } else if (tool === "SubagentHandback" || item.handback) {
+    item.handback = true;
+    const message = nonBlank(input.message);
+    if (message) item.input = clip(message);
+  } else if ((tool === "SendMessage" || item.subagent?.resumed) && !item.handback) {
+    const summary = nonBlank(input.summary);
+    if (summary) item.description = clip(summary, 200);
+    const message = nonBlank(input.message);
+    if (message) item.input = clip(message, PROMPT_LIMIT);
+  }
+
+  const claudeAgent = tool === "Agent" || tool === "Task" || (!tool && !!item.subagent && item.agent === "claude");
   if (claudeAgent || input._toolName === "task") {
-    const kind = nonBlank(input.subagent_type) ?? nonBlank(input.subagentType);
-    item.subagent = { ...item.subagent, ...(kind ? { kind } : {}) };
+    const kind = nonBlank(input.subagent_type) ?? nonBlank(input.subagentType) ?? nonBlank(response.subagentType) ?? nonBlank(response.agentType);
+    const subagent: ChatSubagent = {
+      ...item.subagent,
+      ...defined({ kind, name: nonBlank(input.name), model: nonBlank(response.resolvedModel) ?? nonBlank(input.model) }),
+    };
+    if (aborted) subagent.cancelled = true;
+    item.subagent = subagent;
     const prompt = nonBlank(input.prompt);
-    if (prompt) item.input = clip(prompt, INPUT_LIMIT);
-    // Claude 的调用结果就是子代理的结论；发起时的内容是提示词，不算。
-    if (claudeAgent && (item.status === "completed" || item.status === "failed")) {
-      const result = item.content.flatMap((part) => (part.type === "text" ? [part.text] : [])).join("\n");
-      if (result && !result.startsWith((item.input ?? "\0").slice(0, 200))) item.subagent.report = result;
+    if (prompt) item.input = clip(prompt, PROMPT_LIMIT);
+    if (claudeAgent) {
+      const id = nonBlank(response.agentId);
+      if (response.elapsedTimeSeconds !== undefined) {
+        const retry = fieldsOf(response.subagentRetry);
+        const attempt = numberOf(retry.attempt);
+        subagent.retry = attempt === undefined ? undefined : `接口出错，正在第 ${attempt}${numberOf(retry.max_retries) ? `/${retry.max_retries}` : ""} 次重试`;
+      }
+      if (response.status === "async_launched" && id && !item.task) item.task = { id, state: "running", startedAt: item.at };
+      if (response.status === "completed") {
+        item.task = {
+          ...item.task,
+          state: "completed",
+          ...defined({
+            id,
+            tokens: numberOf(response.totalTokens),
+            toolCalls: numberOf(response.totalToolUseCount),
+            durationMs: numberOf(response.totalDurationMs),
+          }),
+        };
+        const handed = fieldsOf(response.handbackReport);
+        const report = nonBlank(handed.text);
+        if (report) Object.assign(subagent, { report: clip(report), final: true, ...defined({ warning: nonBlank(handed.warning) }) });
+      }
+      // Claude 的调用结果就是子代理的结论；发起时的内容是提示词，后台启动时的结果只是说明，都不算。
+      const text = ended ? result() : "";
+      if (text && isAsyncLaunch(text)) {
+        const launched = launchedAgent(text);
+        if (launched && !item.task) item.task = { id: launched, state: "running", startedAt: item.at };
+      } else if (text && !subagent.final && !isHandbackPointer(text) && !text.startsWith((item.input ?? "\0").slice(0, 200))) {
+        subagent.report = cleanReport(text) || text;
+      }
     }
   }
 
@@ -183,15 +289,34 @@ function annotate(item: ChatTool, update: Extract<SessionUpdate, { sessionUpdate
   if (typeof exit === "number") item.exitCode = exit;
 }
 
+/** 步骤记在哪次调用下面：子代理接着做时，归到最近的那一次。 */
+export function laneOwner(items: ChatItem[], parent: string, origin: ChatOrigin): number {
+  return items.findLastIndex((item) => item.type === "tool" && (item.toolCallId === parent || item.subagent?.lane === parent) && same(item, origin));
+}
+
+/** 把当前这段话挪进过程说明。 */
+export function shelveReport(subagent: ChatSubagent, at = 0): ChatSubagent {
+  const { report, reportAt, reportId: _id, final: _final, ...rest } = subagent;
+  if (!report?.trim()) return rest;
+  const notes = [...(subagent.notes ?? []), { at: reportAt ?? at, text: clip(report.trim(), NOTE_LIMIT) }];
+  return { ...rest, notes: notes.slice(-NOTE_COUNT) };
+}
+
 /** 子代理说的话记在发起它的调用上，不进主回复。 */
-function appendReport(items: ChatItem[], parent: string, chunk: string, origin: ChatOrigin): number {
-  const index = items.findLastIndex((item) => item.type === "tool" && item.toolCallId === parent && same(item, origin));
+function appendReport(items: ChatItem[], index: number, chunk: string, messageId: string | undefined): number {
   const launch = items[index];
-  if (launch?.type !== "tool" || !launch.subagent) return -1;
-  const { report = "", reportAt } = launch.subagent;
+  if (launch?.type !== "tool" || !launch.subagent || launch.subagent.final) return -1;
+  let subagent = launch.subagent;
+  const { report = "", reportAt, reportId } = subagent;
+  if (!report && !chunk.trim()) return -1;
   // 中间又调用过工具的话，之前那段只是过程说明。
-  const stale = reportAt !== undefined && items.slice(reportAt).some((item) => item.type === "tool" && item.parent === parent);
-  items[index] = { ...launch, subagent: { ...launch.subagent, report: clip(stale ? chunk : report + chunk), reportAt: items.length } };
+  const stale = reportAt !== undefined && items.slice(reportAt).some((item) => item.type === "tool" && item.parent === launch.toolCallId && !item.handback);
+  if (stale) subagent = shelveReport(subagent);
+  const joined = !stale && report && messageId && reportId && messageId !== reportId ? `${report}\n\n${chunk}` : (stale ? "" : report) + chunk;
+  items[index] = {
+    ...launch,
+    subagent: { ...subagent, report: clip(joined), reportAt: stale || reportAt === undefined ? items.length : reportAt, ...(messageId ? { reportId: messageId } : {}) },
+  };
   return index;
 }
 
@@ -216,7 +341,7 @@ export function mergeUpdate(items: ChatItem[], update: SessionUpdate, origin: Ch
   const parentId = parent ?? (update._meta as ToolMeta | null | undefined)?.claudeCode?.parentToolUseId;
   if (update.sessionUpdate === "agent_message_chunk" || update.sessionUpdate === "agent_thought_chunk") {
     const type = update.sessionUpdate === "agent_message_chunk" ? "assistant" : "thought";
-    if (parentId) return type === "assistant" ? appendReport(items, parentId, blockText(update.content), origin) : -1;
+    if (parentId) return type === "assistant" ? appendReport(items, laneOwner(items, parentId, origin), blockText(update.content), update.messageId ?? undefined) : -1;
     return appendText(items, type, blockText(update.content), update.messageId ?? undefined, origin, now);
   }
   if (update.sessionUpdate === "tool_call" || update.sessionUpdate === "tool_call_update") {
@@ -243,10 +368,14 @@ export function mergeUpdate(items: ChatItem[], update: SessionUpdate, origin: Ch
     };
     if (next.type !== "tool") return -1;
     const input = describe(update.rawInput, INPUT_LIMIT);
-    if (input) next.input = input;
+    // 子代理的 input 是任务说明，别被别的字段盖掉。
+    if (input && !(next.subagent?.resumed || next.handback)) next.input = input;
     const output = describe(update.rawOutput, OUTPUT_LIMIT);
     if (output) next.output = output;
-    if (parentId && parentId !== next.toolCallId) next.parent = parentId;
+    if (parentId && parentId !== next.toolCallId && !(found && next.parent)) {
+      const owner = items[laneOwner(items, parentId, origin)];
+      next.parent = owner?.type === "tool" ? owner.toolCallId : parentId;
+    }
     annotate(next, update);
     if (index < 0) return items.push(next) - 1;
     items[index] = next;
@@ -296,8 +425,23 @@ export function handoffText(items: ChatItem[]): string {
     if (item.type === "plan") return [`## ${speaker(item)} 的计划\n${item.entries.map((entry) => `- [${entry.status}] ${entry.content}`).join("\n")}`];
     if (item.type !== "tool" || item.parent) return [];
     if (item.subagent) {
-      const report = item.subagent.report ? `\n${clip(item.subagent.report, 4_000)}` : "";
-      return [`## ${speaker(item)} 的子代理：${item.description ?? item.title}（${item.status}）${report}`];
+      const handed = items.findLast((other) => other.type === "tool" && other.handback && other.parent === item.toolCallId && other.status !== "failed");
+      const said = item.subagent.final ? item.subagent.report : ((handed?.type === "tool" ? handed.input : undefined) ?? item.subagent.report);
+      const report = said && !isAsyncLaunch(said) ? `\n${clip(said, 4_000)}` : "";
+      return [`## ${speaker(item)} 的子代理：${item.description ?? item.title}（${item.task?.state ?? item.status}）${report}`];
+    }
+    const workflow = workflowOf(item);
+    if (workflow) {
+      const done = workflow.agents.filter((agent) => agent.state === "done").length;
+      const detail = [
+        workflow.description,
+        workflow.agents.length ? `代理完成 ${done}/${workflow.agents.length}` : "",
+        item.task?.error,
+        workflow.result && clip(workflow.result, 4_000),
+      ]
+        .filter(Boolean)
+        .join("\n");
+      return [`## ${speaker(item)} 的工作流：${workflowName(workflow)}（${item.task?.state ?? item.status}）${detail ? `\n${detail}` : ""}`];
     }
     const files = item.content.flatMap((part) => (part.type === "diff" ? [part.path] : []));
     const detail = [item.input && clip(item.input, 300), files.length && `改动文件：${files.join("、")}`].filter(Boolean).join("\n");

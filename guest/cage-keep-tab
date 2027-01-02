@@ -1,49 +1,405 @@
 #!/usr/bin/env python3
-"""浏览器至少保留一个标签；最后一个关掉后自动打开空标签。"""
+"""浏览器至少保留一个标签。
+
+只剩一个标签时拦下关闭操作：空白页保持不动，其他页面在同一个窗口里换成空白页，
+浏览器窗口不会被关掉再重开。拦不住的情况（右键菜单、页面自己关闭）仍按原样补开。
+"""
+import base64
+import ctypes
 import fcntl
 import json
 import os
+import select
+import socket
+import struct
 import subprocess
 import time
 import urllib.error
 import urllib.request
 
-DEBUG = "http://127.0.0.1:9222"
+DEBUG_PORT = 9222
+DEBUG = f"http://127.0.0.1:{DEBUG_PORT}"
+DISPLAY = ":1"
+PROFILES = "/home/cage/.cage/browsers"
+OPENER = "/usr/local/bin/cage-open"
 LOCK = "/tmp/cage-keep-tab.lock"
 ACCOUNT_FILE = "/tmp/cage-browser-account"
 HOLD_FILE = "/tmp/cage-browser-hold"
+BLANK = "about:blank"
+TICK = 0.3
+
+# ---------- 调试接口 ----------
+
+
+def http_json(path, timeout=1.0):
+    with urllib.request.urlopen(DEBUG + path, timeout=timeout) as resp:
+        return json.load(resp)
+
+
+def is_tab(target):
+    return target.get("type") == "page" and not (target.get("url") or "").startswith("devtools://")
 
 
 def pages():
-    with urllib.request.urlopen(DEBUG + "/json", timeout=1) as resp:
-        targets = json.load(resp)
-    return [item for item in targets if item.get("type") == "page"]
+    return [item for item in http_json("/json") if is_tab(item)]
 
 
 def open_blank():
-    request = urllib.request.Request(DEBUG + "/json/new?about:blank", method="PUT")
+    request = urllib.request.Request(DEBUG + "/json/new?" + BLANK, method="PUT")
     try:
         urllib.request.urlopen(request, timeout=2).read()
         return
     except urllib.error.HTTPError:
-        urllib.request.urlopen(DEBUG + "/json/new?about:blank", timeout=2).read()
+        urllib.request.urlopen(DEBUG + "/json/new?" + BLANK, timeout=2).read()
+
+
+class Devtools:
+    """一次性的浏览器级调试连接。"""
+
+    def __init__(self, timeout=2.0):
+        url = http_json("/json/version", timeout)["webSocketDebuggerUrl"]
+        path = url.split("/", 3)[3]
+        self.sock = socket.create_connection(("127.0.0.1", DEBUG_PORT), timeout=timeout)
+        self.buffer = b""
+        self.serial = 0
+        key = base64.b64encode(os.urandom(16)).decode()
+        self.sock.sendall(
+            (
+                f"GET /{path} HTTP/1.1\r\nHost: 127.0.0.1:{DEBUG_PORT}\r\nUpgrade: websocket\r\n"
+                f"Connection: Upgrade\r\nSec-WebSocket-Key: {key}\r\nSec-WebSocket-Version: 13\r\n\r\n"
+            ).encode()
+        )
+        while b"\r\n\r\n" not in self.buffer:
+            self._fill()
+        head, self.buffer = self.buffer.split(b"\r\n\r\n", 1)
+        if b" 101 " not in head.split(b"\r\n", 1)[0] + b" ":
+            self.close()
+            raise RuntimeError("websocket upgrade failed")
+
+    def _fill(self):
+        chunk = self.sock.recv(65536)
+        if not chunk:
+            raise EOFError("websocket closed")
+        self.buffer += chunk
+
+    def _read(self, size):
+        while len(self.buffer) < size:
+            self._fill()
+        data, self.buffer = self.buffer[:size], self.buffer[size:]
+        return data
+
+    def _send(self, payload):
+        mask = os.urandom(4)
+        size = len(payload)
+        if size < 126:
+            header = bytes([0x81, 0x80 | size])
+        else:
+            header = bytes([0x81, 0x80 | 126]) + struct.pack("!H", size)
+        self.sock.sendall(header + mask + bytes(b ^ mask[i % 4] for i, b in enumerate(payload)))
+
+    def _receive(self):
+        message = b""
+        while True:
+            first, second = self._read(2)
+            opcode, size = first & 0x0F, second & 0x7F
+            if size == 126:
+                size = struct.unpack("!H", self._read(2))[0]
+            elif size == 127:
+                size = struct.unpack("!Q", self._read(8))[0]
+            payload = self._read(size)
+            if opcode == 0x8:
+                raise EOFError("websocket closed")
+            if opcode in (0x0, 0x1, 0x2):
+                message += payload
+                if first & 0x80:
+                    return json.loads(message.decode())
+
+    def call(self, method, **params):
+        self.serial += 1
+        self._send(json.dumps({"id": self.serial, "method": method, "params": params}).encode())
+        while True:
+            reply = self._receive()
+            if reply.get("id") == self.serial:
+                if "error" in reply:
+                    raise RuntimeError(reply["error"].get("message", method))
+                return reply.get("result", {})
+
+    def close(self):
+        self.sock.close()
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_):
+        self.close()
+
+
+def is_blank(url):
+    return url in ("", BLANK, "chrome://newtab/", "chrome://new-tab-page/")
+
+
+def replace_last_tab():
+    """在同一窗口里先开空白页，再关掉原来的标签。"""
+    with Devtools() as tools:
+        tabs = [item for item in tools.call("Target.getTargets")["targetInfos"] if is_tab(item)]
+        if len(tabs) != 1:
+            return False
+        tab = tabs[0]
+        if not is_blank(tab.get("url") or ""):
+            tools.call("Target.createTarget", url=BLANK, newWindow=False)
+            tools.call("Target.closeTarget", targetId=tab["targetId"])
+        return True
+
+
+def window_bounds(target_id):
+    with Devtools() as tools:
+        return tools.call("Browser.getWindowForTarget", targetId=target_id)["bounds"]
+
+
+# ---------- 标签栏位置 ----------
+
+STRIP_HEIGHT = 48
+SCAN_ROW = 9
+TOOLBAR_ROW = 42
+CLOSE_ROW = 23
+CLOSE_INSET = 14
+CLOSE_REACH = 16
+WINDOW_CLOSE_WIDTH = 36
+
+
+def near(a, b, limit=18):
+    return abs(a[0] - b[0]) + abs(a[1] - b[1]) + abs(a[2] - b[2]) <= limit
+
+
+def find_tab(pixel, width):
+    """在标签栏截图里找唯一标签的左右边界。pixel(x, y) 返回颜色。"""
+    limit = min(width, 480)
+    if limit < 200:
+        return None
+    frame = pixel(limit - 1, 2)
+    tab = pixel(limit - 1, TOOLBAR_ROW)
+    if near(frame, tab):
+        return None
+    best, start = None, None
+    for x in range(limit + 1):
+        inside = x < limit and near(pixel(x, SCAN_ROW), tab)
+        if inside and start is None:
+            start = x
+        elif not inside and start is not None:
+            if best is None or x - start > best[1] - best[0]:
+                best = (start, x)
+            start = None
+    if best is None or best[1] >= limit or not 90 <= best[1] - best[0] <= 320:
+        return None
+    return best
+
+
+def closes_tab(button, x, y, tab, width):
+    """这次点击会不会关掉唯一的标签或整个窗口。"""
+    if tab is None or y >= 40:
+        return False
+    left, right = tab
+    if button == 2:
+        return left - 6 <= x <= right + 6
+    if button != 1:
+        return False
+    if x >= width - WINDOW_CLOSE_WIDTH:
+        return True
+    return abs(x - (right - CLOSE_INSET)) <= CLOSE_REACH and abs(y - CLOSE_ROW) <= CLOSE_REACH
+
+
+# ---------- X11 输入拦截 ----------
+
+KEY_PRESS, BUTTON_PRESS = 2, 4
+SHIFT, LOCK, CONTROL, MOD2, ANY_MODIFIER = 1, 2, 4, 16, 1 << 15
+SYNC, ASYNC = 0, 1
+ASYNC_POINTER, REPLAY_POINTER = 0, 2
+# Ctrl+W、Ctrl+F4 关标签，其余组合关闭整个窗口或退出浏览器。
+CLOSE_KEYS = (
+    (b"w", CONTROL),
+    (b"F4", CONTROL),
+    (b"w", CONTROL | SHIFT),
+    (b"q", CONTROL | SHIFT),
+    (b"q", CONTROL),
+)
+
+
+class InputEvent(ctypes.Structure):
+    _fields_ = [
+        ("type", ctypes.c_int),
+        ("serial", ctypes.c_ulong),
+        ("send_event", ctypes.c_int),
+        ("display", ctypes.c_void_p),
+        ("window", ctypes.c_ulong),
+        ("root", ctypes.c_ulong),
+        ("subwindow", ctypes.c_ulong),
+        ("time", ctypes.c_ulong),
+        ("x", ctypes.c_int),
+        ("y", ctypes.c_int),
+        ("x_root", ctypes.c_int),
+        ("y_root", ctypes.c_int),
+        ("state", ctypes.c_uint),
+        ("detail", ctypes.c_uint),
+        ("same_screen", ctypes.c_int),
+    ]
+
+
+class XEvent(ctypes.Union):
+    _fields_ = [("input", InputEvent), ("pad", ctypes.c_long * 24)]
+
+
+class XImage(ctypes.Structure):
+    _fields_ = [
+        ("width", ctypes.c_int),
+        ("height", ctypes.c_int),
+        ("xoffset", ctypes.c_int),
+        ("format", ctypes.c_int),
+        ("data", ctypes.c_void_p),
+        ("byte_order", ctypes.c_int),
+        ("bitmap_unit", ctypes.c_int),
+        ("bitmap_bit_order", ctypes.c_int),
+        ("bitmap_pad", ctypes.c_int),
+        ("depth", ctypes.c_int),
+        ("bytes_per_line", ctypes.c_int),
+        ("bits_per_pixel", ctypes.c_int),
+    ]
+
+
+ERROR_HANDLER = ctypes.CFUNCTYPE(ctypes.c_int, ctypes.c_void_p, ctypes.c_void_p)
+
+
+class InputGuard:
+    def __init__(self, display):
+        x = self.x = ctypes.CDLL("libX11.so.6")
+        ptr, win, integer, uint = ctypes.c_void_p, ctypes.c_ulong, ctypes.c_int, ctypes.c_uint
+        signatures = {
+            "XOpenDisplay": (ptr, [ctypes.c_char_p]),
+            "XDefaultRootWindow": (win, [ptr]),
+            "XConnectionNumber": (integer, [ptr]),
+            "XPending": (integer, [ptr]),
+            "XNextEvent": (integer, [ptr, ptr]),
+            "XFlush": (integer, [ptr]),
+            "XStringToKeysym": (win, [ctypes.c_char_p]),
+            "XKeysymToKeycode": (ctypes.c_ubyte, [ptr, win]),
+            "XGrabKey": (integer, [ptr, integer, uint, win, integer, integer, integer]),
+            "XUngrabKey": (integer, [ptr, integer, uint, win]),
+            "XGrabButton": (integer, [ptr, uint, uint, win, integer, uint, integer, integer, win, win]),
+            "XUngrabButton": (integer, [ptr, uint, uint, win]),
+            "XAllowEvents": (integer, [ptr, integer, win]),
+            "XGetGeometry": (integer, [ptr, win] + [ptr] * 7),
+            "XGetImage": (ctypes.POINTER(XImage), [ptr, win, integer, integer, uint, uint, win, integer]),
+            "XDestroyImage": (integer, [ctypes.POINTER(XImage)]),
+            "XSetErrorHandler": (ptr, [ERROR_HANDLER]),
+        }
+        for name, (result, args) in signatures.items():
+            function = getattr(x, name)
+            function.restype, function.argtypes = result, args
+        # 个别按键被窗口管理器占用时忽略即可，默认处理会直接退出进程。
+        self._ignore = ERROR_HANDLER(lambda *_: 0)
+        x.XSetErrorHandler(self._ignore)
+        self.display = x.XOpenDisplay(display.encode())
+        if not self.display:
+            raise RuntimeError("cannot open display")
+        self.root = x.XDefaultRootWindow(self.display)
+        self.fd = x.XConnectionNumber(self.display)
+        self.keys = [(x.XKeysymToKeycode(self.display, x.XStringToKeysym(name)), mods) for name, mods in CLOSE_KEYS]
+        self.armed = False
+
+    def arm(self, on):
+        if on == self.armed:
+            return
+        self.armed = on
+        x, d, root = self.x, self.display, self.root
+        for code, mods in self.keys:
+            if not code:
+                continue
+            for extra in (0, LOCK, MOD2, LOCK | MOD2):
+                if on:
+                    x.XGrabKey(d, code, mods | extra, root, 0, ASYNC, ASYNC)
+                else:
+                    x.XUngrabKey(d, code, mods | extra, root)
+        for button in (1, 2):
+            if on:
+                # 同步抓取：先看点击位置，无关的点击原样交还给浏览器。
+                x.XGrabButton(d, button, ANY_MODIFIER, root, 0, 1 << 2, SYNC, ASYNC, 0, 0)
+            else:
+                x.XUngrabButton(d, button, ANY_MODIFIER, root)
+        x.XFlush(d)
+
+    def width(self):
+        root, gx, gy = ctypes.c_ulong(), ctypes.c_int(), ctypes.c_int()
+        w, h, border, depth = (ctypes.c_uint() for _ in range(4))
+        self.x.XGetGeometry(self.display, self.root, *(ctypes.byref(v) for v in (root, gx, gy, w, h, border, depth)))
+        return w.value
+
+    def locate(self, width):
+        scan = min(width, 480)
+        if scan < 200:
+            return None
+        image = self.x.XGetImage(self.display, self.root, 0, 0, scan, STRIP_HEIGHT, 0xFFFFFFFF, 2)
+        if not image:
+            return None
+        try:
+            info = image.contents
+            if info.bits_per_pixel != 32:
+                return None
+            stride = info.bytes_per_line
+            data = ctypes.string_at(info.data, stride * STRIP_HEIGHT)
+        finally:
+            self.x.XDestroyImage(image)
+        return find_tab(lambda px, py: data[py * stride + px * 4 : py * stride + px * 4 + 3], scan)
+
+    def poll(self, still_last):
+        """处理积压的输入，返回是否拦下了关闭操作。"""
+        caught = False
+        while self.x.XPending(self.display):
+            event = XEvent()
+            self.x.XNextEvent(self.display, ctypes.byref(event))
+            item = event.input
+            if item.type == KEY_PRESS:
+                caught = True
+            elif item.type == BUTTON_PRESS:
+                mode = REPLAY_POINTER
+                try:
+                    if self.armed and item.y_root < 40:
+                        width = self.width()
+                        if closes_tab(item.detail, item.x_root, item.y_root, self.locate(width), width) and still_last():
+                            mode = ASYNC_POINTER
+                            caught = True
+                except Exception:
+                    mode = REPLAY_POINTER
+                finally:
+                    self.x.XAllowEvents(self.display, mode, item.time)
+                    self.x.XFlush(self.display)
+        return caught
+
+
+# ---------- 进程 ----------
+
+
+def browser_pids(profile):
+    flag = f"--user-data-dir={profile}"
+    found = []
+    for entry in os.listdir("/proc"):
+        if not entry.isdigit():
+            continue
+        try:
+            with open(f"/proc/{entry}/cmdline", "rb") as fh:
+                line = fh.read().replace(b"\0", b" ").decode("utf-8", "replace")
+        except OSError:
+            continue
+        args = line.split()
+        if args and "chromium" in args[0] and flag in args and not any(a.startswith("--type=") for a in args):
+            found.append(int(entry))
+    return found
 
 
 def browser_running(profile):
-    result = subprocess.run(
-        ["pgrep", "-af", "--", f"--user-data-dir={profile}"],
-        capture_output=True,
-        text=True,
-    )
-    return any("--type=" not in line and "chromium" in line for line in result.stdout.splitlines())
+    return bool(browser_pids(profile))
 
 
 def stop_browser(profile):
-    subprocess.run(
-        ["pkill", "-f", "--", f"--user-data-dir={profile}"],
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-    )
+    subprocess.run(["pkill", "-f", "--", f"--user-data-dir={profile}( |$)"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     for _ in range(20):
         if not browser_running(profile):
             return
@@ -52,66 +408,126 @@ def stop_browser(profile):
 
 def active_account():
     try:
-        value = open(ACCOUNT_FILE, encoding="utf-8").read().strip()
+        with open(ACCOUNT_FILE, encoding="utf-8") as fh:
+            value = fh.read().strip()
     except OSError:
         value = ""
-    return value or "default"
+    return value or os.environ.get("CAGE_ACCOUNT") or "default"
+
+
+def relaunch(account):
+    env = os.environ.copy()
+    env["CAGE_ACCOUNT"] = account
+    env.pop("CAGE_FRESH", None)
+    subprocess.run([OPENER], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
+
+
+def still_last():
+    return len(pages()) == 1
+
+
+class Keeper:
+    def __init__(self, guard):
+        self.guard = guard
+        self.account = ""
+        self.reset()
+
+    def reset(self):
+        self.missing_since = 0.0
+        self.seen_page = False
+        self.failing_since = 0.0
+        self.checked_at = 0.0
+        self.checked_tab = ""
+        self.maximized = False
+        self.arm(False)
+
+    def arm(self, on):
+        if self.guard:
+            self.guard.arm(on)
+
+    def guardable(self, tab_id):
+        now = time.time()
+        if tab_id != self.checked_tab or now - self.checked_at > 1.0:
+            bounds = window_bounds(tab_id)
+            self.maximized = bounds.get("windowState") == "maximized" and bounds.get("top", 0) == 0 and bounds.get("left", 0) == 0
+            self.checked_tab, self.checked_at = tab_id, now
+        return self.maximized
+
+    def tick(self):
+        account = active_account()
+        if account != self.account:
+            self.account = account
+            self.reset()
+        profile = f"{PROFILES}/{account}"
+        if os.path.exists(HOLD_FILE):
+            self.reset()
+            return
+        if not browser_running(profile):
+            self.arm(False)
+            self.seen_page = False
+            self.failing_since = 0.0
+            if self.missing_since == 0:
+                self.missing_since = time.time()
+            elif time.time() - self.missing_since >= 0.6:
+                if active_account() == account and not os.path.exists(HOLD_FILE):
+                    relaunch(account)
+                    time.sleep(1.0)
+                self.missing_since = 0.0
+            return
+        self.missing_since = 0.0
+        try:
+            current = pages()
+        except Exception:
+            self.arm(False)
+            if not self.seen_page:
+                return
+            # 最后一个标签关掉后浏览器正在退出；机器繁忙时接口也可能短暂无响应，多等一会儿。
+            if self.failing_since == 0:
+                self.failing_since = time.time()
+            elif time.time() - self.failing_since >= 8:
+                stop_browser(profile)
+                self.reset()
+            return
+        self.failing_since = 0.0
+        if current:
+            self.seen_page = True
+        elif self.seen_page:
+            self.arm(False)
+            open_blank()
+            return
+        self.arm(len(current) == 1 and self.guard is not None and self.guardable(current[0]["id"]))
+
+    def handle_input(self):
+        if self.guard and self.guard.poll(still_last) and not replace_last_tab():
+            self.arm(False)
 
 
 def main():
-    account = os.environ.get("CAGE_ACCOUNT") or active_account()
-    profile = f"/home/cage/.cage/browsers/{account}"
     lock = open(LOCK, "w")
     try:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except BlockingIOError:
         return
-
-    missing_since = 0.0
-    seen_page = False
-    cdp_failures = 0
+    try:
+        guard = InputGuard(DISPLAY)
+    except Exception:
+        guard = None
+    keeper = Keeper(guard)
+    next_tick = 0.0
     while True:
-        time.sleep(0.4)
-        if active_account() != account:
-            return
-        if os.path.exists(HOLD_FILE):
-            continue
-        if not browser_running(profile):
-            seen_page = False
-            cdp_failures = 0
-            if missing_since == 0:
-                missing_since = time.time()
-            elif time.time() - missing_since >= 0.6:
-                if active_account() != account:
-                    return
-                env = os.environ.copy()
-                env["CAGE_ACCOUNT"] = account
-                subprocess.run(
-                    ["/usr/local/bin/cage-open"],
-                    env=env,
-                    stdout=subprocess.DEVNULL,
-                    stderr=subprocess.DEVNULL,
-                    check=False,
-                )
-                missing_since = 0.0
-                time.sleep(1.0)
-            continue
-        missing_since = 0.0
         try:
-            current = pages()
-            cdp_failures = 0
-            if current:
-                seen_page = True
-            elif seen_page:
-                open_blank()
+            keeper.handle_input()
+            if time.time() >= next_tick:
+                next_tick = time.time() + TICK
+                keeper.tick()
+                keeper.handle_input()
         except Exception:
-            if not seen_page:
-                continue
-            cdp_failures += 1
-            if cdp_failures >= 3:
-                stop_browser(profile)
-                seen_page = False
-                cdp_failures = 0
+            keeper.arm(False)
+        wait = max(0.0, next_tick - time.time())
+        if guard:
+            select.select([guard.fd], [], [], wait)
+        else:
+            time.sleep(wait)
 
 
 if __name__ == "__main__":

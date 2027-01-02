@@ -1,0 +1,1059 @@
+/* 虚拟机页：上方指标，下方进程表占满剩余高度并在表内滚动。 */
+
+#layer-vm .page-body {
+  container: vm / inline-size;
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  min-height: 100%;
+  max-width: 1320px;
+  padding: 18px 28px 20px;
+}
+#vm {
+  display: flex;
+  flex: 1 0 auto;
+  flex-direction: column;
+  min-width: 0;
+}
+#vm-live {
+  display: flex;
+  flex: 1 0 auto;
+  flex-direction: column;
+  gap: 12px;
+}
+#vm button:focus-visible,
+.vm-row:focus-visible {
+  outline: 2px solid var(--faint);
+  outline-offset: -2px;
+}
+#vm mark {
+  border-radius: 2px;
+  background: var(--find);
+  color: inherit;
+}
+.vm-card {
+  min-width: 0;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--raised);
+}
+
+/* 控件 */
+.vm-btn {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  white-space: nowrap;
+}
+.vm-btn .icon {
+  width: 15px;
+  height: 15px;
+}
+.vm-btn.small {
+  height: 26px;
+  padding: 0 10px;
+  font-size: 12px;
+}
+.vm-btn.small .icon {
+  width: 13px;
+  height: 13px;
+}
+.vm-btn.danger {
+  color: var(--danger);
+}
+.vm-btn.danger:hover:not(:disabled) {
+  border-color: var(--danger-line);
+  background: var(--danger-soft);
+}
+button.vm-danger-solid {
+  border-color: var(--danger);
+  background: var(--danger);
+  color: light-dark(#ffffff, #1c1c1e);
+}
+button.vm-danger-solid:hover:not(:disabled) {
+  background: var(--danger);
+  opacity: 0.88;
+}
+button.vm-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 1px 4px;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--muted);
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+button.vm-link:hover:not(:disabled) {
+  background: var(--hover);
+  color: var(--ink);
+}
+button.vm-link.warn {
+  color: var(--warning);
+}
+.vm-link .icon {
+  width: 13px;
+  height: 13px;
+}
+
+/* 空状态与状态行 */
+.vm-empty {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 48px 0 80px;
+  text-align: center;
+}
+.vm-empty-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 48px;
+  height: 48px;
+  margin-bottom: 6px;
+  border-radius: 14px;
+  background: var(--chrome-dark);
+  color: var(--muted);
+}
+.vm-empty-icon .icon {
+  width: 22px;
+  height: 22px;
+}
+.vm-empty-icon .spinner {
+  width: 18px;
+  height: 18px;
+  border-width: 2px;
+}
+.vm-empty strong {
+  font-size: 15px;
+}
+.vm-empty p {
+  max-width: 420px;
+  margin: 0;
+}
+.vm-empty .vm-btn {
+  margin-top: 10px;
+}
+.vm-summary {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 16px;
+  min-height: 22px;
+  color: var(--muted);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+.vm-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  color: var(--ink);
+  font-size: 13px;
+}
+.vm-status strong {
+  font-weight: 600;
+}
+#vm-live.paused .vm-refresh {
+  color: var(--warning);
+}
+.vm-banner {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 8px 7px 12px;
+  border: 1px solid var(--warning-line);
+  border-radius: 10px;
+  background: var(--warning-soft);
+  color: var(--warning);
+}
+
+/* 指标 */
+.vm-metrics {
+  display: grid;
+  flex: none;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+}
+.vm-metric,
+.vm-traffic {
+  --accent: var(--ink);
+  display: flex;
+  flex-direction: column;
+  padding: 12px 14px;
+}
+.vm-metric.warn {
+  --accent: var(--warning);
+}
+.vm-metric.danger {
+  --accent: var(--danger);
+}
+.vm-metric-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 22px;
+  color: var(--muted);
+  font-size: 12px;
+}
+.vm-metric-head .icon {
+  width: 14px;
+  height: 14px;
+}
+.vm-metric-title {
+  font-weight: 550;
+  white-space: nowrap;
+}
+.vm-metric-head .icon-button {
+  padding: 3px;
+  color: var(--faint);
+}
+.vm-metric-head .icon-button:hover,
+.vm-metric-head .icon-button.on {
+  color: var(--ink);
+}
+.vm-metric-head .icon-button.on {
+  background: var(--selected);
+}
+.vm-metric-head .vm-link {
+  margin-right: -4px;
+}
+.vm-metric-share {
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+.vm-metric-main {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  margin: 6px 0 8px;
+  overflow: hidden;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+.vm-metric-value {
+  flex: none;
+  font-size: 22px;
+  font-weight: 650;
+  line-height: 1.25;
+  letter-spacing: -0.01em;
+}
+.vm-metric.warn .vm-metric-value,
+.vm-metric.danger .vm-metric-value,
+.vm-metric.warn .vm-metric-share,
+.vm-metric.danger .vm-metric-share {
+  color: var(--accent);
+}
+.vm-metric-total {
+  overflow: hidden;
+  color: var(--muted);
+  font-size: 12px;
+  text-overflow: ellipsis;
+}
+#vm-live.loading .vm-metric-value {
+  color: var(--faint);
+}
+.vm-bar {
+  display: flex;
+  flex: none;
+  height: 5px;
+  overflow: hidden;
+  border-radius: 99px;
+  background: var(--chrome-dark);
+}
+.vm-bar i {
+  display: block;
+  flex: none;
+  height: 100%;
+  background: var(--accent);
+  transition: width 0.4s ease;
+}
+.vm-bar i.extra {
+  background: var(--faint);
+  opacity: 0.45;
+}
+.vm-metric-detail {
+  margin-top: 7px;
+  overflow: hidden;
+  color: var(--muted);
+  font-size: 12px;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  font-variant-numeric: tabular-nums;
+}
+.vm-metric > .vm-metric-detail {
+  margin-bottom: 10px;
+}
+.vm-metric > .vm-chart {
+  margin-top: auto;
+}
+.vm-facts {
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
+  gap: 2px;
+  min-height: 40px;
+  margin: auto 0 0;
+  font-size: 12px;
+}
+.vm-facts > div {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  white-space: nowrap;
+}
+.vm-facts dt {
+  color: var(--muted);
+}
+.vm-facts dd {
+  margin: 0;
+  font-variant-numeric: tabular-nums;
+}
+.vm-facts b {
+  font-weight: 550;
+}
+.vm-facts small {
+  overflow: hidden;
+  color: var(--faint);
+  font-size: 11px;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+/* 趋势曲线 */
+.vm-chart {
+  position: relative;
+  flex: none;
+  height: 40px;
+  border-bottom: 1px solid var(--line);
+  color: var(--muted);
+  cursor: crosshair;
+}
+.vm-metric.warn .vm-chart,
+.vm-metric.danger .vm-chart {
+  color: var(--accent);
+}
+.vm-chart svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+}
+.vm-chart-area {
+  fill: currentColor;
+  opacity: 0.12;
+}
+.vm-chart-line {
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.5;
+  stroke-linejoin: round;
+  stroke-linecap: round;
+}
+.vm-chart-wait {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+  color: var(--faint);
+  font-size: 11px;
+  white-space: nowrap;
+}
+.vm-chart-cursor {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 1px;
+  background: var(--line-strong);
+  pointer-events: none;
+}
+.vm-chart-dot {
+  position: absolute;
+  width: 7px;
+  height: 7px;
+  border: 1.5px solid var(--raised);
+  border-radius: 50%;
+  background: currentColor;
+  transform: translate(-50%, -50%);
+  pointer-events: none;
+}
+.vm-chart-tip {
+  position: absolute;
+  bottom: calc(100% + 4px);
+  z-index: 3;
+  padding: 1px 7px;
+  border-radius: 6px;
+  background: var(--button);
+  color: var(--on-button);
+  font-size: 11px;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+  pointer-events: none;
+}
+
+/* 网络流量 */
+.vm-traffic {
+  grid-column: 1 / -1;
+}
+.vm-flows {
+  display: grid;
+  flex: 1;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px 28px;
+  margin-top: 6px;
+}
+.vm-flow {
+  display: grid;
+  grid-template-columns: 170px minmax(0, 1fr);
+  align-items: end;
+  gap: 16px;
+  min-width: 0;
+}
+.vm-flow.down .vm-chart,
+.vm-flow.down .vm-flow-label .icon {
+  color: var(--cursor-ink);
+}
+.vm-flow.up .vm-chart,
+.vm-flow.up .vm-flow-label .icon {
+  color: var(--codex-ink);
+}
+.vm-flow-text {
+  min-width: 0;
+}
+.vm-flow-main {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  white-space: nowrap;
+}
+.vm-flow-label {
+  display: inline-flex;
+  align-items: center;
+  align-self: center;
+  gap: 3px;
+  color: var(--muted);
+  font-size: 12px;
+}
+.vm-flow-label .icon {
+  width: 13px;
+  height: 13px;
+}
+.vm-flow-rate {
+  font-size: 17px;
+  font-weight: 650;
+  line-height: 1.3;
+  font-variant-numeric: tabular-nums;
+}
+.vm-flow .vm-metric-detail {
+  margin-top: 2px;
+}
+
+/* 进程表工具栏 */
+.vm-procs {
+  display: flex;
+  flex: 1 1 0;
+  flex-direction: column;
+  min-height: 380px;
+  overflow: hidden;
+}
+.vm-proc-head {
+  display: flex;
+  flex: none;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 10px;
+  padding: 10px 12px;
+  border-bottom: 1px solid var(--line);
+}
+.vm-proc-head > strong {
+  padding-left: 2px;
+  font-weight: 600;
+}
+.vm-seg {
+  display: inline-flex;
+  flex: none;
+  gap: 2px;
+  padding: 2px;
+  border-radius: 8px;
+  background: var(--chrome-dark);
+}
+.vm-seg button {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 24px;
+  padding: 0 9px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--muted);
+  font-size: 12px;
+  white-space: nowrap;
+}
+.vm-seg button:hover:not(:disabled) {
+  background: transparent;
+  color: var(--ink);
+}
+.vm-seg button.active,
+.vm-seg button.active:hover:not(:disabled) {
+  background: light-dark(#ffffff, #45454a);
+  color: var(--ink);
+  font-weight: 550;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.12);
+}
+.vm-seg button.zero {
+  color: var(--faint);
+}
+.vm-seg em {
+  color: var(--faint);
+  font-size: 11px;
+  font-style: normal;
+  font-weight: 400;
+  font-variant-numeric: tabular-nums;
+}
+.vm-seg button.active em {
+  color: var(--muted);
+}
+.vm-seg .icon {
+  width: 13px;
+  height: 13px;
+}
+.vm-search {
+  display: flex;
+  flex: 0 1 260px;
+  align-items: center;
+  gap: 6px;
+  min-width: 160px;
+  height: 28px;
+  padding: 0 5px 0 9px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--surface);
+  color: var(--faint);
+  cursor: text;
+  transition: border-color 0.15s;
+}
+.vm-search:focus-within {
+  border-color: var(--faint);
+}
+.vm-search .icon {
+  width: 14px;
+  height: 14px;
+}
+.vm-search input {
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--ink);
+  font-size: 12px;
+}
+.vm-search input::placeholder {
+  color: var(--faint);
+}
+.vm-search kbd {
+  padding: 0 5px;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  font: 11px/16px -apple-system, sans-serif;
+}
+.vm-search:focus-within kbd {
+  display: none;
+}
+.vm-search-clear {
+  padding: 2px;
+  color: var(--muted);
+}
+.vm-search-clear .icon {
+  width: 13px;
+  height: 13px;
+}
+button.vm-tool {
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  color: var(--muted);
+}
+button.vm-tool:hover:not(:disabled) {
+  color: var(--ink);
+}
+.vm-tool .icon {
+  width: 14px;
+  height: 14px;
+}
+
+/* 进程表 */
+.vm-table-wrap {
+  flex: 1;
+  min-height: 0;
+  overflow-x: hidden;
+  overflow-y: auto;
+  scrollbar-gutter: stable;
+  scroll-padding: 34px 0 8px;
+}
+.vm-grid {
+  display: grid;
+  grid-template-columns: minmax(200px, 2.2fr) minmax(120px, 1fr) 56px 76px 76px 84px 64px 24px;
+  gap: 10px;
+  align-items: center;
+  padding: 0 6px 0 8px;
+  font-variant-numeric: tabular-nums;
+}
+.vm-grid > * {
+  min-width: 0;
+}
+.vm-grid .num {
+  text-align: right;
+}
+.vm-cols {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  height: 30px;
+  padding: 0 12px 0 14px;
+  border-bottom: 1px solid var(--line);
+  background: var(--raised);
+  color: var(--muted);
+  font-size: 12px;
+}
+.vm-cols button {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  height: 100%;
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: inherit;
+  white-space: nowrap;
+}
+.vm-cols button.c-name {
+  padding-left: 26px;
+}
+.flat .vm-cols button.c-name {
+  padding-left: 0;
+}
+.vm-cols button.num {
+  flex-direction: row-reverse;
+  padding-right: 6px;
+}
+.vm-cols button:hover:not(:disabled) {
+  background: transparent;
+  color: var(--ink);
+}
+.vm-cols button.active {
+  color: var(--ink);
+  font-weight: 600;
+}
+.vm-sort:empty {
+  display: none;
+}
+.vm-sort,
+.vm-sort .icon {
+  display: inline-flex;
+  width: 12px;
+  height: 12px;
+}
+.vm-body {
+  padding: 4px 6px 6px;
+}
+.vm-body:empty {
+  display: none;
+}
+.vm-row {
+  height: 32px;
+  border-radius: 7px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.vm-row:hover {
+  background: var(--hover);
+}
+.vm-row.active {
+  background: var(--selected);
+}
+.vm-row.context .vm-name,
+.vm-row.context .dim,
+.vm-row.context .vm-meter,
+.vm-row.killing {
+  opacity: 0.5;
+}
+.vm-row .dim {
+  overflow: hidden;
+  color: var(--muted);
+  font-size: 12px;
+  text-overflow: ellipsis;
+}
+.vm-row .num {
+  padding-right: 6px;
+}
+.vm-meter {
+  position: relative;
+  z-index: 0;
+  padding-left: 6px;
+  line-height: 22px;
+}
+.vm-meter::before {
+  content: "";
+  position: absolute;
+  z-index: -1;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  width: var(--fill, 0%);
+  border-radius: 4px;
+  background: currentColor;
+  opacity: 0.1;
+  transition: width 0.3s ease;
+}
+.vm-meter.idle {
+  color: var(--faint);
+}
+.vm-meter.warn {
+  color: var(--warning);
+}
+.vm-meter.danger {
+  color: var(--danger);
+}
+.vm-name {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 100%;
+  padding-left: calc(var(--depth, 0) * 16px);
+  overflow: hidden;
+}
+/* 每层缩进画一条竖线，对齐上级箭头的中线。 */
+.vm-row.child .vm-name {
+  background: repeating-linear-gradient(to right, transparent 0 9px, var(--line-strong) 9px 10px, transparent 10px 16px) 0 0 /
+    calc(var(--depth, 0) * 16px) 100% no-repeat;
+}
+button.vm-twist {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--muted);
+}
+button.vm-twist:hover:not(:disabled),
+button.vm-kids:hover:not(:disabled),
+.vm-more .icon-button:hover:not(:disabled) {
+  background: var(--line-strong);
+  color: var(--ink);
+}
+.vm-twist .icon {
+  width: 14px;
+  height: 14px;
+  transition: transform 0.15s;
+}
+.vm-twist.open .icon {
+  transform: rotate(90deg);
+}
+.vm-twist.leaf {
+  visibility: hidden;
+}
+.vm-twist.gone {
+  display: none;
+}
+.vm-proc-name {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+button.vm-kids {
+  flex: none;
+  padding: 0 6px;
+  border: 0;
+  border-radius: 9px;
+  background: var(--chrome-dark);
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 18px;
+}
+.vm-row:hover button.vm-kids,
+.vm-row.active button.vm-kids {
+  background: var(--line);
+}
+.vm-row button.vm-kids:hover:not(:disabled) {
+  background: var(--line-strong);
+}
+.vm-hint {
+  flex: 1 1 0;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--faint);
+  font-size: 12px;
+  text-overflow: ellipsis;
+}
+.vm-session-cell {
+  display: flex;
+}
+button.vm-session {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: calc(100% + 4px);
+  min-width: 0;
+  margin-left: -4px;
+  padding: 3px 6px 3px 4px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--muted);
+}
+button.vm-session:hover:not(:disabled) {
+  background: color-mix(in srgb, currentColor 14%, transparent);
+}
+.vm-session .tag {
+  flex: none;
+}
+.vm-session-title {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-size: 12px;
+}
+.vm-row.child .vm-session {
+  opacity: 0.6;
+}
+.vm-row.child:hover .vm-session {
+  opacity: 1;
+}
+button.vm-session.claude {
+  color: var(--claude-ink);
+}
+button.vm-session.cursor {
+  color: var(--cursor-ink);
+}
+button.vm-session.codex {
+  color: var(--codex-ink);
+}
+button.vm-session.grok {
+  color: var(--grok-ink);
+}
+.vm-more {
+  display: flex;
+  justify-content: center;
+}
+.vm-more .icon-button {
+  color: var(--muted);
+  opacity: 0;
+}
+.vm-row:hover .vm-more .icon-button,
+.vm-row.active .vm-more .icon-button,
+.vm-row:focus-visible .vm-more .icon-button {
+  opacity: 1;
+}
+
+/* 进程详情 */
+.vm-detail {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin: 4px 0 8px;
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: var(--chrome);
+}
+.vm-detail-cmd {
+  max-height: 140px;
+  overflow: auto;
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  background: var(--surface);
+  overflow-wrap: anywhere;
+  font: 12px/1.55 ui-monospace, SFMono-Regular, Menlo, monospace;
+  user-select: text;
+  cursor: text;
+}
+.vm-detail-facts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 28px;
+  margin: 0;
+  font-variant-numeric: tabular-nums;
+}
+.vm-detail-facts dt {
+  color: var(--muted);
+  font-size: 11px;
+}
+.vm-detail-facts dd {
+  margin: 1px 0 0;
+  font-size: 12px;
+  line-height: 20px;
+  user-select: text;
+}
+.vm-detail-facts button.vm-link {
+  margin-left: -4px;
+  padding: 0 4px;
+  color: var(--link);
+}
+.vm-detail-actions,
+.vm-detail-kill {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.vm-detail-note {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--muted);
+  font-size: 12px;
+}
+.vm-none {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  padding: 48px 12px;
+  color: var(--muted);
+}
+.vm-none > .icon {
+  width: 22px;
+  height: 22px;
+  color: var(--faint);
+}
+.vm-none .spinner {
+  width: 16px;
+  height: 16px;
+}
+.vm-foot {
+  display: flex;
+  flex: none;
+  gap: 12px;
+  padding: 6px 14px;
+  border-top: 1px solid var(--line);
+  color: var(--faint);
+  font-size: 11px;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+.dialog:has(.vm-confirm) {
+  width: 420px;
+}
+.vm-confirm {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.vm-confirm p {
+  margin: 0;
+  color: var(--muted);
+}
+.vm-confirm .vm-detail-cmd {
+  max-height: 96px;
+}
+.vm-confirm .vm-confirm-note {
+  display: flex;
+  gap: 6px;
+  color: var(--warning);
+  font-size: 12px;
+}
+.vm-confirm-note .icon {
+  width: 14px;
+  height: 14px;
+  margin-top: 2px;
+}
+
+/* 宽屏时四张卡片排成一行，给进程表留出更多高度。 */
+@container vm (min-width: 980px) {
+  .vm-metrics {
+    grid-template-columns: repeat(3, minmax(0, 1fr)) minmax(0, 1.4fr);
+  }
+  .vm-metric-value {
+    font-size: 20px;
+  }
+  .vm-traffic {
+    grid-column: auto;
+  }
+  .vm-flows {
+    grid-template-columns: minmax(0, 1fr);
+    align-content: space-between;
+  }
+  .vm-flow {
+    grid-template-columns: 164px minmax(0, 1fr);
+    gap: 12px;
+  }
+  .vm-flow .vm-chart {
+    height: 44px;
+  }
+}
+@container vm (max-width: 900px) {
+  .vm-grid {
+    grid-template-columns: minmax(160px, 2fr) minmax(110px, 1fr) 52px 72px 80px 60px 24px;
+  }
+  .vm-grid .c-user,
+  .vm-proc-head > .spacer {
+    display: none;
+  }
+  .vm-search {
+    flex: 1 1 180px;
+  }
+}
+@container vm (max-width: 720px) {
+  .vm-grid {
+    grid-template-columns: minmax(140px, 2fr) minmax(100px, 1fr) 64px 76px 24px;
+    gap: 8px;
+  }
+  .vm-grid .c-pid,
+  .vm-grid .c-time,
+  .vm-foot-hint {
+    display: none;
+  }
+  .vm-flow {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 8px;
+  }
+  .vm-flow .vm-chart {
+    height: 30px;
+  }
+}
+@container vm (max-width: 640px) {
+  .vm-metric,
+  .vm-traffic {
+    padding: 10px;
+  }
+  .vm-metric-value {
+    font-size: 18px;
+  }
+  .vm-metric-head > .icon {
+    display: none;
+  }
+  .vm-metric-main {
+    flex-wrap: wrap;
+    gap: 0 6px;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  #vm *,
+  #vm *::before {
+    transition: none !important;
+  }
+}

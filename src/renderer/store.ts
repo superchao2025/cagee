@@ -6,7 +6,6 @@ import type { Agent } from "../core/gateway/agents";
 import {
   addProjectGroup,
   groupIdOfProject,
-  insertProject,
   listProjectGroups,
   moveGroupToParent,
   moveProjectToGroup,
@@ -39,7 +38,7 @@ import { adoptConvertedTabs, keepConvertedTabs, persistWorkspace, revealTab, rev
 
 /** login 是账号登录：只显示虚拟机浏览器，登录终端在后台。 */
 export type View = "home" | "workspace" | "login" | "browser" | "network" | "vm" | "settings";
-export type SettingsTab = "accounts" | "network" | "session" | "quick" | "mcp" | "projects" | "devices" | "vm" | "appearance";
+export type SettingsTab = "general" | "accounts" | "session" | "quick" | "mcp" | "projects" | "build" | "devices" | "network" | "vm";
 
 export const state = {
   status: undefined as Status | undefined,
@@ -50,6 +49,8 @@ export const state = {
   settingsTab: "accounts" as SettingsTab,
   /** 打开账号页后要定位到的工具。 */
   accountsFocus: undefined as Agent | undefined,
+  /** 打开设置页后要定位到的分区。 */
+  settingsFocus: "",
   rate: { up: 0, down: 0 },
   /** 最近一段时间的网速采样，约 1.5 秒一个。在这里积累，切到虚拟机页就能看到之前的曲线。 */
   rateHistory: [] as { up: number; down: number }[],
@@ -94,6 +95,11 @@ export function show(view: View, patch: Partial<typeof state> = {}): void {
 /** 打开账号页并定位到某个工具。 */
 export function showAccounts(agent: Agent, patch: Partial<typeof state> = {}): void {
   show("settings", { ...patch, settingsTab: "accounts", accountsFocus: agent });
+}
+
+/** 打开某个设置页，并定位到其中一个分区。 */
+export function showSettings(tab: SettingsTab, focus = ""): void {
+  show("settings", { settingsTab: tab, settingsFocus: focus });
 }
 
 export const isOpen = () => state.status?.gate.mode === "open";
@@ -493,7 +499,7 @@ async function resumeDeploy(action: QuickAction, cwd: string, agent: Agent, key:
 export async function runAction(action: QuickAction, cwd: string, choose?: ChooseDeploy): Promise<void> {
   if ((isDeployAction(action) || action === "push") && state.status && !state.status.config.hostBridge.hostBuild) {
     toast(`${action === "push" ? "推送" : "部署"}需要先开启“在 Mac 上编译和安装”`);
-    show("settings", { settingsTab: "devices" });
+    showSettings("build", "host");
     return;
   }
   if (!state.status) {
@@ -628,14 +634,6 @@ function currentProjectTree(): ProjectTreeNode[] {
 /** 按最新配置改写项目分组；改写抛出的错误同样弹提示。 */
 async function saveProjectTree(change: (tree: ProjectTreeNode[]) => ProjectTreeNode[]): Promise<void> {
   await act(() => editConfig((config) => ({ workspaces: config.workspaces, projectTree: change(treeOf(config)) })));
-}
-
-export async function addProject(groupId?: string): Promise<void> {
-  const dir = await window.cagemate.pickDirectory();
-  if (!dir || !state.status) return;
-  await act(() =>
-    editConfig((config) => ({ workspaces: [...config.workspaces, dir], projectTree: insertProject(treeOf(config), dir, groupId) })),
-  );
 }
 
 export async function createProjectGroup(parentId?: string): Promise<void> {

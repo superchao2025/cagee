@@ -2,10 +2,12 @@
 import { locationName } from "../core/quickActions";
 import { renderBrowser } from "./browserView";
 import { $, toast } from "./dom";
-import { renderHome, renderNetwork, renderSettings } from "./pages";
+import { renderNetwork } from "./networkPage";
+import { renderHome } from "./pages";
+import { renderSettings } from "./settingsNav";
 import { renderSidebar } from "./sidebar";
 import { renderStatusBar } from "./statusBar";
-import { onChange, phaseName, refresh, show, showAccounts, state, type View } from "./store";
+import { onChange, refresh, show, showAccounts, state, type View } from "./store";
 import { renderTerminals, syncLimitDialogs, writeTerminal } from "./terminalView";
 import { renderVm } from "./vmPage";
 import { closeActiveTab, handleWorkspaceKey, initWorkspace, renderWorkspace } from "./workspaceView";
@@ -20,7 +22,6 @@ function title(): string {
     vm: "虚拟机",
     settings: "设置",
   };
-  if (state.view === "network" && state.status) return phaseName[state.status.phase];
   return titles[state.view];
 }
 

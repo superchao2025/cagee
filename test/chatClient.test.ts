@@ -25,7 +25,7 @@ function fakeDaemon() {
   const records: Record_[] = [];
   const history = new Map<string, ChatItem[]>();
   const titles: string[] = [];
-  const adapters = { ready: true, installs: [] as string[] };
+  const adapters = { ready: true, installs: [] as string[], probes: 0 };
   const quota = { exhausted: false };
   const api = (async (_method: string, route: string, body: any) => {
     if (route === "/chats/adapters") return { ready: adapters.ready };
@@ -53,6 +53,10 @@ function fakeDaemon() {
         additionalDirectories: [],
       } satisfies ChatStart;
     }
+    if (route === "/chats/probe") {
+      adapters.probes++;
+      return { sessionId: "", chainId: "", agent: body.agent, cli: body.cli, cwd: body.cwd, accountId: "acc", accountName: "A", remoteCommand: "fake", seenSeq: 0, additionalDirectories: [] } satisfies ChatStart;
+    }
     if (route === "/chats/items") return (history.get(body.chainId) ?? []).map((item, seq) => ({ seq, item }));
     if (route === "/chats/save") {
       const items = history.get(body.chainId) ?? [];
@@ -79,7 +83,7 @@ afterEach(async () => {
   for (const chats of instances.splice(0)) await chats.releaseAll();
 });
 
-function setup(agentArgs: string[] = [], gitRepos?: ChatDeps["gitRepos"]) {
+function setup(agentArgs: string[] = [], gitRepos?: ChatDeps["gitRepos"], extra: Partial<ChatDeps> = {}) {
   const daemon = fakeDaemon();
   const events: ChatEvent[] = [];
   const shared = tempDir();
@@ -90,6 +94,7 @@ function setup(agentArgs: string[] = [], gitRepos?: ChatDeps["gitRepos"]) {
     logFile: `${tempDir()}/acp.log`,
     attachments: new ChatFiles(() => shared),
     gitRepos,
+    ...extra,
   });
   instances.push(chats);
   return { ...daemon, events, chats };
@@ -186,6 +191,38 @@ describe("对话客户端", () => {
     await late.chats.send({ ...grok, chainId: other, text: "", compact: true });
     expect((await ready(late.events, mark)).compact).toBe("compress");
     expect((await textsOf(late.chats, other)).at(-1)).toContain("上下文已压缩");
+  });
+
+  it("工具没启动时也能看和选配置，发送时先生效，续接时沿用", async () => {
+    const { chats, events, records, adapters } = setup(["--config"]);
+    const [first] = await Promise.all([chats.setup(message), chats.setup(message)]);
+    expect(first.options.map((item) => item.value)).toEqual(["low", "a"]);
+    expect(adapters.probes).toBe(1);
+    expect(records).toEqual([]);
+    expect(events).toEqual([]);
+    await expect(chats.preset(message, "model", "x")).rejects.toThrow();
+    await chats.preset(message, "model", "b");
+    const chainId = await chats.send({ ...message, text: "配置" });
+    await ready(events);
+    expect(await textsOf(chats, chainId)).toContain("assistant:b/low");
+    await chats.release(chainId);
+
+    expect((await chats.setup(message)).options[1]!.value).toBe("a");
+    expect((await chats.setup({ ...message, chainId })).options[1]!.value).toBe("b");
+    await chats.preset({ ...message, chainId }, "effort", "high");
+    const after = events.length;
+    await chats.send({ ...message, chainId, text: "配置" });
+    await ready(events, after);
+    expect((await textsOf(chats, chainId)).at(-1)).toBe("assistant:b/high");
+  });
+
+  it("预先选的权限模式没生效时不发送", async () => {
+    const { chats, events } = setup(["--no-mode"]);
+    await chats.setup(message);
+    await chats.preset(message, "__mode", "plan");
+    const chainId = await chats.send({ ...message, text: "你好" });
+    await ready(events);
+    expect(await textsOf(chats, chainId)).toEqual(["user:你好", expect.stringContaining("这条消息没有发送")]);
   });
 
   it("权限请求交给界面决定", async () => {
@@ -400,6 +437,7 @@ describe("对话客户端", () => {
     if (kind === "codex") {
       const permission = await until(() => lives(events.slice(mark)).flatMap((live) => live?.permissions ?? [])[0]);
       expect(permission.title).toBe("删除文件");
+      expect(permission.from).toBe("排查登录");
       chats.permission(chainId, permission.id, "yes");
     }
     await ready(events, mark);
@@ -414,6 +452,33 @@ describe("对话客户端", () => {
     if (kind === "codex") expect(tools.find((item) => item.toolCallId === "ask")).toMatchObject({ parent: launch.toolCallId });
     if (kind === "cursor") expect(launch.toolCallId).toBe("launch");
     if (kind === "grok") expect(tools.find((item) => item.toolCallId === "bg")).toMatchObject({ background: true });
+  });
+
+  it("工作流在回合结束后继续跟踪，期间不释放进程，结束后补上结果", async () => {
+    const asked: unknown[] = [];
+    const { chats, events } = setup([], undefined, {
+      idleMs: 300,
+      savedRuns: async (_session, queries) => {
+        asked.push(...queries);
+        return Object.fromEntries(queries.map((query) => [query.key, { status: "completed", result: "全部完成" }]));
+      },
+    });
+    const claude = { ...message, agent: "claude" as const };
+    const chainId = await chats.send({ ...claude, text: "跑工作流" });
+    const permission = await until(() => lives(events).flatMap((live) => live?.permissions ?? [])[0]);
+    expect(permission.workflow).toEqual({ name: "demo", description: "演示", phases: ["一"] });
+    chats.permission(chainId, permission.id, "yes");
+    expect((await ready(events)).tasks).toEqual(["wf"]);
+    await new Promise((resolve) => setTimeout(resolve, 700));
+    expect((await chats.open(chainId)).live?.tasks).toEqual(["wf"]);
+
+    await chats.send({ ...claude, chainId, text: "收尾" });
+    const saved = () => (asked.length ? true : undefined);
+    await until(saved);
+    await until(() => (lives(events).at(-1) === null ? true : undefined));
+    const item = (await chats.open(chainId)).entries[1]!.item;
+    expect(asked).toMatchObject([{ key: 1, taskId: "w1", runId: "wf_1" }]);
+    expect(item).toMatchObject({ task: { state: "completed" }, workflow: { result: "全部完成", agents: [{ label: "a", state: "done" }] } });
   });
 
   it("工具不支持图片时只发送文字", async () => {

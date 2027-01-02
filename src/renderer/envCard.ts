@@ -1,10 +1,10 @@
 // 设置页：本机编译环境清单、环境 agent 选择和重新扫描。
-import { Bot, ScanSearch } from "lucide";
+import { ScanSearch } from "lucide";
 import type { Status } from "../core/daemon";
 import { AGENTS, type Agent } from "../core/gateway/agents";
 import type { EnvInfo } from "../core/toolchain/service";
 import { askConfirm, h, toast } from "./dom";
-import { loadModels, modelsStamp } from "./models";
+import { loadModels, modelChoices, modelsStamp } from "./models";
 import { agentPicker, apply, button, card, chip, emptyLine, fold, glyph, modelPicker, notice, row, section, shortPath, spinner } from "./settingsUi";
 import { act, agentName, changed, post, putConfig } from "./store";
 
@@ -73,12 +73,19 @@ export function envCard(status: Status): HTMLElement {
   const currentAgent = status.config.envAgent;
   const currentModel = status.config.envModel ?? "";
   loadModels(currentAgent);
-  const agent = agentPicker(currentAgent, AGENTS, async (next) => {
-    const ok = await apply(() => putConfig({ envAgent: next, envModel: "" }));
-    if (ok) loadModels(next, true);
-    return ok;
-  });
-  const model = modelPicker(currentAgent, currentModel, (value) => apply(() => putConfig({ envModel: value })));
+  const modelName = modelChoices(currentAgent, currentModel).find(([id]) => id === currentModel)?.[1] ?? currentModel;
+  const runner = (): HTMLElement[] => {
+    const agent = agentPicker(currentAgent, AGENTS, async (next) => {
+      const ok = await apply(() => putConfig({ envAgent: next, envModel: "" }));
+      if (ok) loadModels(next, true);
+      return ok;
+    });
+    const model = modelPicker(currentAgent, currentModel, (value) => apply(() => putConfig({ envModel: value })));
+    return [
+      row({ title: "工具", desc: "在虚拟机里运行，负责查找和配置环境", controls: [agent.node], wide: true }),
+      row({ title: "模型", desc: model.desc, controls: [model.node], wide: true }),
+    ];
+  };
   const scanned = info?.scannedAt ? `上次扫描 ${new Date(info.scannedAt).toLocaleString()}` : "还没有扫描过";
   const summary = [scanned, info?.freeGiB != null ? `磁盘可用 ${info.freeGiB} GiB` : ""].filter(Boolean).join(" · ");
   const SHOWN = 6;
@@ -105,8 +112,7 @@ export function envCard(status: Status): HTMLElement {
           ),
           declined.length > 0 && emptyLine("黄色的是你拒绝安装过的"),
         ]),
-      row({ icon: glyph(Bot), title: "扫描用的工具", controls: [agent.node], wide: true }),
-      row({ title: "模型", desc: model.desc, controls: [model.node], wide: true, sub: true }),
+      fold("env-agent", `扫描用的工具：${agentName[currentAgent]} · ${modelName}`, runner, !info?.scannedAt && !!info?.error),
     ),
   );
 }

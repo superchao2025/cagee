@@ -71,8 +71,14 @@ export function frame(body: HTMLElement, key: string, build: () => HTMLElement):
   return (name) => body.querySelector<HTMLElement>(`[data-slot="${name}"]`)!;
 }
 
-export function slot(name: string): HTMLElement {
-  const node = h("div", { class: "set-slot" });
+export function slot(name: string, ...body: Node[]): HTMLElement {
+  const node = h("div", { class: "set-slot" }, ...body);
+  node.dataset.slot = name;
+  return node;
+}
+
+/** 给分区标上名字，供搜索和跳转定位。 */
+export function anchor<T extends HTMLElement>(name: string, node: T): T {
   node.dataset.slot = name;
   return node;
 }
@@ -300,6 +306,12 @@ export function searchBox(placeholder: string, value: string, oninput: (value: s
 
 const opened = new Map<string, boolean>();
 
+/** 展开某个折叠块，已经画出来的立即打开。 */
+export function openFold(root: HTMLElement, key: string): void {
+  opened.set(key, true);
+  root.querySelector<HTMLElement>(`[data-fold="${key}"] > .set-fold-head[aria-expanded="false"]`)?.click();
+}
+
 /** 可折叠的一块，开合状态在重绘后保留。 */
 export function fold(key: string, label: string, body: () => Child[], initial = false): HTMLElement {
   const content = h("div", { class: "set-fold-body" });
@@ -316,7 +328,9 @@ export function fold(key: string, label: string, body: () => Child[], initial = 
     paint();
   };
   paint();
-  return h("div", { class: "set-fold" }, head, content);
+  const node = h("div", { class: "set-fold" }, head, content);
+  node.dataset.fold = key;
+  return node;
 }
 
 export function progress(percent: number | null | undefined): HTMLElement {
@@ -478,4 +492,20 @@ export function modelPicker(agent: Agent, current: string, onchange: (model: str
     node: h("div", { class: "set-select" }, modelsLoading(agent) && spinner(), retry, select),
     desc: modelsLoading(agent) ? "正在读取可用模型…" : error ? `读取模型列表失败：${error}` : "",
   };
+}
+
+/** 定位到某个分区并短暂标出；分区当前不显示时退回 fallback。 */
+export function revealSlot(body: HTMLElement, name: string, fallback = ""): void {
+  const find = (key: string): HTMLElement | null => {
+    const node = key ? body.querySelector<HTMLElement>(`[data-slot="${key}"]`) : null;
+    return node?.classList.contains("set-slot") ? (node.firstElementChild as HTMLElement | null) : node;
+  };
+  const target = find(name) ?? find(fallback);
+  if (!target) return;
+  target.scrollIntoView({ block: "start", behavior: "smooth" });
+  const mark = target.querySelector<HTMLElement>(".set-card") ?? target;
+  mark.classList.remove("set-flash");
+  void mark.offsetWidth;
+  mark.classList.add("set-flash");
+  setTimeout(() => mark.classList.remove("set-flash"), 1600);
 }

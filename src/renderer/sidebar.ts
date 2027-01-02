@@ -14,10 +14,10 @@ import { chatStatus, scopeConversations } from "./chatView";
 import { $, h, icon, keyed, menu, type IconName, type MenuItem } from "./dom";
 import { openGitDialog } from "./gitDialog";
 import { lucide, lucideButton } from "./lucideIcon";
+import { openNewProject } from "./newProjectDialog";
 import { openRunMenu } from "./runMenu";
 import { newSessionMenu } from "./sessionActions";
 import {
-  addProject,
   changed,
   closeTerminal,
   createProjectGroup,
@@ -89,9 +89,22 @@ function statusNode(status: ScopeStatus): HTMLElement {
   );
 }
 
+function newProject(groupId?: string): void {
+  openNewProject({
+    groupId,
+    onCreated: (id) => {
+      // 展开所在分组和它的上级，让新项目露出来。
+      const parentId = listProjectGroups(currentTree()).find((item) => item.id === id)?.parentId;
+      collapsedGroups.delete(id);
+      if (parentId) collapsedGroups.delete(parentId);
+      persistCollapsedGroups();
+    },
+  });
+}
+
 function addProjectMenu(anchor: HTMLElement): void {
   menu(anchor, [
-    { label: "添加项目", action: () => void addProject() },
+    { label: "新建项目", action: () => newProject() },
     { label: "新建分组", action: () => void createProjectGroup() },
   ]);
 }
@@ -102,7 +115,7 @@ function folderMenu(event: MouseEvent, group: ProjectGroupNode, depth: number): 
   const tree = currentTree();
   const parentId = listProjectGroups(tree).find((item) => item.id === group.id)?.parentId;
   const items: MenuItem[] = [
-    { label: "添加项目到此分组", action: () => void addProject(group.id) },
+    { label: "在此分组新建项目", action: () => newProject(group.id) },
     { label: "新建子分组", action: () => void createProjectGroup(group.id), disabled: depth >= 2 },
     { label: "重命名", action: () => void renameProjectGroupById(group.id, group.name) },
   ];
@@ -148,23 +161,12 @@ function loginRow(info: TerminalInfo): HTMLElement {
   );
 }
 
+/** 和其他导航项同样式，右侧保留会话状态和悬停时的新建按钮。 */
 function generalAgent(status: ScopeStatus): HTMLElement {
-  return h(
-    "div",
-    {
-      class: isActive(GENERAL_AGENT_DIR) ? "row project general-head active" : "row project general-head",
-      title: "处理 Cagemate 配置等不属于项目的事情",
-      onclick: () => openProject(GENERAL_AGENT_DIR),
-    },
-    icon("cage"),
-    h("span", { class: "label", textContent: GENERAL_AGENT_NAME }),
-    statusNode(status),
-    h(
-      "span",
-      { class: "actions" },
-      lucideButton(Plus, "新建会话", (event) => newSessionMenu(event.currentTarget as HTMLElement, GENERAL_AGENT_DIR)),
-    ),
-  );
+  const item = navItem("cage", GENERAL_AGENT_NAME, isActive(GENERAL_AGENT_DIR), () => openProject(GENERAL_AGENT_DIR));
+  item.title = "处理 Cagemate 配置等不属于项目的事情";
+  item.append(statusNode(status));
+  return h("div", { class: "nav-general" }, item, lucideButton(Plus, "新建会话", (event) => newSessionMenu(event.currentTarget as HTMLElement, GENERAL_AGENT_DIR)));
 }
 
 function project(dir: string): HTMLElement {
@@ -214,14 +216,14 @@ function folderGroup(group: ProjectGroupNode, depth: number): HTMLElement {
     h(
       "span",
       { class: "actions" },
-      lucideButton(Plus, depth >= 2 ? "添加项目到此分组" : "添加项目或子分组", (event) => {
+      lucideButton(Plus, depth >= 2 ? "在此分组新建项目" : "新建项目或子分组", (event) => {
         const anchor = event.currentTarget as HTMLElement;
         if (depth >= 2) {
-          void addProject(group.id);
+          newProject(group.id);
           return;
         }
         menu(anchor, [
-          { label: "添加项目到此分组", action: () => void addProject(group.id) },
+          { label: "在此分组新建项目", action: () => newProject(group.id) },
           { label: "新建子分组", action: () => void createProjectGroup(group.id) },
         ]);
       }),
@@ -239,15 +241,14 @@ function renderProjectTree(nodes: ProjectTreeNode[], depth = 0): HTMLElement[] {
 export function renderSidebar(): void {
   const { status } = state;
   const unlogged = status?.accounts.some((a) => a.loggedIn) === false;
-  keyed($("nav"), [state.view, unlogged], () => [
+  const general = scopeStatus(GENERAL_AGENT_DIR);
+  keyed($("nav"), [state.view, unlogged, general, isActive(GENERAL_AGENT_DIR)], () => [
     navItem("globe", "浏览器", state.view === "browser", () => show("browser")),
     navItem("shield", "网络检查", state.view === "network", () => show("network")),
     navItem("chip", "虚拟机", state.view === "vm", () => show("vm")),
     navItem("user", "账号与设置", state.view === "settings", () => show("settings"), unlogged ? "未登录" : ""),
+    generalAgent(general),
   ]);
-
-  const general = scopeStatus(GENERAL_AGENT_DIR);
-  keyed($("general"), [general, isActive(GENERAL_AGENT_DIR)], () => [generalAgent(general)]);
 
   const logins = state.terminals.filter((t) => t.kind === "login");
   const workspaces = status?.config.workspaces ?? [];
@@ -266,9 +267,9 @@ export function renderSidebar(): void {
     () => [
       logins.length > 0 && h("div", { class: "section-label" }, "账号登录"),
       ...logins.map(loginRow),
-      h("div", { class: "section-label projects-title" }, "项目", lucideButton(Plus, "添加项目或分组", (event) => addProjectMenu(event.currentTarget as HTMLElement))),
+      h("div", { class: "section-label projects-title" }, "项目", lucideButton(Plus, "新建项目或分组", (event) => addProjectMenu(event.currentTarget as HTMLElement))),
       h("div", { class: "project-tree" }, ...renderProjectTree(currentTree())),
-      !workspaces.length && h("button", { type: "button", class: "show-more", textContent: "添加项目目录", onclick: () => void addProject() }),
+      !workspaces.length && h("button", { type: "button", class: "show-more", textContent: "新建项目", onclick: () => newProject() }),
     ],
   );
 }

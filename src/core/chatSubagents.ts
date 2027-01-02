@@ -1,6 +1,6 @@
 // 把各家上报子代理的方式归一成“发起调用 + 子步骤”。Claude 走 _meta，在 mergeUpdate 里处理；
 // 这里处理用独立子会话的三家：Codex 的 subagent_update，Cursor 和 Grok 的自定义通知。
-import type { ChatItem, ChatOrigin } from "./chats";
+import { PROMPT_LIMIT, type ChatItem, type ChatOrigin } from "./chats";
 
 export interface SubagentEvent {
   /** 子代理的会话 ID。 */
@@ -13,6 +13,8 @@ export interface SubagentEvent {
   status?: "in_progress" | "completed" | "failed";
   cancelled?: boolean;
   report?: string;
+  /** 交给子代理的任务。 */
+  prompt?: string;
 }
 
 interface RawUpdate {
@@ -32,6 +34,7 @@ interface RawUpdate {
   status?: unknown;
   output?: unknown;
   error?: unknown;
+  prompt?: unknown;
   // Codex 和 Grok 都用
   description?: unknown;
 }
@@ -71,6 +74,7 @@ export function subagentEvent(raw: object): SubagentEvent | undefined {
       toolCallId: string(update._meta?.cursor?.toolCallId),
       description: description ?? string(update.name) ?? string(update.task),
       kind: string(update.subagent_type),
+      prompt: string(update.prompt) ?? string(update.task),
       status: "in_progress",
     };
   }
@@ -117,11 +121,26 @@ export function mergeSubagent(items: ChatItem[], event: SubagentEvent, origin: C
       ...(event.report ? { report: event.report } : {}),
     },
   } as ChatItem & ChatTool;
+  if (event.prompt && !next.input) next.input = event.prompt.slice(0, PROMPT_LIMIT);
   // 补出来的条目用事件里的名字；原有调用保留自己的标题。
   if (previous.toolCallId.startsWith("subagent:") && event.title) next.title = event.title;
   if (event.description && !next.description) next.description = event.description;
   if (index < 0) return items.push(next) - 1;
   items[index] = next;
+  return index;
+}
+
+/** Codex 用 session_message 报交给子代理的任务；记在收到它的子代理上，返回改动的下标。 */
+export function mergeSessionMessage(items: ChatItem[], raw: object, origin: ChatOrigin): number {
+  const message = raw as { recipientSessionId?: unknown; content?: unknown };
+  const recipient = string(message.recipientSessionId);
+  if (!recipient || !Array.isArray(message.content)) return -1;
+  const text = message.content.flatMap((block: { type?: unknown; text?: unknown } | null) => (block?.type === "text" ? (string(block.text) ?? []) : [])).join("\n");
+  if (!text.trim()) return -1;
+  const index = find(items, origin, (item) => item.subagent?.sessionId === recipient);
+  const item = items[index] as ChatTool | undefined;
+  if (!item || item.input) return -1;
+  items[index] = { ...item, input: text.slice(0, PROMPT_LIMIT) };
   return index;
 }
 

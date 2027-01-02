@@ -1,22 +1,24 @@
 // 对话标签：消息流、权限批准和输入框。agent 由主进程经 ACP 驱动。
 import { ArrowUp, FileText, Folder, Plus, ShieldQuestion, Square, X } from "lucide";
 import { defaultCompact } from "../core/chatContext";
-import { chatBlocks, isRunning, startsTurn } from "../core/chatGroups";
+import { chatBlocks, chatViews, isRunning, runningTasks, startsTurn, type ChatView } from "../core/chatGroups";
 import type { ChatEntry, ChatItem } from "../core/chats";
 import type { Agent } from "../core/gateway/agents";
 import { newlineKeyLabel, sendKeyLabel, sendsOnEnter, type SendKey } from "../core/sendKey";
 import type { SessionCli, SessionRecord } from "../core/sessions";
 import type { ChatAttachment } from "../main/chatFiles";
+import type { ChatSetup } from "../main/chatOptions";
 import type { ChatActivity, ChatEvent, ChatLive, ChatOption, ChatPermission, ChatQueue } from "../main/chats";
-import { activityView, subagentView } from "./chatActivity";
+import { activityView, type ActivityContext } from "./chatActivity";
 import { contextMeter, quotaMeter, settingsButton, syncControls, type ContextControl, type Setting } from "./chatControls";
 import { previewFiles, zoomable, zoomImage } from "./chatImages";
 import { imageSource, itemShell, renderItem, toolParts, type ChatDiff } from "./chatItems";
 import { choiceCategory, choiceName, modeLabel, optionLabel, type OptionLabel } from "./chatLabels";
 import { renderQueue } from "./chatQueue";
+import { subagentView, taskStrip, teamView, tickTasks, workflowView } from "./chatTasks";
 import { $, askText, dropdown, h, keyed, toast } from "./dom";
 import { lucide, lucideButton } from "./lucideIcon";
-import { agentName, changed, post, refresh, sessionKinds, show, state, toolName } from "./store";
+import { agentInstalled, agentName, changed, isOpen, post, refresh, sessionKinds, show, state, toolName } from "./store";
 import { bytes } from "./vmPage";
 import { CHAT_DRAFT, closeTab, renameChatDraft, revealTab, scopeOf } from "./workspaceState";
 import { tabId } from "../core/workspaceTabs";
@@ -62,6 +64,9 @@ const queues = new Map<string, ChatQueue>();
 const limited = new Map<string, { agent: Agent; accountId: string }>();
 /** 已画好的块；parts 是画它用到的数据。 */
 const views = new Map<string, { node: Element; parts: unknown[] }>();
+/** 用户亲手展开或收起的部分。 */
+const toggles = new Map<string, boolean>();
+let ticker: number | undefined;
 
 interface Frame {
   scroll: HTMLElement;
@@ -70,6 +75,7 @@ interface Frame {
   banner: HTMLElement;
   permissions: HTMLElement;
   queue: HTMLElement;
+  tasks: HTMLElement;
   slash: HTMLElement;
   images: HTMLElement;
   input: HTMLTextAreaElement;
@@ -139,15 +145,43 @@ function turnDiffs(seq: number): ChatDiff[] {
   return found;
 }
 
+function blockView(block: Exclude<ChatView, { type: "item" }>, active: boolean, context: ActivityContext): HTMLElement {
+  if (block.type === "activity") return activityView(block, active, context);
+  if (block.type === "team") return teamView(block, context);
+  return block.type === "workflow" ? workflowView(block, context) : subagentView(block, context);
+}
+
+/** 跳到某个子代理或工作流并展开。 */
+function revealTask(seq: number): void {
+  if (!frame) return;
+  const holder = [...views].find(([key]) => key === `subagent:${seq}` || key === `workflow:${seq}`)?.[1].node;
+  const team = holder ? undefined : [...views].filter(([key, view]) => key.startsWith("team:") && (view.parts.includes(seq))).at(0);
+  const target = holder ?? team?.[1].node;
+  if (!target) return;
+  for (const key of [team && `t:${team[0].slice(5)}`, `g:${seq}`]) {
+    if (!key) continue;
+    toggles.set(key, true);
+    const node = target.querySelector<HTMLDetailsElement>(`details[data-key="${key}"]`);
+    if (node && !node.open) {
+      node.open = true;
+      // 内容在 toggle 事件里才生成，这里立刻生成好再滚动。
+      node.dispatchEvent(new Event("toggle"));
+    }
+  }
+  target.querySelector(`details[data-key="g:${seq}"]`)?.scrollIntoView({ block: "start", behavior: "smooth" });
+}
+
 /** 按当前条目和回合状态更新消息区，数据没变的块保留原节点。 */
 function sync(): void {
   if (!frame) return;
   const stick = nearBottom(frame.scroll);
   const cwd = current()?.cwd ?? draftCwd;
   const entries = [...items].sort(([a], [b]) => a - b).map(([seq, item]) => ({ seq, item }));
-  const blocks = chatBlocks(entries);
+  const grouped = chatBlocks(entries);
+  const blocks = chatViews(grouped);
   const turnStart = entries.reduce((seq, entry) => (startsTurn(entry.item) ? entry.seq : seq), 0);
   const running = !!live && live.status !== "ready";
+  const tasks = live?.tasks ?? [];
   const stale = new Set(views.keys());
   let previous: ChatItem | undefined;
   let next = frame.messages.firstChild;
@@ -161,20 +195,38 @@ function sync(): void {
     const active = block.type === "activity" && turnLive && (block === blocks.at(-1) || block.entries.some((entry) => isRunning(entry.item)));
     const parts: unknown[] = [cwd, speaker, turnLive, active];
     if (block.type !== "activity") parts.push(block.item);
+    if (block.type === "workflow") parts.push(!!block.continued);
+    if (block.type === "team") parts.push(...block.members.flatMap((member) => [member.seq, member.item]));
     if (block.type !== "item") parts.push(...block.entries.map((entry) => entry.item));
+    if (block.type !== "item" && block.type !== "activity") {
+      const inside = parts.flatMap((part) => {
+        const tool = part as ChatItem | undefined;
+        return tool?.type === "tool" && tasks.includes(tool.toolCallId) ? [tool.toolCallId] : [];
+      });
+      parts.push(inside.join());
+    }
     const view = views.get(key);
     let node = view?.node;
     if (!node || parts.length !== view!.parts.length || parts.some((part, index) => part !== view!.parts[index])) {
       const old = node;
-      const context = { cwd, turnLive, isOpen: (id: string) => !!old?.querySelector(`details[data-key="${id}"][open]`) };
+      const context: ActivityContext = {
+        cwd,
+        turnLive,
+        tasks,
+        isOpen: (id, fallback = false) => toggles.get(id) ?? fallback,
+        toggled: (id, open) => void toggles.set(id, open),
+      };
       if (block.type === "item") {
         node = renderItem(block.item, cwd, before, block.item.type === "changes" ? turnDiffs(block.seq) : []);
         if (block.item.type === "user" && block.item.files?.length) previewFiles(node, selected, frame.scroll);
       }
-      else node = itemShell(item, before, block.type === "activity" ? activityView(block, active, context) : subagentView(block, context));
+      else node = itemShell(item, before, blockView(block, active, context));
       if (old) {
         if (next === old) next = node;
+        const scrolled = [...old.querySelectorAll<HTMLElement>(".task-result, .task-prompt, pre")].map((part) => part.scrollTop);
         old.replaceWith(node);
+        // 进度刷新时，正在看的内容留在原处。
+        if (scrolled.some(Boolean)) node.querySelectorAll<HTMLElement>(".task-result, .task-prompt, pre").forEach((part, index) => (part.scrollTop = scrolled[index] ?? 0));
       }
       views.set(key, { node, parts });
     }
@@ -186,6 +238,14 @@ function sync(): void {
   for (const key of stale) {
     views.get(key)!.node.remove();
     views.delete(key);
+  }
+  const working = runningTasks(grouped, (seq) => ({ turnLive: running && seq >= turnStart, tasks }));
+  frame.tasks.hidden = !working.length;
+  keyed(frame.tasks, [selected, working], () => taskStrip(working, revealTask));
+  if (working.length && ticker === undefined) ticker = window.setInterval(() => frame && tickTasks(frame.messages), 1_000);
+  else if (!working.length && ticker !== undefined) {
+    clearInterval(ticker);
+    ticker = undefined;
   }
   if (stick) frame.scroll.scrollTop = frame.scroll.scrollHeight;
 }
@@ -227,9 +287,12 @@ function switchTo(chainId: string, scope: string, key: string): void {
   draftCwd = scope;
   items = new Map();
   live = null;
+  toggles.clear();
   buffered = [];
   loading = chainId;
   attachments = drafts.get(key)?.attachments ?? [];
+  // 离开期间对话可能在后台用过，回来时重新取一次配置。
+  for (const [name, entry] of setups) if (chainId && name.startsWith(`${chainId}|`)) entry.at = 0;
   if (frame) {
     frame.input.value = drafts.get(key)?.text ?? "";
     resizeInput();
@@ -273,6 +336,12 @@ async function submit(): Promise<void> {
   try {
     const sent = await window.cagemate.chats.send({ chainId: chainId || undefined, agent: kind.agent, cli: kind.cli, cwd, text, images, files });
     localStorage.setItem("chatAgent", kindKey(kind));
+    // 新对话里选好的配置跟着这条消息交给对话。
+    const draft = setups.get(`draft:${cwd}|${kindKey(kind)}`);
+    if (!chainId && draft) {
+      setups.delete(`draft:${cwd}|${kindKey(kind)}`);
+      setups.set(`${sent}|${kindKey(kind)}`, draft);
+    }
     chosen.delete(key);
     limited.delete(sent);
     drafts.delete(key);
@@ -585,7 +654,8 @@ function build(): Frame {
   const toolbar = h("div", { class: "chat-toolbar" });
   const root = $("chat-root");
   const queue = h("div", { class: "chat-queue", hidden: true });
-  const composer = h("div", { class: "chat-composer" }, slash, queue, h("div", { class: "chat-box" }, images, input, toolbar));
+  const tasks = h("div", { class: "task-strip", hidden: true });
+  const composer = h("div", { class: "chat-composer" }, slash, tasks, queue, h("div", { class: "chat-box" }, images, input, toolbar));
   input.oninput = () => {
     resizeInput();
     if (frame) renderToolbar(frame);
@@ -623,7 +693,7 @@ function build(): Frame {
     }
   });
   root.replaceChildren(scroll, banner, permissions, composer);
-  return { scroll, messages, pending, banner, permissions, queue, slash, images, input, toolbar };
+  return { scroll, messages, pending, banner, permissions, queue, tasks, slash, images, input, toolbar };
 }
 
 /** 带名称的下拉：名称说明这一项管什么，悬停看解释。 */
@@ -644,10 +714,11 @@ function field(
 
 const isModel = (option: ChatOption): boolean => option.category === "model";
 
+type Configure = (id: string, value: string) => void;
+
 /** 模型以外的配置。 */
-function settings(view: ChatLive): Setting[] {
+function settings(view: ChatSetup, configure: Configure): Setting[] {
   const byMode = view.options.some((option: ChatOption) => option.category === "mode");
-  const report = (err: Error) => toast(err.message);
   const choices = (option: ChatOption): [string, string][] =>
     option.choices.map((item): [string, string] => [item.value, choiceName(item.name, choiceCategory(option), item.value)]);
   return [
@@ -657,7 +728,7 @@ function settings(view: ChatLive): Setting[] {
         label: optionLabel(option),
         value: option.value,
         choices: choices(option),
-        pick: (value: string) => void window.cagemate.chats.setOption(view.chainId, option.id, value).catch(report),
+        pick: (value: string) => configure(option.id, value),
       })),
     ...(view.modes && !byMode
       ? [
@@ -665,22 +736,73 @@ function settings(view: ChatLive): Setting[] {
             label: modeLabel,
             value: view.modes.current,
             choices: view.modes.available.map((item): [string, string] => [item.value, choiceName(item.name)]),
-            pick: (value: string) => void window.cagemate.chats.setMode(view.chainId, value).catch(report),
+            pick: (value: string) => configure(MODE, value),
           },
         ]
       : []),
   ];
 }
 
-function modelFields(view: ChatLive): HTMLElement[] {
+function modelFields(view: ChatSetup, configure: Configure): HTMLElement[] {
   return view.options.filter(isModel).map((option) =>
     field(
       optionLabel(option),
       option.value,
       option.choices.map((item): [string, string] => [item.value, choiceName(item.name, "model", item.value)]),
-      (value) => void window.cagemate.chats.setOption(view.chainId, option.id, value).catch((err: Error) => toast(err.message)),
+      (value) => configure(option.id, value),
     ),
   );
+}
+
+const MODE = "__mode";
+const SETUP_RETRY_MS = 60_000;
+/** 工具没启动时显示的配置，按对话和工具分开。 */
+const setups = new Map<string, { setup?: ChatSetup; loading: boolean; at: number }>();
+
+const emptySetup = (setup: ChatSetup | undefined) => !setup || (!setup.options.length && !setup.modes);
+
+/** 当前对话里这个工具的配置：运行中用实时的，否则用记下的。 */
+function setupFor(kind: Kind | undefined, view: ChatLive | null): { setup: ChatSetup; configure: Configure; loading: boolean } | undefined {
+  if (!kind) return undefined;
+  const cwd = current()?.cwd ?? draftCwd;
+  const target = { chainId: selected || undefined, agent: kind.agent, cli: kind.cli, cwd };
+  const key = `${selected || `draft:${cwd}`}|${kindKey(kind)}`;
+  if (view && view.status !== "starting") {
+    // 记下最新的，进程释放后接着显示。
+    if (!emptySetup(view)) setups.set(key, { setup: { modes: view.modes, options: view.options }, loading: false, at: Date.now() });
+    const { chainId } = view;
+    return {
+      setup: view,
+      loading: false,
+      configure: (id, value) => void (id === MODE ? window.cagemate.chats.setMode(chainId, value) : window.cagemate.chats.setOption(chainId, id, value)).catch(report),
+    };
+  }
+  let entry = setups.get(key);
+  const reachable = isOpen() && agentInstalled(kind.agent) && !state.status?.blocked?.[kind.agent];
+  if (!view && reachable && (!entry || (!entry.loading && (!entry.at || (emptySetup(entry.setup) && Date.now() - entry.at > SETUP_RETRY_MS))))) {
+    const next: { setup?: ChatSetup; loading: boolean; at: number } = { setup: entry?.setup, loading: emptySetup(entry?.setup), at: Date.now() };
+    entry = next;
+    setups.set(key, next);
+    void window.cagemate.chats
+      .setup(target)
+      .then((setup) => (next.setup = setup), () => undefined)
+      .finally(() => {
+        next.loading = false;
+        next.at = Date.now();
+        redraw();
+      });
+  }
+  if (!entry) return undefined;
+  const shown = entry;
+  return {
+    setup: shown.setup ?? { options: [] },
+    loading: shown.loading,
+    configure: (id, value) =>
+      void window.cagemate.chats.preset(target, id, value).then((setup) => {
+        setups.set(key, { setup, loading: false, at: Date.now() });
+        redraw();
+      }, report),
+  };
 }
 
 const report = (err: Error) => toast(err.message);
@@ -721,14 +843,15 @@ function renderToolbar(target: Frame): void {
   const busy = !!live && live.status !== "ready";
   const view = live && kind && kindKey(kindOf(live)) === kindKey(kind) ? live : null;
   const account = kind && state.status?.accounts.find((item) => item.agent === kind.agent && item.current);
-  const options = view ? settings(view) : [];
+  const config = setupFor(kind, view);
+  const options = config ? settings(config.setup, config.configure) : [];
   const context = contextControl(kind, view, busy);
   const queueing = busy && (!!target.input.value.trim() || attachments.length > 0);
   const shortcut = sendKeyLabel(sendKey());
   target.input.placeholder = `给 Agent 发消息，${shortcut} 发送，${newlineKeyLabel(sendKey())} 换行，可粘贴图片和文件`;
   keyed(
     target.toolbar,
-    [selected, kind && kindKey(kind), kinds.map(kindKey), busy, queueing, shortcut, sending, view?.modes, view?.options, context && [context.usage, !!context.compact, context.compacting, context.blocked], account?.id, account?.loggedIn, account?.windows],
+    [selected, kind && kindKey(kind), kinds.map(kindKey), busy, queueing, shortcut, sending, config && [config.setup.modes, config.setup.options, config.loading, view?.status === "starting", !!view], context && [context.usage, !!context.compact, context.compacting, context.blocked], account?.id, account?.loggedIn, account?.windows],
     () => {
       const agent = kind
         ? field(
@@ -765,7 +888,8 @@ function renderToolbar(target: Frame): void {
         attachButton,
         // 额度圆环和工具名并排成两个按钮，回复中不能换工具时仍可查看额度。
         kind ? h("span", { class: "chat-agent" }, agent, quotaMeter(account)) : agent,
-        ...(view ? modelFields(view) : []),
+        ...(config ? modelFields(config.setup, config.configure) : []),
+        config?.loading && h("span", { class: "chat-setup-loading", title: "正在读取模型和配置" }, h("span", { class: "spinner" }), "读取模型…"),
         settingsButton(options),
         h("span", { class: "spacer" }),
         ...contextMeter(context),
@@ -783,7 +907,15 @@ function permissionCard(permission: ChatPermission): HTMLElement {
   return h(
     "div",
     { class: "chat-permission" },
-    h("div", { class: "chat-permission-head" }, lucide(ShieldQuestion), h("strong", { textContent: permission.title })),
+    h(
+      "div",
+      { class: "chat-permission-head" },
+      lucide(ShieldQuestion),
+      h("strong", { textContent: permission.workflow ? `运行工作流 ${permission.workflow.name}` : permission.title }),
+      permission.from && h("span", { class: "task-tag", textContent: `来自子代理 ${permission.from}` }),
+    ),
+    permission.workflow?.description && h("div", { textContent: permission.workflow.description }),
+    !!permission.workflow?.phases.length && h("div", { class: "task-facts", textContent: `阶段：${permission.workflow.phases.join(" → ")}` }),
     permission.input && h("pre", { class: "chat-input", textContent: permission.input }),
     ...toolParts(permission.content, cwd),
     h(

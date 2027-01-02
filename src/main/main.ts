@@ -20,13 +20,16 @@ import {
   resolveWorkspacePath,
 } from "../core/files";
 import { gitBranches, gitInit, gitInitDefaults, gitPull, gitRepos, gitSwitch, type GitInitOptions } from "../core/git";
+import { createProject, parseNewProject, planProject, suggestProjectParent } from "../core/newProject";
 import { detectApps } from "../core/projectKind";
 import { listRealDevices } from "../core/realDevices";
 import { paths } from "../core/paths";
 import { sshExec } from "../core/vm/ssh";
+import { syncBrowserKeeper } from "./browserKeeper";
 import { vmFiles } from "../core/vm/files";
 import { isVmPath } from "../core/vmPath";
 import { imagePreview } from "./chatFiles";
+import { ChatOptions } from "./chatOptions";
 import { Chats, parseChatSend } from "./chats";
 import { registerShellIpc } from "./shellIpc";
 import { initTheme, windowBackground } from "./theme";
@@ -53,6 +56,7 @@ const chats = new Chats({
   api: request,
   emit: (event) => mainWindow?.webContents.send("chat", event),
   gitRepos: async (cwd) => gitRepos(cwd, await workspaceRoots()),
+  options: new ChatOptions(path.join(paths.home, "chat-options.json")),
 });
 const shells = registerShellIpc(() => mainWindow);
 const restoring = new Set<string>();
@@ -164,10 +168,22 @@ async function runningGuest(): Promise<typeof guestFiles> {
 function registerIpc(): void {
   ipcMain.handle("api", (_event, method: "GET" | "POST" | "PUT", route: string, body?: unknown) => request<unknown>(method, route, body));
   ipcMain.handle("vnc-url", () => (vncUrl ??= startVncProxy()));
-  ipcMain.handle("pick-directory", async () => {
-    const result = await dialog.showOpenDialog({ properties: ["openDirectory", "createDirectory"] });
+  ipcMain.handle("pick-directory", async (_event, start?: string, message?: string) => {
+    const from = String(start ?? "").trim().replace(/^~(?=\/|$)/, os.homedir());
+    const result = await dialog.showOpenDialog({
+      properties: ["openDirectory", "createDirectory"],
+      ...(path.isAbsolute(from) && fs.existsSync(from) ? { defaultPath: from } : {}),
+      ...(message ? { message: String(message), buttonLabel: "选择" } : {}),
+    });
     return result.canceled ? null : result.filePaths[0];
   });
+  ipcMain.handle("project-parent", async (_event, groupId?: string, recent?: string) =>
+    suggestProjectParent((await request<Status>("GET", "/status")).config, String(groupId ?? ""), String(recent ?? "")),
+  );
+  ipcMain.handle("project-plan", async (_event, input: unknown) => planProject(parseNewProject(input), await request<Status>("GET", "/status")));
+  ipcMain.handle("project-create", (_event, input: unknown) =>
+    createProject(parseNewProject(input), { read: () => request<Status>("GET", "/status"), write: (patch) => request("PUT", "/config", patch) }),
+  );
   ipcMain.handle("show-logs", () => shell.openPath(paths.logs));
   ipcMain.handle("files-list", async (_event, dir?: string) =>
     dir && isVmPath(dir) ? (await runningGuest()).list(dir) : listWorkspace(dir, await workspaceRoots()),
@@ -255,6 +271,8 @@ function registerIpc(): void {
   ipcMain.handle("chat-set-option", (_event, chainId: string, optionId: string, value: string) =>
     chats.setOption(String(chainId ?? ""), String(optionId ?? ""), String(value ?? "")),
   );
+  ipcMain.handle("chat-setup", (_event, target: unknown) => chats.setup(parseChatSend(target)));
+  ipcMain.handle("chat-preset", (_event, target: unknown, id: string, value: string) => chats.preset(parseChatSend(target), String(id ?? ""), String(value ?? "")));
   ipcMain.handle("chat-release", (_event, chainId: string) => {
     chats.dropQueue(String(chainId ?? ""));
     return chats.release(String(chainId ?? ""));
@@ -287,6 +305,7 @@ function registerIpc(): void {
   ipcMain.on("session-close", (_event, id: string) => terminals.archive(String(id ?? "")));
   // 浏览器页打开时，虚拟机里还没有浏览器窗口就启动一个。
   ipcMain.handle("ensure-browser", async (_event, accountId: string) => {
+    await syncBrowserKeeper().catch(() => undefined);
     await sshExec(ensureCommand(accountId), { timeoutMs: 20_000 });
   });
   ipcMain.handle("open-link", async (_event, url: string, accountId: string) => {
@@ -338,6 +357,7 @@ if (!app.requestSingleInstanceLock()) {
   });
   app.on("before-quit", (event) => {
     shells.closeAll();
+    chats.stopProbes();
     if (quitting || (!hosted && !chats.activity().length)) return;
     event.preventDefault();
     quitting = true;

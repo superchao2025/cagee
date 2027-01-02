@@ -68,16 +68,22 @@ export function ordered(setup: ChatSetup, picks: ChatPicks): [string, string][] 
 export const isMode = (setup: ChatSetup, id: string): boolean => id === MODE || setup.options.find((item) => item.id === id)?.category === "mode";
 
 export class ChatOptions {
-  private data: Stored = { tools: {}, chats: {} };
+  private loaded: Stored | undefined;
 
-  constructor(private file?: string) {
-    if (!file) return;
+  constructor(private file?: string) {}
+
+  /** 用到时才读，旧数据目录的迁移在这之前完成。 */
+  private get data(): Stored {
+    if (this.loaded) return this.loaded;
+    this.loaded = { tools: {}, chats: {} };
+    if (!this.file) return this.loaded;
     try {
-      const saved = JSON.parse(fs.readFileSync(file, "utf8")) as Partial<Stored>;
-      this.data = { tools: saved.tools ?? {}, chats: saved.chats ?? {} };
+      const saved = JSON.parse(fs.readFileSync(this.file, "utf8")) as Partial<Stored>;
+      this.loaded = { tools: saved.tools ?? {}, chats: saved.chats ?? {} };
     } catch {
       // 没有或读不出来就重新获取。
     }
+    return this.loaded;
   }
 
   tool(kind: string): (ChatSetup & { at: number }) | undefined {

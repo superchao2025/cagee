@@ -207,7 +207,7 @@ export class EnvService {
     const ready = findReady(tools, name, version);
     if (ready) return ok(describeEntry(ready));
     if (tools.some((item) => item.name === name && item.status === "declined" && (!item.version || item.version === version))) {
-      return fail(`用户此前拒绝安装 ${wanted}。如果已经手动装好，请让用户在“设置 → 设备与 Docker”里重新扫描。`);
+      return fail(`用户此前拒绝安装 ${wanted}。如果已经手动装好，请让用户在“设置 → 编译与部署”里重新扫描。`);
     }
 
     const job = this.start({ name, version, purpose });

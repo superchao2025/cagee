@@ -171,6 +171,11 @@ describe("守护进程的对话接口", () => {
     expect(first.remoteCommand).toContain("'--acp'");
     expect(first.nativeId).toBeUndefined();
 
+    const count = daemon.sessions.list().length;
+    const probe = await daemon.probeChat({ agent: "claude", cwd: workspace });
+    expect(probe.remoteCommand).toContain("'--acp'");
+    expect(daemon.sessions.list()).toHaveLength(count);
+
     daemon.updateChatSession(first.sessionId, { nativeId: "native-1", seenSeq: 3, title: "修 bug", context: { usage: { used: 10, size: 100 }, compact: "compact" } });
     const again = await daemon.startChat({ agent: "claude", cwd: workspace, chainId: first.chainId });
     expect(again).toMatchObject({ sessionId: first.sessionId, nativeId: "native-1", seenSeq: 3, context: { usage: { used: 10, size: 100 }, compact: "compact" } });

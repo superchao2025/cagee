@@ -1,11 +1,11 @@
-// 设置页“网络与出口”：上游网络和出口规则，改完一起保存。
-import { ArrowRight, Building, Crosshair, Flag, Globe, Laptop, Lock, Map as MapIcon, MapPin, Network, Route, ShieldCheck, Waypoints } from "lucide";
+// 设置页“网络”：上游网络和出口规则改完一起保存，端口映射立即生效。
+import { ArrowRight, Building, Cable, Crosshair, Flag, Globe, Laptop, Lock, Map as MapIcon, MapPin, Network, Route, ShieldCheck, Waypoints } from "lucide";
 import type { Config, ExitRule, UpstreamConfig } from "../core/config";
 import type { Status } from "../core/daemon";
 import { countries } from "./countries";
 import { dropdown, h, keyed, toast } from "./dom";
 import { lucide } from "./lucideIcon";
-import { button, card, choiceCards, frame, glyph, page, row, saveBar, section, segmented, slot } from "./settingsUi";
+import { anchor, apply, button, card, chip, choiceCards, emptyLine, fold, frame, glyph, openFold, page, row, saveBar, section, segmented, slot, toggle } from "./settingsUi";
 import { phaseName, putConfig, show, start, state } from "./store";
 
 interface Draft {
@@ -154,7 +154,23 @@ function form(config: Config): HTMLElement[] {
       sync();
     },
   );
+  // 固定 IP 时只有国家有用。原来存的州省或城市范围在用户改动前保留。
+  const countryOnly = segmented<"any" | "country">(
+    draft.scope === "any" ? "any" : "country",
+    [
+      { value: "any", label: "自动" },
+      { value: "country", label: "指定国家" },
+    ],
+    (value) => {
+      draft.scope = value;
+      const exit = state.status?.exit;
+      if (value !== "any" && !draft.country && exit && countries.some((item) => item.code === exit.location.countryCode)) fill(exit.location);
+      sync();
+    },
+  );
   const scopeDesc = h("div", { class: "set-desc" });
+  const scopeRow = row({ icon: h("span", { class: "set-glyph" }, lucide(MapPin)), title: "限定地区", desc: scopeDesc, controls: [scope.node, countryOnly.node], wide: true });
+  const scopeTitle = scopeRow.querySelector(".set-title-text")!;
 
   const countryBox = h("div", { class: "set-select" });
   const paintCountry = () => {
@@ -206,7 +222,7 @@ function form(config: Config): HTMLElement[] {
     },
     { small: true, icon: Crosshair },
   );
-  const rebindRow = row({ icon: glyph(MapPin), title: "重新绑定", desc: "把已绑定的 IP 和地区换成当前出口", controls: [rebind], wide: true });
+  rebind.title = "把已绑定的 IP 和地区换成当前出口";
 
   const bar = saveBar({
     hint: "保存后网络会重新检查",
@@ -219,7 +235,6 @@ function form(config: Config): HTMLElement[] {
       city.value = draft.city;
       upstream.set(draft.upstream);
       mode.set(draft.mode);
-      scope.set(draft.scope);
       paintCountry();
       sync();
     },
@@ -231,6 +246,7 @@ function form(config: Config): HTMLElement[] {
         throw new Error(proxyError(address));
       }
       if (draft.upstream === "system" && bindAddress && !isIPv4(bindAddress)) {
+        openFold(upstreamCard, "bind");
         bind.focus();
         throw new Error("绑定网卡 IP 必须是 IPv4 地址");
       }
@@ -255,52 +271,96 @@ function form(config: Config): HTMLElement[] {
   });
 
   function sync(): void {
-    urlRow.hidden = draft.upstream !== "proxy";
-    bindRow.hidden = draft.upstream !== "system";
-    upstreamCard.hidden = urlRow.hidden && bindRow.hidden;
-    ipRow.hidden = draft.mode !== "static";
-    modeDesc.textContent = draft.mode === "static" ? "出口 IP 一变就阻断网络" : "允许出口 IP 变化";
-    scopeDesc.textContent =
-      draft.mode === "static"
-        ? draft.scope === "any"
-          ? "固定 IP 时不需要限定地区"
-          : "固定 IP 时，所选国家只用于核对各工具看到的出口"
-        : draft.scope === "any"
-          ? "中国大陆以外的出口都可以"
-          : "出口离开这个范围就阻断网络";
+    upstreamCard.hidden = draft.upstream === "system-proxy";
+    const only = draft.upstream === "proxy" ? urlRow : bindFold;
+    if (upstreamCard.firstElementChild !== only) upstreamCard.replaceChildren(only);
+    const fixed = draft.mode === "static";
+    ipRow.hidden = !fixed;
+    modeDesc.textContent = fixed ? "出口 IP 一变就阻断网络" : "允许出口 IP 变化";
+    scope.set(draft.scope);
+    countryOnly.set(draft.scope === "any" ? "any" : "country");
+    scope.node.hidden = fixed;
+    countryOnly.node.hidden = !fixed;
+    scopeTitle.textContent = fixed ? "工具出口所在国家" : "限定地区";
+    scopeDesc.textContent = fixed
+      ? draft.scope === "any"
+        ? rule.scope === "any" && rule.countryCode
+          ? `各工具看到的出口要在已绑定的${countryName(rule.countryCode)}`
+          : "各工具看到的出口要和当前出口在同一国家"
+        : "各工具看到的出口要在指定的国家"
+      : draft.scope === "any"
+        ? "中国大陆以外的出口都可以"
+        : "出口离开这个范围就阻断网络";
     countryRow.hidden = draft.scope === "any";
-    regionRow.hidden = draft.scope !== "region" && draft.scope !== "city";
-    cityRow.hidden = draft.scope !== "city";
-    rebindRow.hidden = draft.mode !== "static" && draft.scope === "any";
+    regionRow.hidden = fixed || (draft.scope !== "region" && draft.scope !== "city");
+    cityRow.hidden = fixed || draft.scope !== "city";
+    rebind.hidden = !fixed && draft.scope === "any";
     const dirty = JSON.stringify(effective(draft)) !== JSON.stringify(effective(saved));
-    rebind.lastElementChild!.textContent = dirty ? "填入当前出口" : "重新绑定";
+    rebind.lastElementChild!.textContent = dirty ? "填入当前出口" : "按当前出口重新绑定";
     kept = dirty ? { base, draft: { ...draft } } : undefined;
     bar.sync();
   }
 
-  const upstreamCard = card(urlRow, bindRow);
+  const bindFold = fold("bind", "高级选项", () => [bindRow], !!draft.bind);
+  const upstreamCard = card();
   sync();
   return [
-    section("上游网络", { info: "虚拟机的全部流量都先经过检查网关，再从这里选择的网络出去。" }, upstream.node, upstreamCard),
-    section(
-      "出口规则",
-      { info: "出口不符合规则时网络会被阻断。中国大陆出口始终禁止。州省和城市留空时，下次检查通过会自动绑定当时的出口。" },
-      card(
-        row({ icon: glyph(Globe), title: "出口 IP", desc: modeDesc, controls: [mode.node], wide: true }),
-        ipRow,
-        row({ icon: h("span", { class: "set-glyph" }, lucide(MapPin)), title: "限定地区", desc: scopeDesc, controls: [scope.node], wide: true }),
-        countryRow,
-        regionRow,
-        cityRow,
-        rebindRow,
+    anchor("upstream", section("上游网络", { info: "虚拟机的全部流量都先经过检查网关，再从这里选择的网络出去。" }, upstream.node, upstreamCard)),
+    anchor(
+      "rule",
+      section(
+        "出口规则",
+        { info: "出口不符合规则时网络会被阻断。中国大陆出口始终禁止。州省和城市留空时，下次检查通过会自动绑定当时的出口。", actions: [rebind] },
+        card(
+          row({ icon: glyph(Globe), title: "出口 IP", desc: modeDesc, controls: [mode.node], wide: true }),
+          ipRow,
+          scopeRow,
+          countryRow,
+          regionRow,
+          cityRow,
+        ),
       ),
     ),
     bar.node,
   ];
 }
 
+function ports(status: Status): HTMLElement {
+  const on = status.config.forwardPorts;
+  const mapped = status.ports ?? [];
+  return section(
+    "端口映射",
+    {},
+    card(
+      row({
+        icon: glyph(Cable, on ? "on" : ""),
+        title: "端口映射到本机",
+        info: "虚拟机端口固定偏移 10000 后映射到本机回环地址；冲突则继续偏移。用本机浏览器打开这些地址时，页面引用的外部资源走本机网络，不经过检查网关。",
+        desc: "在 Mac 上访问虚拟机里的服务，端口号加 10000",
+        controls: [toggle("端口映射到本机", on, (next) => apply(() => putConfig({ forwardPorts: next })))],
+      }),
+      on &&
+        status.vm.running &&
+        (mapped.length
+          ? h(
+              "div",
+              { class: "set-row sub set-ports" },
+              ...mapped.map((item) => (item.state === "mapped" && item.host ? chip(`${item.guest} → ${item.host}`, "on") : chip(`${item.guest} 冲突`, "warn"))),
+            )
+          : emptyLine("虚拟机里暂时没有可映射的端口")),
+    ),
+  );
+}
+
 export function renderNetworkTab(body: HTMLElement, status: Status): void {
-  const at = frame(body, "network", () => page("网络与出口", "虚拟机从哪里出网，以及允许什么样的出口", [], slot("status"), slot("form")));
+  const at = frame(body, "network", () =>
+    page("网络", "虚拟机从哪里出网、允许什么样的出口，以及本机如何访问里面的服务", [], slot("status"), slot("form"), slot("ports"), slot("save")),
+  );
   keyed(at("status"), [status.exit, status.phase, status.gate.mode, status.exit ? "" : status.message], () => [statusCard(status)]);
-  keyed(at("form"), baseOf(status.config), () => form(status.config));
+  keyed(at("form"), baseOf(status.config), () => {
+    const parts = form(status.config);
+    at("save").replaceChildren(parts.pop()!);
+    return parts;
+  });
+  keyed(at("ports"), [status.config.forwardPorts, status.ports, status.vm.running], () => [ports(status)]);
 }

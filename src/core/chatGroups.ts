@@ -1,6 +1,7 @@
 // 对话页怎么展示工具调用：一段连续活动并成一行汇总，子代理单独成行。界面和测试共用，不碰 DOM。
 import type { ChatEntry, ChatItem } from "./chats";
 import { CHANGE_KINDS, toolChanges } from "./chatChanges";
+import { isAsyncLaunch, isHandbackPointer, jsonField, parseJson, taskActive, workflowName, workflowOf, type ChatWorkflow, type TaskState, type WorkflowAgent, type WorkflowPhase } from "./chatTasks";
 
 export type ChatTool = Extract<ChatItem, { type: "tool" }>;
 
@@ -9,9 +10,12 @@ export type ChatBlock =
   /** 工具调用和思考过程。 */
   | { type: "activity"; seq: number; entries: ChatEntry[] }
   /** entries 是这个子代理（含它再派出的子代理）的步骤。 */
-  | { type: "subagent"; seq: number; item: ChatTool; entries: ChatEntry[] };
+  | { type: "subagent"; seq: number; item: ChatTool; entries: ChatEntry[] }
+  /** continued：后来又接着这次运行跑过。 */
+  | { type: "workflow"; seq: number; item: ChatTool; entries: ChatEntry[]; continued?: boolean };
 
-type SubagentBlock = Extract<ChatBlock, { type: "subagent" }>;
+export type SubagentBlock = Extract<ChatBlock, { type: "subagent" }>;
+export type WorkflowBlock = Extract<ChatBlock, { type: "workflow" }>;
 
 const LIVE_COMMANDS = 3;
 
@@ -28,7 +32,7 @@ export function chatBlocks(entries: ChatEntry[]): ChatBlock[] {
   const delegated = new Set(turns.filter((_, index) => isTool(entries[index]!.item) && (entries[index]!.item as ChatTool).subagent));
 
   const blocks: ChatBlock[] = [];
-  const owners = new Map<string, SubagentBlock>();
+  const owners = new Map<string, SubagentBlock | WorkflowBlock>();
   let group: Extract<ChatBlock, { type: "activity" }> | undefined;
   entries.forEach((entry, index) => {
     const { seq, item } = entry;
@@ -36,12 +40,29 @@ export function chatBlocks(entries: ChatEntry[]): ChatBlock[] {
       const owner = item.parent ? owners.get(item.parent) : undefined;
       if (owner) {
         owner.entries.push(entry);
-        if (item.subagent) owners.set(item.toolCallId, owner);
+        if (item.subagent || item.workflow) owners.set(item.toolCallId, owner);
         return;
       }
       if (item.control && delegated.has(turns[index]!)) return;
       if (item.subagent) {
         const block: SubagentBlock = { type: "subagent", seq, item, entries: [] };
+        owners.set(item.toolCallId, block);
+        blocks.push(block);
+        group = undefined;
+        return;
+      }
+      if (workflowOf(item)) {
+        const block: WorkflowBlock = { type: "workflow", seq, item, entries: [] };
+        const workflow = workflowOf(item)!;
+        if (workflow.resumedFrom && item.status !== "failed") {
+          const earlier = blocks.findLast(
+            (other): other is WorkflowBlock =>
+              other.type === "workflow" &&
+              other.item.status !== "failed" &&
+              [workflowOf(other.item)?.runId, workflowOf(other.item)?.resumedFrom].includes(workflow.resumedFrom),
+          ) ?? blocks.findLast((other): other is WorkflowBlock => other.type === "workflow" && other.item.status !== "failed" && !workflowOf(other.item)?.runId && !!workflow.description && workflowOf(other.item)?.description === workflow.description);
+          if (earlier) earlier.continued = true;
+        }
         owners.set(item.toolCallId, block);
         blocks.push(block);
         group = undefined;
@@ -85,11 +106,25 @@ export function commandText(item: ChatTool): string {
 
 const commandLine = (item: ChatTool) => commandText(item).split("\n")[0]!;
 
-export const subagentName = (item: ChatTool): string => item.description ?? item.title.replace(/^Task: /, "");
+export const subagentName = (item: ChatTool): string => {
+  // 接着做的子代理沿用原来的名字，description 是这一次的说明。
+  if (item.subagent?.resumed && item.title !== "SendMessage") return item.title;
+  const name = item.description ?? item.title.replace(/^Task: /, "");
+  return name === "Task" || name === "Agent" ? (item.subagent?.name ?? item.subagent?.kind ?? "未命名") : name;
+};
+
+const isMessage = (item: ChatTool) => item.agent === "claude" && item.title === "SendMessage" && !item.subagent;
+
+/** SendMessage 的正文。 */
+export function messageBody(item: ChatTool): string | undefined {
+  if (!isMessage(item) || !item.input) return undefined;
+  return jsonField(item.input, "message") ?? (item.input.startsWith("{") ? undefined : item.input);
+}
 
 /** 一个步骤的动词和对象；认不出来的调用只有标题。 */
 export function stepLabel(item: ChatTool): { verb: string; object: string } {
   if (item.subagent) return { verb: "", object: `子代理 ${subagentName(item)}` };
+  if (isMessage(item)) return { verb: "发消息", object: item.description ?? jsonField(item.input, "summary") ?? jsonField(item.input, "to") ?? "给子代理" };
   if (item.kind === "execute") return { verb: "执行", object: commandLine(item) };
   const files = changedPaths(item);
   if (files.length) {
@@ -121,7 +156,8 @@ function parts(tools: ChatTool[]): Part[] {
   const searches = of("search").length;
   const fetches = of("fetch").length;
   const commands = of("execute").length;
-  const others = rest.length - of("read").length - searches - fetches - commands;
+  const messages = rest.filter(isMessage);
+  const others = rest.length - of("read").length - searches - fetches - commands - messages.length;
 
   const result: Part[] = [];
   if (changed.size) {
@@ -135,6 +171,7 @@ function parts(tools: ChatTool[]): Part[] {
   }
   if (searches) result.push({ verb: "搜索", object: `${searches} 次` });
   if (fetches) result.push({ verb: "访问", object: `${fetches} 个网页` });
+  if (messages.length) result.push({ verb: "发送", object: single ? stepLabel(single).object : `${messages.length} 条消息` });
   if (others) result.push({ verb: "调用", object: `${others} 次工具` });
   if (commands) result.push({ verb: "执行", object: single ? (single.description ?? commandLine(single)) : `${commands} 条命令` });
   return result;
@@ -187,13 +224,315 @@ export function stepState(item: ChatTool, turnLive: boolean): string | undefined
 
 /** 子代理那一行的第二段：进行中是当前动作，完成后是它自己的汇总。 */
 export function subagentDetail(item: ChatTool, entries: ChatEntry[], active: boolean): string {
-  const steps = entries.map((entry) => entry.item);
+  const steps = entries.map((entry) => entry.item).filter((step) => !(isTool(step) && step.handback));
   if (active) {
-    const current = steps.findLast(isRunning) ?? steps.at(-1);
-    if (!current || !isTool(current)) return "正在处理";
+    if (item.subagent?.retry) return item.subagent.retry;
+    if (item.task?.state === "waiting") return "等待它派出的子代理";
+    if (item.task?.state === "paused") return "已暂停";
+    const running = steps.findLast(isRunning);
+    const last = entries.findLast((entry) => !(isTool(entry.item) && entry.item.handback));
+    const said = item.subagent?.report;
+    if (!running && said && (item.subagent?.reportAt ?? 0) > (last?.seq ?? -1)) return excerpt(said) || "正在处理";
+    const current = running ?? steps.at(-1);
+    if (!current || !isTool(current)) return item.task?.activity ?? "正在处理";
     const { verb, object } = stepLabel(current);
     return verb ? `正在${verb} ${object}` : object;
   }
   if (steps.length) return activitySummary(steps, false).text;
   return stepState(item, false) ?? "已完成";
+}
+
+/** 一段 Markdown 的第一行正文。 */
+export function excerpt(text: string): string {
+  const data = parseJson(text);
+  if (data !== undefined) return structuredExcerpt(data).slice(0, 200);
+  const lines = text
+    .split("\n")
+    .map((line) => line.trim())
+    .filter((line) => line && !/^(```|[-*_]{3,}$|\|?[\s:|-]+\|?$|<)/.test(line));
+  const line = lines.find((item) => !item.startsWith("#")) ?? lines[0] ?? "";
+  return line
+    .replace(/^(#+|[-*+>]|\d+\.)\s+/, "")
+    .replace(/!?\[([^\]]*)\]\([^)]*\)/g, "$1")
+    .replace(/(\*\*|__|`)/g, "")
+    .slice(0, 200);
+}
+
+const SUMMARY_KEYS = ["summary", "title", "message", "result", "verdict", "conclusion", "description", "detail", "status", "notes"];
+
+function leadText(fields: Record<string, unknown>): string | undefined {
+  for (const key of SUMMARY_KEYS) if (typeof fields[key] === "string" && fields[key]) return fields[key];
+  return Object.values(fields).find((item): item is string => typeof item === "string" && item.length > 30);
+}
+
+const nestedList = (value: unknown): boolean =>
+  !!value && typeof value === "object" && !Array.isArray(value) && !leadText(value as Record<string, unknown>) && Object.values(value).some((item) => Array.isArray(item) && item.length > 0);
+
+function structuredExcerpt(value: unknown): string {
+  if (typeof value === "string") return value.trim() ? excerpt(value.replace(/^[[{]/, "")) : "";
+  if (Array.isArray(value)) {
+    if (!value.length) return "";
+    const head = value[0];
+    const first = structuredExcerpt(head);
+    if (value.length === 1) return first;
+    return nestedList(head) ? `${value.length} 项` : `${value.length} 项：${first}`;
+  }
+  if (value && typeof value === "object") {
+    const fields = value as Record<string, unknown>;
+    const lead = leadText(fields);
+    if (lead) return structuredExcerpt(lead);
+    for (const [key, item] of Object.entries(fields)) {
+      if (Array.isArray(item) && item.length) return `${key} ${item.length === 1 ? "1 项：" : ""}${structuredExcerpt(item)}`;
+      if (item && typeof item === "object" && !Array.isArray(item)) {
+        const inner = structuredExcerpt(item);
+        if (inner) return inner;
+      }
+    }
+    return Object.entries(fields)
+      .filter(([, item]) => item !== null && typeof item !== "object")
+      .map(([key, item]) => `${key}: ${String(item)}`)
+      .join("，");
+  }
+  return value === null || value === undefined ? "" : String(value);
+}
+
+// ---- 子代理和工作流 ----
+
+/** unknown：早先的记录只知道启动过，不知道结局。 */
+export type ShownState = TaskState | "unknown";
+
+export interface Liveness {
+  turnLive: boolean;
+  /** 进程里还在运行的任务。 */
+  tasks?: readonly string[];
+}
+
+export function shownState(item: ChatTool, entries: ChatEntry[], live: Liveness): ShownState {
+  const task = item.task;
+  if (task) {
+    if (!taskActive(task.state)) return task.state;
+    return live.tasks?.includes(item.toolCallId) ? task.state : "stopped";
+  }
+  if (item.subagent?.cancelled) return "stopped";
+  if (live.tasks?.includes(item.toolCallId)) return "running";
+  if (live.turnLive && (isRunning(item) || entries.some((entry) => isRunning(entry.item)))) return "running";
+  if (isRunning(item)) return "stopped";
+  if (item.status === "failed") return "failed";
+  if (workflowOf(item) || isAsyncLaunch(item.subagent?.report ?? "")) return "unknown";
+  return "completed";
+}
+
+export const STATE_LABEL: Record<ShownState, string> = {
+  running: "运行中",
+  waiting: "等待中",
+  paused: "已暂停",
+  completed: "已完成",
+  failed: "失败",
+  stopped: "已中断",
+  unknown: "已启动",
+};
+
+export function duration(ms: number): string {
+  const seconds = Math.max(0, Math.round(ms / 1000));
+  if (seconds < 60) return `${seconds} 秒`;
+  const minutes = Math.floor(seconds / 60);
+  if (minutes < 60) return seconds % 60 && minutes < 10 ? `${minutes} 分 ${seconds % 60} 秒` : `${minutes} 分`;
+  return `${Math.floor(minutes / 60)} 小时${minutes % 60 ? ` ${minutes % 60} 分` : ""}`;
+}
+
+export function tokenCount(tokens: number): string {
+  if (tokens < 1_000) return `${tokens} tokens`;
+  if (tokens < 1_000_000) return `${(tokens / 1_000).toFixed(tokens < 10_000 ? 1 : 0)}k tokens`;
+  return `${(tokens / 1_000_000).toFixed(1)}M tokens`;
+}
+
+export function usageText(usage: { toolCalls?: number; tokens?: number; durationMs?: number }): string {
+  return [
+    usage.toolCalls ? `${usage.toolCalls} 次调用` : "",
+    usage.tokens ? tokenCount(usage.tokens) : "",
+    usage.durationMs !== undefined && usage.durationMs >= 1000 ? duration(usage.durationMs) : "",
+  ]
+    .filter(Boolean)
+    .join(" · ");
+}
+
+/** 子代理交回的结论。 */
+export function subagentReport(item: ChatTool, entries: ChatEntry[]): string | undefined {
+  const sub = item.subagent;
+  if (!sub) return undefined;
+  if (sub.final && sub.report) return sub.report;
+  const handed = entries.map((entry) => entry.item).findLast((step) => isTool(step) && !!step.handback && step.parent === item.toolCallId && step.status !== "failed" && !!step.input);
+  if (handed && isTool(handed)) return handed.input;
+  const report = sub.report?.trim();
+  return report && !isAsyncLaunch(report) && !isHandbackPointer(report) ? report : undefined;
+}
+
+/** 交给子代理的任务。 */
+export function subagentPrompt(item: ChatTool): string | undefined {
+  const input = item.input;
+  if (!input) return undefined;
+  return jsonField(input, "prompt") ?? jsonField(input, "message") ?? input;
+}
+
+export function subagentUsage(item: ChatTool, entries: ChatEntry[], withTime = true): string {
+  const steps = entries.filter((entry) => isTool(entry.item) && !entry.item.handback).length;
+  return usageText({ toolCalls: item.task?.toolCalls || steps, tokens: item.task?.tokens, durationMs: withTime ? item.task?.durationMs : undefined });
+}
+
+export type TimelinePart =
+  | { type: "note"; key: string; text: string }
+  | { type: "steps"; seq: number; entries: ChatEntry[]; folded: boolean }
+  | SubagentBlock
+  | WorkflowBlock;
+
+/** 连续这么多步以上就收成一行汇总。 */
+const FOLD_STEPS = 6;
+
+/** 子代理内部的经过：说的话、步骤和它再派出的子代理按先后排。 */
+export function subagentTimeline(block: SubagentBlock | WorkflowBlock, active: boolean): TimelinePart[] {
+  const { item, entries } = block;
+  const sub = item.subagent;
+  const notes = [...(sub?.notes ?? [])];
+  const report = subagentReport(item, entries);
+  const said = sub?.report?.trim();
+  // 进行中说的话，以及没当成结论的那段，留在过程里。
+  if (said && !isAsyncLaunch(said) && (active ? !sub?.final : said !== report?.trim())) notes.push({ at: sub?.reportAt ?? Infinity, text: said });
+  notes.sort((a, b) => a.at - b.at);
+
+  const nested = new Map<string, SubagentBlock | WorkflowBlock>();
+  const parts: TimelinePart[] = [];
+  let group: Extract<TimelinePart, { type: "steps" }> | undefined;
+  let n = 0;
+  const flush = (until: number) => {
+    for (; n < notes.length && notes[n]!.at <= until; n++) {
+      parts.push({ type: "note", key: `n:${block.seq}:${n}`, text: notes[n]!.text });
+      group = undefined;
+    }
+  };
+  for (const entry of entries) {
+    const step = entry.item;
+    if (!isTool(step)) continue;
+    const owner = step.parent ? nested.get(step.parent) : undefined;
+    if (owner) {
+      owner.entries.push(entry);
+      if (step.subagent || step.workflow) nested.set(step.toolCallId, owner);
+      continue;
+    }
+    if (step.handback && step.status !== "failed") continue;
+    flush(entry.seq);
+    if (step.subagent || step.workflow) {
+      const inner: SubagentBlock | WorkflowBlock = { type: step.subagent ? "subagent" : "workflow", seq: entry.seq, item: step, entries: [] };
+      nested.set(step.toolCallId, inner);
+      parts.push(inner);
+      group = undefined;
+      continue;
+    }
+    if (!group) parts.push((group = { type: "steps", seq: entry.seq, entries: [], folded: false }));
+    group.entries.push(entry);
+  }
+  flush(Infinity);
+  for (const part of parts) if (part.type === "steps") part.folded = part.entries.length > FOLD_STEPS;
+  return parts;
+}
+
+export type ChatView = ChatBlock | { type: "team"; seq: number; item: ChatTool; members: SubagentBlock[]; entries: ChatEntry[] };
+
+/** 连着派出的几个子代理并成一组。 */
+export function chatViews(blocks: ChatBlock[]): ChatView[] {
+  const views: ChatView[] = [];
+  for (const block of blocks) {
+    const last = views.at(-1);
+    if (block.type === "subagent" && (last?.type === "subagent" || last?.type === "team") && last.item.agent === block.item.agent && last.item.cli === block.item.cli) {
+      const members = [...(last.type === "team" ? last.members : [last]), block];
+      views[views.length - 1] = { type: "team", seq: last.seq, item: last.item, members, entries: members.flatMap((member) => member.entries) };
+    } else views.push(block);
+  }
+  return views;
+}
+
+export function teamSummary(states: ShownState[]): string {
+  const count = (state: ShownState) => states.filter((item) => item === state).length;
+  const running = states.filter(taskActive).length;
+  return [
+    `${count("completed")}/${states.length} 完成`,
+    running ? `${running} 个运行中` : "",
+    count("failed") ? `${count("failed")} 个失败` : "",
+    count("stopped") ? `${count("stopped")} 个中断` : "",
+  ]
+    .filter(Boolean)
+    .join(" · ");
+}
+
+export interface PhaseView extends WorkflowPhase {
+  agents: WorkflowAgent[];
+  state: "pending" | "running" | "done" | "failed" | "stopped";
+  done: number;
+}
+
+const finished = (agent: WorkflowAgent) => agent.state === "done" || agent.state === "skipped";
+const working = (agent: WorkflowAgent) => agent.state === "running" || agent.state === "queued";
+
+/** 按阶段排好的代理；没有阶段的放在最前，标题为空。 */
+export function workflowPhases(workflow: ChatWorkflow, active: boolean): PhaseView[] {
+  const known = new Set(workflow.phases.map((phase) => phase.index));
+  const loose = workflow.agents.filter((agent) => agent.phase === undefined || !known.has(agent.phase));
+  const groups = [...(loose.length ? [{ index: -1, title: "" }] : []), ...workflow.phases];
+  return groups.map((phase) => {
+    const agents = (phase.index === -1 && !phase.title ? loose : workflow.agents.filter((agent) => agent.phase === phase.index)).map((agent) =>
+      !active && working(agent) ? { ...agent, state: "stopped" as const } : agent,
+    );
+    const has = (state: WorkflowAgent["state"]) => agents.some((agent) => agent.state === state);
+    const state: PhaseView["state"] = !agents.length
+      ? "pending"
+      : agents.some(working)
+        ? "running"
+        : has("failed")
+          ? "failed"
+          : has("stopped")
+            ? "stopped"
+            : "done";
+    return { ...phase, agents, state, done: agents.filter(finished).length };
+  });
+}
+
+export function workflowProgress(workflow: ChatWorkflow): { done: number; failed: number; total: number } {
+  return { done: workflow.agents.filter(finished).length, failed: workflow.agents.filter((agent) => agent.state === "failed").length, total: workflow.agents.length };
+}
+
+/** 工作流标题下面那一行。 */
+export function workflowDetail(item: ChatTool, workflow: ChatWorkflow, state: ShownState, continued = false): string {
+  const { done, failed, total } = workflowProgress(workflow);
+  const counts = [total ? `${done}/${total} 个代理完成` : "", failed ? `${failed} 个失败` : ""];
+  if (taskActive(state)) {
+    if (state !== "running") return [STATE_LABEL[state], ...counts].filter(Boolean).join(" · ");
+    const phase = workflowPhases(workflow, true).findLast((item) => item.state === "running" && item.title);
+    return [phase ? `阶段：${phase.title}` : total ? "" : (item.task?.activity ?? "正在启动"), ...counts].filter(Boolean).join(" · ");
+  }
+  if (state === "unknown" && continued) return "已在后面继续运行";
+  if (state === "unknown") return workflow.phases.length ? `${workflow.phases.length} 个阶段 · 没有运行记录` : "没有运行记录";
+  return [STATE_LABEL[state], ...counts].filter(Boolean).join(" · ");
+}
+
+export function agentDetail(agent: WorkflowAgent): string {
+  if (agent.state === "queued") return "排队中";
+  if (agent.state === "skipped") return "已跳过";
+  if (agent.state === "failed") return agent.error?.split("\n")[0] ?? "失败";
+  if (agent.state === "stopped") return agent.activity ? `已中断 · ${agent.activity}` : "已中断";
+  if (agent.state === "running") return agent.blocked ? "等待处理" : (agent.activity ?? "正在处理");
+  return (agent.result && excerpt(agent.result)) || "已完成";
+}
+
+/** 输入框上方列出的、还在运行的任务。 */
+export function runningTasks(blocks: ChatBlock[], live: (seq: number) => Liveness): { seq: number; workflow: boolean; name: string; detail: string }[] {
+  return blocks.flatMap((block) => {
+    if (block.type !== "subagent" && block.type !== "workflow") return [];
+    const state = shownState(block.item, block.entries, live(block.seq));
+    if (!taskActive(state)) return [];
+    const workflow = block.type === "workflow" ? workflowOf(block.item) : undefined;
+    return [
+      workflow
+        ? { seq: block.seq, workflow: true, name: workflowName(workflow), detail: workflowDetail(block.item, workflow, state) }
+        : { seq: block.seq, workflow: false, name: subagentName(block.item), detail: subagentDetail(block.item, block.entries, true) },
+    ];
+  });
 }

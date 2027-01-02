@@ -8,7 +8,7 @@ type Frame = { out?: string; err?: string; file?: { path: string; data: string }
 
 function main(argv: string[]): void {
   if (argv[0] !== "simctl") {
-    process.stderr.write("只开启了 iOS 模拟器通道，仅支持 xcrun simctl。编译或安装到真机，请在 设置 → 设备与 Docker 开启“在 Mac 上编译和安装”\n");
+    process.stderr.write("只开启了 iOS 模拟器通道，仅支持 xcrun simctl。编译或安装到真机，请在 设置 → 编译与部署 开启“在 Mac 上编译和安装”\n");
     process.exitCode = 1;
     return;
   }

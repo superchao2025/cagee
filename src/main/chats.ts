@@ -43,7 +43,10 @@ import {
   type ChatItem,
   type ChatToolContent,
 } from "../core/chats";
-import { childSessions, markBackground, mergeSubagent, subagentEvent } from "../core/chatSubagents";
+import { subagentName } from "../core/chatGroups";
+import { childSessions, markBackground, mergeSessionMessage, mergeSubagent, subagentEvent } from "../core/chatSubagents";
+import { applySavedRun, CLAUDE_TASK_META, CLAUDE_TASK_METHOD, pendingRuns, resumedBy, savedRunsScript, TaskTracker, type SavedRunQuery } from "../core/chatTaskEvents";
+import { fieldsOf, taskActive, workflowName } from "../core/chatTasks";
 import type { ChatStart } from "../core/daemon";
 import type { Agent } from "../core/gateway/policy";
 import type { GitRepo } from "../core/git";
@@ -52,6 +55,7 @@ import type { SessionCli } from "../core/sessions";
 import { quote, sshArgs, sshExec } from "../core/vm/ssh";
 import { killGroup, spawnSsh } from "../core/vm/sshGroup";
 import { ChatFiles, type ChatAttachment } from "./chatFiles";
+import { allows, ChatOptions, hasSetup, isMode, MODE, ordered, picksOf, withPicks, type ChatChoice, type ChatOption, type ChatPicks, type ChatSetup } from "./chatOptions";
 
 export interface ChatSend {
   chainId?: string;
@@ -72,25 +76,15 @@ export interface ChatPermission {
   id: string;
   title: string;
   input?: string;
+  /** 请求来自哪个子代理。 */
+  from?: string;
+  /** 请求批准运行一个工作流。 */
+  workflow?: { name: string; description?: string; phases: string[] };
   content: ChatToolContent[];
   options: { optionId: string; name: string; kind: PermissionOptionKind }[];
 }
 
-export interface ChatChoice {
-  value: string;
-  name: string;
-  description?: string;
-}
-
-/** agent 自己上报的可选项（模型、模式、推理强度等），界面照着画。 */
-export interface ChatOption {
-  id: string;
-  name: string;
-  category?: string;
-  value: string;
-  boolean?: boolean;
-  choices: ChatChoice[];
-}
+export type { ChatChoice, ChatOption };
 
 export interface ChatCommand {
   name: string;
@@ -113,6 +107,8 @@ export interface ChatLive {
   /** 这一轮正在压缩上下文。 */
   compacting?: boolean;
   images: boolean;
+  /** 还在运行的子代理和工作流（发起它们的调用），回合结束后也可能继续。 */
+  tasks?: string[];
 }
 
 export interface ChatSnapshot {
@@ -157,7 +153,10 @@ export interface ChatDeps {
   logFile?: string;
   idleMs?: number;
   attachments?: ChatFiles;
+  options?: ChatOptions;
   gitRepos?: (cwd: string) => Promise<GitRepo[]>;
+  /** 读虚拟机里保存的工作流运行记录，按条目下标返回。 */
+  savedRuns?: (sessionId: string, queries: SavedRunQuery[]) => Promise<Record<string, unknown>>;
 }
 
 /** 队列跟着对话走，agent 进程重启后仍在。 */
@@ -168,9 +167,22 @@ interface Queue {
 }
 
 const QUEUE_LIMIT = 20;
-const cliOf = (message: ChatSend): SessionCli | undefined => (message.agent === "cursor" ? (message.cli === "grok" ? "grok" : "cursor") : undefined);
+const cliOf = (message: ChatTarget): SessionCli | undefined => (message.agent === "cursor" ? (message.cli === "grok" ? "grok" : "cursor") : undefined);
+
+export type ChatTarget = Pick<ChatSend, "chainId" | "agent" | "cli" | "cwd">;
+
+const kindOf = (target: { agent: Agent; cli?: SessionCli }): string => `${target.agent}:${target.agent === "cursor" ? (target.cli ?? "cursor") : ""}`;
+/** 还没发出的新对话按目录区分。 */
+const pickKey = (chainId: string, cwd: string, kind: string): string => `${chainId || `draft:${cwd}`}|${kind}`;
+
+const PROBE_MS = 60_000;
+const SETUP_STALE_MS = 24 * 60 * 60_000;
+const PROBE_RETRY_MS = 60_000;
 
 const IDLE_MS = 30 * 60_000;
+/** 后台任务这么久没有任何动静，就不再为它留着进程。 */
+const TASK_QUIET_MS = 3 * 60 * 60_000;
+const RUN_RETRY_MS = [500, 2_000, 5_000];
 const EMIT_MS = 60;
 const SAVE_MS = 1_000;
 /** 超过这个长度的交接记录写成虚拟机里的文件，让接手方自己读。 */
@@ -259,6 +271,12 @@ interface Conversation {
   chainId: string;
   /** 子代理会话 ID 到发起它的调用。 */
   children: Map<string, string>;
+  /** 这个进程里运行过的子会话对应的调用。 */
+  sessions: Set<number>;
+  tasks: TaskTracker;
+  taskSeen: number;
+  /** 正在读取的工作流记录数。 */
+  reading: number;
   sessionId: string;
   accountId: string;
   cwd: string;
@@ -282,6 +300,8 @@ interface Conversation {
   unseenFrom?: number;
   /** 本轮压缩中适配器自己的过程调用。 */
   compactCall?: { id: string; failure?: string };
+  /** 配置已经套用到这次启动的进程上。 */
+  configured?: boolean;
   emitTimer?: NodeJS.Timeout;
   saveTimer?: NodeJS.Timeout;
   idleTimer?: NodeJS.Timeout;
@@ -298,6 +318,10 @@ async function defaultWriteHandoff(chainId: string, text: string): Promise<strin
   const file = `${HANDOFF_DIR}/${chainId}.md`;
   await sshExec(`umask 077; mkdir -p ${quote(HANDOFF_DIR)} && cat > ${quote(file)}`, { input: text, timeoutMs: 30_000 });
   return file;
+}
+
+async function defaultSavedRuns(sessionId: string, queries: SavedRunQuery[]): Promise<Record<string, unknown>> {
+  return fieldsOf(JSON.parse(await sshExec("/usr/local/lib/cage/node -", { input: savedRunsScript(sessionId, queries), timeoutMs: 30_000 })));
 }
 
 function flatten(options: SessionConfigOption[]): ChatOption[] {
@@ -329,6 +353,31 @@ function touched(file: string, since: number): boolean {
   return !!stat && stat.ctimeMs >= since;
 }
 
+function blank(start: ChatStart, items: ChatItem[]): Conversation {
+  return {
+    chainId: start.chainId,
+    sessionId: start.sessionId,
+    accountId: start.accountId,
+    cwd: start.cwd,
+    live: { chainId: start.chainId, agent: start.agent, cli: start.cli, status: "starting", options: [], commands: [], permissions: [], images: false },
+    items,
+    children: childSessions(items),
+    sessions: new Set(),
+    tasks: Object.assign(new TaskTracker(), { from: items.length }),
+    taskSeen: 0,
+    reading: 0,
+    dirty: new Set(),
+    pending: new Set(),
+    acpSessionId: "",
+    recording: false,
+    waiting: new Map(),
+    stderr: "",
+    closed: false,
+    stale: false,
+    saving: Promise.resolve(),
+  };
+}
+
 const errorText = (err: unknown): string => {
   const data = err instanceof RequestError ? (err.data as { message?: unknown; details?: unknown } | undefined) : undefined;
   const detail = data && (typeof data.details === "string" ? data.details : typeof data.message === "string" ? data.message : "");
@@ -344,9 +393,159 @@ export class Chats {
   private draining = new Set<string>();
   private log: fs.WriteStream | undefined;
   readonly attachments: ChatFiles;
+  private options: ChatOptions;
+  /** 工具没启动时选好的配置，启动后、发出消息前套用。 */
+  private picks = new Map<string, ChatPicks>();
+  private probes = new Map<string, Promise<void>>();
+  private probed = new Map<string, number>();
+  private probing = new Set<Conversation>();
 
   constructor(private deps: ChatDeps) {
     this.attachments = deps.attachments ?? new ChatFiles();
+    this.options = deps.options ?? new ChatOptions();
+  }
+
+  /** 工具没启动时的模型和配置。有缓存先给缓存，没有就在后台启动一次读取。 */
+  async setup(target: ChatTarget): Promise<ChatSetup> {
+    const kind = kindOf(target);
+    const chainId = target.chainId ?? "";
+    const cached = this.options.tool(kind);
+    if (!cached || Date.now() - cached.at > SETUP_STALE_MS) {
+      const probe = this.probe(target, kind);
+      if (!this.options.view(chainId, kind)) await probe;
+    }
+    return this.preview(chainId, target.cwd, kind);
+  }
+
+  /** 预先选好一项配置；工具已经在运行就直接改。 */
+  async preset(target: ChatTarget, id: string, value: string): Promise<ChatSetup> {
+    const kind = kindOf(target);
+    const chainId = target.chainId ?? "";
+    const conversation = chainId ? this.conversations.get(chainId) : undefined;
+    if (conversation?.configured && kindOf(conversation.live) === kind) {
+      await this.configure(conversation, id, value);
+      this.emitLive(conversation);
+      return withPicks(conversation.live, {});
+    }
+    const base = this.options.view(chainId, kind);
+    if (!base || !allows(base, id, value)) throw new Error("这个选项已经不可用");
+    const key = pickKey(chainId, target.cwd, kind);
+    this.picks.set(key, { ...this.picks.get(key), [id]: value });
+    return this.preview(chainId, target.cwd, kind);
+  }
+
+  private preview(chainId: string, cwd: string, kind: string): ChatSetup {
+    const base = this.options.view(chainId, kind);
+    return base ? withPicks(base, this.picks.get(pickKey(chainId, cwd, kind)) ?? {}) : { options: [] };
+  }
+
+  private movePicks(from: string, to: string): void {
+    const picks = this.picks.get(from);
+    if (!picks) return;
+    this.picks.delete(from);
+    this.picks.set(to, picks);
+  }
+
+  private probe(target: ChatTarget, kind: string): Promise<void> {
+    const running = this.probes.get(kind);
+    if (running) return running;
+    if (Date.now() - (this.probed.get(kind) ?? 0) < PROBE_RETRY_MS) return Promise.resolve();
+    this.probed.set(kind, Date.now());
+    const job = this.readSetup(target, kind)
+      .catch((err: unknown) => this.write(`[probe] 读取 ${kind} 的配置失败：${errorText(err)}`))
+      .finally(() => this.probes.delete(kind));
+    this.probes.set(kind, job);
+    return job;
+  }
+
+  private async readSetup(target: ChatTarget, kind: string): Promise<void> {
+    const start = await this.deps.api<ChatStart>("POST", "/chats/probe", { agent: target.agent, cli: cliOf(target), cwd: target.cwd });
+    if (start.agent !== "cursor") {
+      const { ready } = await this.deps.api<{ ready: boolean }>("POST", "/chats/adapters");
+      if (!ready) await this.deps.api("POST", "/chats/adapters/install", { agent: start.agent });
+    }
+    const conversation = blank({ ...start, chainId: "probe" }, []);
+    this.probing.add(conversation);
+    const timer = setTimeout(() => this.endProbe(conversation), PROBE_MS);
+    try {
+      const { connection, init } = await this.launch(conversation, start);
+      const created = await this.withAuth(connection, init, () =>
+        connection.agent.request(methods.agent.session.new, { cwd: start.cwd, mcpServers: [] }),
+      );
+      conversation.acpSessionId = created.sessionId;
+      this.applyState(conversation, created.modes, created.configOptions);
+      // 没有可选项的工具也记下来，免得每次都去读。
+      this.options.saveTool(kind, conversation.live);
+    } finally {
+      clearTimeout(timer);
+      this.endProbe(conversation);
+    }
+  }
+
+  private endProbe(conversation: Conversation): void {
+    if (!this.probing.delete(conversation)) return;
+    conversation.closed = true;
+    conversation.connection?.close();
+    if (conversation.child) killGroup(conversation.child);
+  }
+
+  private async configure(conversation: Conversation, id: string, value: string): Promise<void> {
+    const agent = conversation.connection!.agent;
+    const sessionId = conversation.acpSessionId;
+    const { live } = conversation;
+    if (id === MODE) {
+      await agent.request(methods.agent.session.setMode, { sessionId, modeId: value });
+      if (live.modes) live.modes = { ...live.modes, current: value };
+    } else {
+      const boolean = live.options.find((item) => item.id === id)?.boolean;
+      const response = await agent.request(methods.agent.session.setConfigOption, {
+        sessionId,
+        configId: id,
+        ...(boolean ? { type: "boolean" as const, value: value === "true" } : { value }),
+      });
+      live.options = flatten(response.configOptions);
+    }
+    if (conversation.configured) this.remember(conversation);
+  }
+
+  private remember(conversation: Conversation): void {
+    this.options.saveChat(conversation.chainId, kindOf(conversation.live), conversation.live);
+  }
+
+  /** 套用这段对话上次的配置和启动前选好的配置。选好的权限模式没生效时返回 false。 */
+  private async restore(conversation: Conversation, fresh: boolean): Promise<boolean> {
+    const { live, chainId } = conversation;
+    const kind = kindOf(live);
+    if (hasSetup(live) && (fresh || !this.options.tool(kind))) this.options.saveTool(kind, live);
+    const before = this.options.chat(chainId, kind);
+    const key = pickKey(chainId, "", kind);
+    const chosen = this.picks.get(key) ?? {};
+    this.picks.delete(key);
+    const byMode = live.options.some((item) => item.category === "mode");
+    let ok = true;
+    for (const [id, value] of ordered(live, { ...(before ? picksOf(before) : {}), ...chosen })) {
+      if (conversation.closed) return false;
+      if ((id === MODE && byMode) || picksOf(live)[id] === value) continue;
+      const explicit = Object.hasOwn(chosen, id);
+      try {
+        if (!allows(live, id, value)) throw new Error("当前不可用");
+        await this.configure(conversation, id, value);
+      } catch (err) {
+        this.write(`[${chainId}] 设置 ${id}=${value} 失败：${errorText(err)}`);
+        if (!explicit || conversation.closed) continue;
+        const name = live.options.find((item) => item.id === id)?.name ?? (id === MODE ? "权限模式" : id);
+        const mode = isMode(before ?? this.options.tool(kind) ?? live, id) || isMode(live, id);
+        if (mode) ok = false;
+        this.push(conversation, {
+          type: "notice",
+          tone: mode ? "error" : "info",
+          text: `没能把${mode ? "权限模式" : ` ${name} `}设为 ${value}（${errorText(err)}）${mode ? "，这条消息没有发送。" : "，沿用当前设置。"}`,
+        });
+      }
+    }
+    conversation.configured = true;
+    this.remember(conversation);
+    return ok;
   }
 
   /** 消息里的文件链接指向哪里；只认这段对话记录过的文件。 */
@@ -521,24 +720,11 @@ export class Chats {
       const entries = await this.deps.api<ChatEntry[]>("POST", "/chats/items", { chainId: start.chainId });
       const usage = start.nativeId ? start.context?.usage : undefined;
       const known = start.context ? start.context.compact : defaultCompact(start.agent);
-      const created: Conversation = {
-        chainId: start.chainId,
-        sessionId: start.sessionId,
-        accountId: start.accountId,
-        cwd: start.cwd,
-        live: { chainId: start.chainId, agent: start.agent, cli: start.cli, status: "starting", options: [], commands: [], permissions: [], images: false, ...(usage ? { usage } : {}), ...(known ? { compact: known } : {}) },
-        items: entries.map((entry) => entry.item),
-        children: childSessions(entries.map((entry) => entry.item)),
-        dirty: new Set(),
-        pending: new Set(),
-        acpSessionId: "",
-        recording: false,
-        waiting: new Map(),
-        stderr: "",
-        closed: false,
-        stale: false,
-        saving: Promise.resolve(),
-      };
+      const kind = kindOf(start);
+      const created = blank(start, entries.map((entry) => entry.item));
+      if (usage) created.live.usage = usage;
+      if (known) created.live.compact = known;
+      if (!message.chainId) this.movePicks(pickKey("", message.cwd, kind), pickKey(start.chainId, "", kind));
       this.conversations.set(start.chainId, created);
       const title = chatTitle(text || (files[0]?.name ?? ""));
       if (!entries.length && title) await this.deps.api("POST", "/chats/session", { sessionId: start.sessionId, title });
@@ -586,20 +772,13 @@ export class Chats {
 
   async setMode(chainId: string, modeId: string): Promise<void> {
     const conversation = this.require(chainId);
-    await conversation.connection!.agent.request(methods.agent.session.setMode, { sessionId: conversation.acpSessionId, modeId });
-    if (conversation.live.modes) conversation.live.modes = { ...conversation.live.modes, current: modeId };
+    await this.configure(conversation, MODE, modeId);
     this.emitLive(conversation);
   }
 
   async setOption(chainId: string, optionId: string, value: string): Promise<void> {
     const conversation = this.require(chainId);
-    const boolean = conversation.live.options.find((item) => item.id === optionId)?.boolean;
-    const response = await conversation.connection!.agent.request(methods.agent.session.setConfigOption, {
-      sessionId: conversation.acpSessionId,
-      configId: optionId,
-      ...(boolean ? { type: "boolean" as const, value: value === "true" } : { value }),
-    });
-    conversation.live.options = flatten(response.configOptions);
+    await this.configure(conversation, optionId, value);
     this.emitLive(conversation);
   }
 
@@ -619,7 +798,12 @@ export class Chats {
     await this.save(conversation);
   }
 
+  stopProbes(): void {
+    for (const conversation of [...this.probing]) this.endProbe(conversation);
+  }
+
   async releaseAll(): Promise<void> {
+    this.stopProbes();
     await Promise.all([...this.conversations.keys()].map((chainId) => this.release(chainId)));
   }
 
@@ -660,7 +844,18 @@ export class Chats {
       // Cursor 和 Grok 自带 ACP，Claude 和 Codex 首次使用时要先装适配器。
       if (start && start.agent !== "cursor") await this.prepareAdapters(conversation, start.agent);
       if (conversation.closed) return;
-      if (start) handoff = await this.connect(conversation, start, userIndex);
+      if (start) {
+        handoff = await this.connect(conversation, start, userIndex);
+        if (conversation.closed) return;
+        const configured = await this.restore(conversation, conversation.acpSessionId !== start.nativeId);
+        if (conversation.closed) return;
+        if (!configured) {
+          // 交接内容还没发出，留给下一条消息。
+          if (handoff) conversation.unseenFrom = conversation.acpSessionId === start.nativeId ? start.seenSeq : 0;
+          conversation.stopped = true;
+          return await this.settle(conversation);
+        }
+      }
       else if (!compact && conversation.unseenFrom !== undefined) {
         handoff = await this.handoff(conversation.chainId, conversation.items.slice(conversation.unseenFrom, userIndex), "接下来是用户的新消息。");
       }
@@ -760,6 +955,7 @@ export class Chats {
   private async settle(conversation: Conversation): Promise<void> {
     const { chainId } = conversation;
     this.answerAll(conversation);
+    if (conversation.configured) this.remember(conversation);
     if (conversation.stopped) this.pauseQueue(chainId);
     if (this.queues.get(chainId)?.paused === false) {
       // 落盘期间保持忙碌，新消息继续排在后面。
@@ -783,9 +979,81 @@ export class Chats {
     this.flushEvents(conversation);
     await this.save(conversation);
     if (conversation.stale) await this.release(conversation.chainId);
-    else {
-      conversation.idleTimer = setTimeout(() => void this.release(conversation.chainId), this.deps.idleMs ?? IDLE_MS);
-      conversation.idleTimer.unref?.();
+    else this.idle(conversation);
+  }
+
+  /** 空闲太久就关掉进程；后台的工作流还在跑时接着等。 */
+  private idle(conversation: Conversation): void {
+    clearTimeout(conversation.idleTimer);
+    conversation.idleTimer = setTimeout(() => {
+      if (conversation.reading || (conversation.live.tasks?.length && Date.now() - conversation.taskSeen < TASK_QUIET_MS)) this.idle(conversation);
+      else void this.release(conversation.chainId);
+    }, this.deps.idleMs ?? IDLE_MS);
+    conversation.idleTimer.unref?.();
+  }
+
+  private syncTasks(conversation: Conversation): void {
+    const sessions = [...conversation.sessions].flatMap((index) => {
+      const item = conversation.items[index];
+      return item?.type === "tool" && item.status === "in_progress" ? [item.toolCallId] : [];
+    });
+    const tasks = [...conversation.tasks.active(conversation.items), ...sessions];
+    conversation.taskSeen = Date.now();
+    if (tasks.join() === (conversation.live.tasks ?? []).join()) return;
+    conversation.live.tasks = tasks.length ? tasks : undefined;
+    this.flushEvents(conversation);
+    this.emitLive(conversation);
+  }
+
+  private claudeTask(conversation: Conversation, message: unknown): void {
+    if (conversation.closed || !conversation.recording) return;
+    const changed = conversation.tasks.apply(conversation.items, message, { agent: conversation.live.agent, cli: conversation.live.cli });
+    if (!changed.length) return;
+    for (const index of changed) {
+      this.changed(conversation, index);
+      const item = conversation.items[index];
+      if (item?.type === "tool" && item.workflow && !taskActive(item.task?.state) && fieldsOf(message).subtype === "task_notification") {
+        void this.loadRuns(conversation, index);
+      }
+    }
+    this.syncTasks(conversation);
+  }
+
+  /** 补上工作流保存的结果和日志。only 是刚结束的那一个，记录可能稍晚才写好。 */
+  private async loadRuns(conversation: Conversation, only?: number): Promise<void> {
+    const read = this.deps.savedRuns ?? (this.deps.spawn ? undefined : defaultSavedRuns);
+    if (!read) return;
+    conversation.reading++;
+    try {
+      await this.readRuns(conversation, read, only);
+    } finally {
+      conversation.reading--;
+    }
+  }
+
+  private async readRuns(conversation: Conversation, read: NonNullable<ChatDeps["savedRuns"]>, only?: number): Promise<void> {
+    const waits = only === undefined ? [0] : RUN_RETRY_MS;
+    for (const [attempt, wait] of waits.entries()) {
+      if (wait) await new Promise((resolve) => setTimeout(resolve, wait).unref?.());
+      if (conversation.closed) return;
+      const queries = pendingRuns(conversation.items, conversation.tasks, only, attempt < waits.length - 1);
+      if (!queries.length) return;
+      try {
+        const runs = await read(conversation.acpSessionId, queries);
+        if (conversation.closed) return;
+        const active = new Set(conversation.tasks.active(conversation.items));
+        let found = false;
+        for (const { key } of queries) {
+          const item = conversation.items[key];
+          if (item?.type !== "tool" || active.has(item.toolCallId) || !applySavedRun(conversation.items, key, runs[key])) continue;
+          this.changed(conversation, key);
+          found = true;
+        }
+        if (found) return;
+      } catch (err) {
+        this.write(`[${conversation.chainId}] 读取工作流记录失败：${errorText(err)}`);
+        return;
+      }
     }
   }
 
@@ -809,7 +1077,7 @@ export class Chats {
     await this.deps.api("POST", "/chats/adapters/install", { agent });
   }
 
-  private async connect(conversation: Conversation, start: ChatStart, userIndex: number): Promise<string> {
+  private async launch(conversation: Conversation, start: ChatStart): Promise<{ connection: ClientConnection; init: InitializeResponse }> {
     const child = (this.deps.spawn ?? defaultSpawn)(start.remoteCommand);
     conversation.child = child;
     child.stderr?.on("data", (chunk: Buffer) => {
@@ -820,6 +1088,7 @@ export class Chats {
       .onNotification(methods.client.session.update, ({ params }) => this.update(conversation, params))
       .onRequest(methods.client.session.requestPermission, ({ params }) => this.ask(conversation, params))
       .onNotification(SUBAGENT_METHOD, extensionParams, ({ params }) => this.extension(conversation, params))
+      .onNotification(CLAUDE_TASK_METHOD, (params) => params as { message?: unknown }, ({ params }) => this.claudeTask(conversation, params?.message))
       .onNotification("_x.ai/session_notification", extensionParams, ({ params }) => this.extension(conversation, params))
       // 子代理的结束已经由状态通知带到，这里只要应答。
       .onRequest("cursor/task", extensionParams, () => ({}));
@@ -834,13 +1103,19 @@ export class Chats {
       connection.close(new Error("与虚拟机里的工具断开了连接"));
       if (!conversation.closed && conversation.live.status === "ready") void this.release(conversation.chainId);
     });
-    const agent = connection.agent;
-    const init = await agent.request(methods.agent.initialize, {
+    const init = await connection.agent.request(methods.agent.initialize, {
       protocolVersion: PROTOCOL_VERSION,
       clientCapabilities: clientCapabilities(start.agent, start.cli),
       clientInfo: { name: "Cagemate", version: "0.1.0" },
     });
     conversation.live.images = !!init.agentCapabilities?.promptCapabilities?.image;
+
+    return { connection, init };
+  }
+
+  private async connect(conversation: Conversation, start: ChatStart, userIndex: number): Promise<string> {
+    const { connection, init } = await this.launch(conversation, start);
+    const agent = connection.agent;
 
     const earlier = conversation.items.slice(0, userIndex);
     // 附件复制在共享临时目录里，读取时不应再逐个询问。
@@ -848,6 +1123,7 @@ export class Chats {
     const request: NewSessionRequest = {
       cwd: start.cwd,
       mcpServers: [],
+      ...(start.agent === "claude" ? { _meta: CLAUDE_TASK_META } : {}),
       ...(directories.length && init.agentCapabilities?.sessionCapabilities?.additionalDirectories ? { additionalDirectories: directories } : {}),
     };
     let resumed = false;
@@ -857,6 +1133,7 @@ export class Chats {
         conversation.acpSessionId = start.nativeId;
         this.applyState(conversation, loaded?.modes, loaded?.configOptions);
         resumed = true;
+        if (start.agent === "claude") void this.loadRuns(conversation);
       } catch (err) {
         if (conversation.closed || connection.signal.aborted) throw err;
         this.write(`[${conversation.chainId}] session/load 失败：${errorText(err)}`);
@@ -948,7 +1225,14 @@ export class Chats {
     if (conversation.closed) return;
     const update: SessionUpdate = notification.update;
     const live = conversation.live;
+    if (this.probing.has(conversation)) return;
     if (update.sessionUpdate === "subagent_update") return this.extension(conversation, { sessionId: notification.sessionId, update });
+    if (update.sessionUpdate === "session_message") {
+      if (!conversation.recording) return;
+      const index = mergeSessionMessage(conversation.items, update, { agent: live.agent, cli: live.cli });
+      if (index >= 0) this.changed(conversation, index);
+      return;
+    }
     // 子会话只记录内容，模式、用量和命令列表以主会话为准。
     if (this.isChild(conversation, notification.sessionId)) return this.record(conversation, update, notification.sessionId);
     if (update.sessionUpdate === "current_mode_update") {
@@ -976,13 +1260,25 @@ export class Chats {
   }
 
   private record(conversation: Conversation, update: SessionUpdate, childId?: string): void {
-    if (!conversation.recording) return;
+    if (!conversation.recording) {
+      if (conversation.live.agent === "claude") conversation.tasks.learn(update);
+      return;
+    }
     if (!childId && conversation.live.compacting && this.absorbCompact(conversation, update)) return;
     const parent = childId ? conversation.children.get(childId) : undefined;
     // 没公告过的子会话只留工具调用，它说的话不能混进主回复。
     if (childId && !parent && update.sessionUpdate !== "tool_call" && update.sessionUpdate !== "tool_call_update") return;
     const index = mergeUpdate(conversation.items, update, { agent: conversation.live.agent, cli: conversation.live.cli }, Date.now(), parent);
-    if (index >= 0) this.changed(conversation, index);
+    if (index < 0) return;
+    this.changed(conversation, index);
+    if (conversation.live.agent !== "claude") return;
+    const item = conversation.items[index];
+    if (item?.type !== "tool") return;
+    const resumed = resumedBy(item);
+    if (resumed) return this.claudeTask(conversation, { type: "system", subtype: "task_started", task_type: "local_agent", task_id: resumed, tool_use_id: item.toolCallId });
+    if (!item.task) return;
+    conversation.tasks.adopt(conversation.items, index);
+    this.syncTasks(conversation);
   }
 
   /** 子代理和后台任务的通知；sessionId 是派出方。 */
@@ -1000,6 +1296,11 @@ export class Chats {
     const launch = conversation.items[index];
     if (launch?.type === "tool") conversation.children.set(event.sessionId, launch.toolCallId);
     this.changed(conversation, index);
+    // Cursor 的发起调用可能比子代理晚结束，状态仍跟着回合走。
+    if (origin.agent === "codex" && event.status) {
+      conversation.sessions.add(index);
+      this.syncTasks(conversation);
+    }
   }
 
   private ask(conversation: Conversation, params: RequestPermissionRequest): Promise<RequestPermissionResponse> {
@@ -1014,13 +1315,20 @@ export class Chats {
     const tool = conversation.items[index];
     if (index >= 0) this.changed(conversation, index);
     const id = randomUUID();
+    const owner = tool?.type === "tool" && tool.parent ? conversation.items.findLast((item) => item.type === "tool" && item.toolCallId === tool.parent) : undefined;
+    const workflow = tool?.type === "tool" ? tool.workflow : undefined;
+    const input = tool?.type === "tool" ? (workflow ? (workflow.script ?? workflow.scriptPath ?? tool.input) : tool.input) : undefined;
     conversation.live.permissions = [
       ...conversation.live.permissions,
       {
         id,
         title: tool?.type === "tool" ? tool.title : (params.toolCall.title ?? "需要确认"),
-        ...(tool?.type === "tool" && tool.input ? { input: tool.input } : {}),
-        content: tool?.type === "tool" ? tool.content : [],
+        ...(input ? { input } : {}),
+        ...(owner?.type === "tool" && owner.subagent ? { from: subagentName(owner) } : {}),
+        ...(workflow
+          ? { workflow: { name: workflowName(workflow), ...(workflow.description ? { description: workflow.description } : {}), phases: workflow.phases.map((phase) => phase.title) } }
+          : {}),
+        content: tool?.type === "tool" && !workflow ? tool.content : [],
         options: params.options.map((item) => ({ optionId: item.optionId, name: item.name, kind: item.kind })),
       },
     ];
@@ -1050,7 +1358,7 @@ export class Chats {
   }
 
   private emitLive(conversation: Conversation): void {
-    if (conversation.closed) return;
+    if (conversation.closed || this.probing.has(conversation)) return;
     this.deps.emit({ type: "live", chainId: conversation.chainId, live: conversation.live });
   }
 

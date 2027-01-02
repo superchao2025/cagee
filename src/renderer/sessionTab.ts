@@ -1,13 +1,9 @@
-// 设置页“会话”：会话方式、通用说明和额度耗尽后的处理。
-import { BatteryLow, ChevronDown, ChevronUp, GripVertical, Keyboard, MessagesSquare } from "lucide";
-import type { SwitchMode } from "../core/config";
+// 设置页“会话”：会话方式和通用说明。
+import { MessagesSquare } from "lucide";
 import type { Status } from "../core/daemon";
-import { AGENTS, type Agent } from "../core/gateway/agents";
-import { newlineKeyLabel, sendKeyLabel, type SendKey } from "../core/sendKey";
 import { askConfirm, h, keyed } from "./dom";
-import { lucide, lucideButton } from "./lucideIcon";
-import { apply, button, card, chip, editor, frame, glyph, notice, page, row, section, segmented, slot, spinner, toggle, toolGlyph } from "./settingsUi";
-import { agentName, chatOnly, conversion, convertAllSessions, convertibleSessions, hasLogin, putConfig, start, state, toolName } from "./store";
+import { apply, button, card, chip, editor, frame, glyph, notice, page, row, section, slot, spinner, toggle } from "./settingsUi";
+import { chatOnly, conversion, convertAllSessions, convertibleSessions, putConfig, start, state, toolName } from "./store";
 
 let contextDraft: string | undefined;
 
@@ -71,31 +67,6 @@ function modeCard(status: Status): HTMLElement {
   );
 }
 
-function sendKeyCard(status: Status): HTMLElement {
-  const current = status.config.sendKey ?? "enter";
-  const choice = segmented<SendKey>(
-    current,
-    [
-      { value: "enter", label: "Enter" },
-      { value: "modifier", label: "功能键+Enter" },
-    ],
-    (value) => apply(() => putConfig({ sendKey: value })),
-  );
-  return section(
-    "对话输入",
-    {},
-    card(
-      row({
-        icon: glyph(Keyboard),
-        title: "发送快捷键",
-        desc: `${sendKeyLabel(current)} 发送，${newlineKeyLabel(current)} 换行`,
-        controls: [choice.node],
-        wide: true,
-      }),
-    ),
-  );
-}
-
 function contextCard(status: Status): HTMLElement {
   return section(
     "通用说明",
@@ -117,106 +88,11 @@ function contextCard(status: Status): HTMLElement {
   );
 }
 
-function orderList(initial: Agent[]): HTMLElement {
-  let order = [...initial];
-  let dragging: Agent | undefined;
-  const list = h("div", { class: "set-order" });
-  const move = (from: number, to: number) => {
-    if (from < 0 || to < 0 || to >= order.length || from === to) return;
-    const before = order;
-    order = [...order];
-    order.splice(to, 0, ...order.splice(from, 1));
-    paint();
-    void apply(() => putConfig({ handoffOrder: order })).then((ok) => {
-      if (ok) return;
-      order = before;
-      paint();
-    });
-  };
-  const paint = () =>
-    list.replaceChildren(
-      ...order.map((agent, index) => {
-        const up = lucideButton(ChevronUp, "上移", () => move(index, index - 1));
-        const down = lucideButton(ChevronDown, "下移", () => move(index, index + 1));
-        up.disabled = index === 0;
-        down.disabled = index === order.length - 1;
-        const grip = lucide(GripVertical);
-        grip.classList.add("set-grip");
-        const node = row({
-          icon: h("span", { class: "set-order-lead" }, grip, h("span", { class: "set-rank", textContent: String(index + 1) }), toolGlyph(agent)),
-          title: agentName[agent],
-          badges: [!hasLogin(agent) && chip("未登录，会跳过")],
-          controls: [up, down],
-          class: "set-order-row",
-        });
-        node.draggable = true;
-        node.addEventListener("dragstart", (event) => {
-          dragging = agent;
-          event.dataTransfer?.setData("text/plain", agent);
-          node.classList.add("dragging");
-        });
-        node.addEventListener("dragend", () => {
-          dragging = undefined;
-          node.classList.remove("dragging");
-        });
-        node.addEventListener("dragover", (event) => {
-          if (!dragging) return;
-          event.preventDefault();
-          if (dragging !== agent) node.classList.add("over");
-        });
-        node.addEventListener("dragleave", () => node.classList.remove("over"));
-        node.addEventListener("drop", (event) => {
-          event.preventDefault();
-          node.classList.remove("over");
-          if (dragging) move(order.indexOf(dragging), index);
-        });
-        return node;
-      }),
-    );
-  paint();
-  return list;
-}
-
-function limitCard(status: Status): HTMLElement {
-  const { config } = status;
-  const mode = segmented<SwitchMode>(
-    config.switchMode,
-    [
-      { value: "ask", label: "询问是否切换" },
-      { value: "off", label: "等待恢复" },
-    ],
-    (value) => apply(() => putConfig({ switchMode: value })),
-  );
-  return section(
-    "额度耗尽",
-    { note: chatOnly() ? "只影响内置任务的终端会话" : "只影响终端会话" },
-    card(
-      row({
-        icon: glyph(BatteryLow),
-        title: "账号额度用完时",
-        info: "额度用完后会结束当前 CLI，并弹出确认框。默认按规则选好工具和账号；取消或没处理则停留在原会话，等原账号额度恢复后继续。确认改到其他会话时，原会话停止并留在列表，之后不会自动继续。Cagemate 对话里会直接给出可换用的账号和工具。",
-        desc: config.switchMode === "ask" ? "弹出确认框，可以换账号或换工具继续" : "留在原会话，等额度恢复后继续",
-        controls: [mode.node],
-        wide: true,
-      }),
-      config.switchMode === "ask" &&
-        row({
-          title: "接力顺序",
-          info: "同一工具的账号都用完后，从当前工具往后依次找接手的工具，到末尾再回到开头；未登录、无额度、未安装或当前受限的工具会跳过。",
-          desc: "同一工具的账号都用完后，按这个顺序轮换。可拖动调整",
-        }),
-      config.switchMode === "ask" && orderList(config.handoffOrder ?? [...AGENTS]),
-    ),
-  );
-}
-
 export function renderSessionTab(body: HTMLElement, status: Status): void {
-  const at = frame(body, "session", () => page("会话", "会话的打开方式、通用要求和额度耗尽后的处理", [], slot("mode"), slot("input"), slot("context"), slot("limit")));
+  const at = frame(body, "session", () => page("会话", "会话的打开方式，以及每个会话都要遵守的要求", [], slot("mode"), slot("context")));
   const { config } = status;
   keyed(at("mode"), [config.sessionTypes, conversion, convertibleSessions().map((item) => item.id), status.vm.running, status.phase === "stopped"], () => [
     section("会话方式", {}, modeCard(status)),
   ]);
-  keyed(at("input"), config.sendKey, () => [sendKeyCard(status)]);
   keyed(at("context"), config.sessionContext, () => [contextCard(status)]);
-  keyed(at("limit"), [config.switchMode, config.handoffOrder, config.sessionTypes, AGENTS.map(hasLogin)], () => [limitCard(status)]);
 }

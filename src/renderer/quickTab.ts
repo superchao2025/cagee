@@ -1,14 +1,13 @@
-// 设置页“快捷任务”：共用的工具和模型、部署环境，以及每个操作的提示词。
-import { Bot, Brain, GitCommitHorizontal, GitMerge, Laptop, MonitorSmartphone, Play, RotateCcw, Server, Smartphone, TabletSmartphone, Upload, type IconNode } from "lucide";
+// 设置页“快捷任务”：共用的工具和模型，以及每个操作的提示词。
+import { Bot, GitCommitHorizontal, GitMerge, Laptop, MonitorSmartphone, Play, RotateCcw, Server, Smartphone, TabletSmartphone, Upload, type IconNode } from "lucide";
 import type { Status } from "../core/daemon";
 import { AGENTS, type Agent } from "../core/gateway/agents";
-import { ACTION_TITLE, defaultPrompt, LOW_MODEL, PROMPT_MAX, promptError, type QuickAction } from "../core/quickActions";
+import { ACTION_TITLE, defaultPrompt, isDeployAction, LOW_MODEL, PROMPT_MAX, promptError, type QuickAction } from "../core/quickActions";
 import { askConfirm, h, keyed } from "./dom";
-import { k8sEnvCard } from "./k8sEnvs";
 import { lucide } from "./lucideIcon";
 import { loadModels, modelsOf, modelsStamp } from "./models";
-import { agentPicker, apply, button, card, chip, editor, frame, glyph, modelPicker, page, row, section, slot } from "./settingsUi";
-import { hasLogin, putConfig, show, state } from "./store";
+import { agentPicker, apply, button, card, chip, editor, frame, glyph, modelPicker, notice, page, row, section, slot } from "./settingsUi";
+import { hasLogin, putConfig, showSettings, state } from "./store";
 
 /** 正在编辑提示词的操作。 */
 let selected: QuickAction = "start";
@@ -35,12 +34,12 @@ function toolCard(status: Status): HTMLElement {
   const usable = usableAgents(status);
   const current = status.config.quickTasks;
   const info =
-    "项目行上的 Git 面板（提交、推送、处理冲突）和“启动与部署”菜单按这里的工具和模型执行。只能选已登录账号的工具；原来选的工具不可用时，设置会自动改成可用的工具。模型列表由对应工具的 CLI 读取。换工具时会改用该工具的低档模型；列表里没有时改用 CLI 返回的第一项。已经开着的会话沿用原来的模型。";
+    "项目行上的 Git 面板（提交、推送、处理冲突）和“启动与部署”菜单按这里的工具和模型执行，用 Agent 安装 MCP 服务时也用它。只能选已登录账号的工具；原来选的工具不可用时，设置会自动改成可用的工具。模型列表由对应工具的 CLI 读取。换工具时会改用该工具的低档模型；列表里没有时改用 CLI 返回的第一项。已经开着的会话沿用原来的模型。";
   if (!usable.length) {
     return section(
       "执行方式",
       { info },
-      card(row({ icon: glyph(Bot), title: "还没有可用的账号", desc: "登录一个工具账号后才能执行快捷任务", controls: [button("去添加账号", () => show("settings", { settingsTab: "accounts" }), { small: true, primary: true })] })),
+      card(row({ icon: glyph(Bot), title: "还没有可用的账号", desc: "登录一个工具账号后才能执行快捷任务", controls: [button("去添加账号", () => showSettings("accounts"), { small: true, primary: true })] })),
     );
   }
   const agent = agentPicker(current.agent, usable, (next) => {
@@ -52,8 +51,8 @@ function toolCard(status: Status): HTMLElement {
     "执行方式",
     { info },
     card(
-      row({ icon: glyph(Bot), title: "工具", desc: "执行 Git 操作、启动和部署", controls: [agent.node], wide: true }),
-      row({ icon: glyph(Brain), title: "模型", desc: model.desc || "对新开的任务会话生效", controls: [model.node], wide: true }),
+      row({ icon: glyph(Bot), title: "工具", desc: "执行 Git 操作、启动、部署和 MCP 安装", controls: [agent.node], wide: true }),
+      row({ title: "模型", desc: model.desc || "对新开的任务会话生效", controls: [model.node], wide: true, sub: true }),
     ),
   );
 }
@@ -127,7 +126,14 @@ function promptCard(): HTMLElement {
       save: async (value) => void (await putConfig({ quickPrompts: { [action]: value === fallback.trim() ? "" : value } })),
       extra: [reset],
     });
-    pane.replaceChildren(h("div", { class: "set-prompt-head" }, h("strong", { textContent: ACTION_TITLE[action] }), chip(saved ? "已修改" : "默认", saved ? "on" : "")), box);
+    const blocked = (isDeployAction(action) || action === "push") && !config().hostBridge.hostBuild;
+    pane.replaceChildren(
+      h("div", { class: "set-prompt-head" }, h("strong", { textContent: ACTION_TITLE[action] }), chip(saved ? "已修改" : "默认", saved ? "on" : "")),
+      ...(blocked
+        ? [h("div", { class: "set-inset top" }, notice("info", "", ["执行前需要开启“在 Mac 上编译和安装”"], button("去开启", () => showSettings("build", "host"), { small: true })))]
+        : []),
+      box,
+    );
     paintNav();
   };
   paint();
@@ -136,6 +142,7 @@ function promptCard(): HTMLElement {
     {
       note: "保存后从下一次执行起生效",
       info: "每个快捷操作发给 Agent 的内容。没改过的用内置默认值（随“在 Mac 上编译和安装”开关变化）；部署到服务端时，环境名、kubeconfig、namespace 和 profile 会自动接在后面。",
+      actions: [button("部署环境", () => showSettings("build", "envs"), { small: true, icon: Server })],
     },
     h("div", { class: "set-card set-prompts" }, nav, pane),
   );
@@ -144,8 +151,7 @@ function promptCard(): HTMLElement {
 export function renderQuickTab(body: HTMLElement, status: Status): void {
   const { config } = status;
   loadModels(config.quickTasks.agent);
-  const at = frame(body, "quick", () => page("快捷任务", "一键提交、启动和部署项目时由谁执行、怎么执行", [], slot("tool"), slot("envs"), slot("prompt")));
+  const at = frame(body, "quick", () => page("快捷任务", "一键提交、启动和部署项目时由谁执行、怎么执行", [], slot("tool"), slot("prompt")));
   keyed(at("tool"), [config.quickTasks, modelsStamp(config.quickTasks.agent), usableAgents(status)], () => [toolCard(status)]);
-  keyed(at("envs"), config.k8sEnvs, () => [k8sEnvCard(status)]);
   keyed(at("prompt"), [config.quickPrompts, config.hostBridge.hostBuild], () => [promptCard()]);
 }

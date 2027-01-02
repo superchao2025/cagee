@@ -3,6 +3,7 @@ import { Bot, ChevronDown, ChevronRight, Globe, Plug, Plus, Radio, ShieldCheck, 
 import type { Status } from "../core/daemon";
 import type { McpAuth, McpTarget, McpTool, McpTransport, McpView } from "../core/mcp";
 import { askConfirm, dialog, dropdown, h, keyed, toast, type MenuItem } from "./dom";
+import { renderPendingExtras } from "./extrasCard";
 import { lucide } from "./lucideIcon";
 import { apply, button, card, chip, danger, empty, emptyLine, errorText, formField, frame, glyph, moreButton, page, row, searchBox, section, segmented, shortPath, slot, spinner, toggle, withContextMenu } from "./settingsUi";
 import { act, agentName, post, refresh, startMcpInstall } from "./store";
@@ -470,7 +471,8 @@ function serverList(servers: McpView[]): HTMLElement[] {
 
 export function renderMcpTab(body: HTMLElement, status: Status): void {
   const at = frame(body, "mcp", () =>
-    page("MCP 服务", "统一管理各个 Agent 使用的 MCP 服务，新开的会话生效", [button("添加服务", () => openMcpForm(), { icon: Plus, primary: true })], slot("list")),
+    page("MCP 服务", "统一管理各个 Agent 使用的 MCP 服务，新开的会话生效", [button("添加服务", () => openMcpForm(), { icon: Plus, primary: true })], slot("installs"), slot("list")),
   );
+  renderPendingExtras(at("installs"), status, ["mcp"]);
   keyed(at("list"), status.mcp, () => serverList(status.mcp ?? []));
 }

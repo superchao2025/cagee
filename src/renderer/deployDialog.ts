@@ -3,7 +3,7 @@ import type { DeployApp } from "../core/projectKind";
 import { DEVICE_ACTIONS, k8sStageOf, listedK8sEnvs, type DeviceAction, type DeviceSerials, type K8sEnv } from "../core/quickActions";
 import type { DevicePlatform, RealDevice } from "../core/realDevices";
 import { dialog, dropdown, h, icon, iconButton, toast, type IconName } from "./dom";
-import { act, editConfig, runnerText, show, state, type Confirmed } from "./store";
+import { act, editConfig, runnerText, showSettings, state, type Confirmed } from "./store";
 
 const button = (textContent: string, onclick: () => void, primary = false): HTMLButtonElement =>
   h("button", { type: "button", class: primary ? "primary" : "", textContent, onclick });
@@ -208,7 +208,7 @@ export function chooseEnv(cwd: string, apps: DeployApp[]): Promise<Confirmed | u
     };
     const manage = () => {
       cancel();
-      show("settings", { settingsTab: "quick" });
+      showSettings("build", "envs");
     };
 
     const submit = button("部署", () => void deploy(), true);

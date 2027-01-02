@@ -2,7 +2,7 @@
 
 /* 导航 */
 .settings-nav {
-  width: 176px;
+  width: 184px;
   padding: 14px 10px 10px;
   gap: 1px;
 }
@@ -44,12 +44,43 @@
   line-height: 17px;
   text-align: center;
 }
-.settings-nav .spacer {
-  min-height: 16px;
+.settings-nav .set-search {
+  flex: none;
+  width: 100%;
+  margin-bottom: 10px;
 }
-.settings-nav button.settings-nav-foot {
-  color: var(--muted);
+.settings-nav .set-search input {
+  padding: 5px 0;
+}
+.settings-nav-list {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+.settings-nav-empty {
+  padding: 8px 10px;
   font-size: 12px;
+  color: var(--muted);
+}
+.settings-nav button.settings-hit {
+  align-items: flex-start;
+}
+.settings-hit .icon {
+  flex: none;
+  margin-top: 2px;
+}
+.settings-hit-text {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+.settings-hit-text > * {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.settings-hit-text small {
+  font-size: 11px;
+  color: var(--muted);
 }
 .settings-main {
   padding: 24px 28px 32px;
@@ -84,6 +115,24 @@
 }
 .set-slot {
   display: contents;
+}
+.set-slot > *,
+[data-slot] {
+  scroll-margin-top: 16px;
+}
+.set-flash {
+  border-radius: 12px;
+  animation: set-flash 1.6s ease-out;
+}
+@keyframes set-flash {
+  from,
+  40% {
+    border-color: var(--link);
+    box-shadow: 0 0 0 3px color-mix(in srgb, var(--link) 22%, transparent);
+  }
+}
+.acct-page .set-section {
+  margin-top: 8px;
 }
 .set-head {
   display: flex;
@@ -259,6 +308,27 @@
 }
 .set-pad {
   padding: 4px 14px 14px;
+}
+.set-fold-body > .set-desc.set-pad {
+  padding-top: 10px;
+}
+.set-fold-body > .set-order {
+  border-top: 0;
+}
+/* 卡片里跟在开关后面的列表 */
+.set-list-head {
+  padding: 6px 14px;
+  background: var(--chrome);
+  font-size: 12px;
+  color: var(--muted);
+}
+.set-list-row {
+  min-height: 46px;
+  padding-top: 8px;
+  padding-bottom: 8px;
+}
+.set-list-row .set-title-text {
+  font-weight: 450;
 }
 
 /* 图标 */

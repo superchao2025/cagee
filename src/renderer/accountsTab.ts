@@ -7,6 +7,8 @@ import { quotaLeft, windowLeft } from "../core/quota";
 import { refreshAccountUsage, resetLabel, usageAgo, usageRefreshing } from "./accountUsage";
 import { askConfirm, dialog, h, heading, keyed, menu, toast, type MenuItem } from "./dom";
 import { lucide, lucideButton } from "./lucideIcon";
+import { renderQuotaCard } from "./quotaCard";
+import { slot } from "./settingsUi";
 import { act, agentHasAccount, agentInstalled, agentInstallLabel, agentName, isOpen, openLogin, post, refresh, start, state } from "./store";
 
 type Account = Status["accounts"][number];
@@ -28,7 +30,7 @@ const proxyHosts: Record<Agent, string> = {
 const quotaName: Record<string, string> = { "5h": "5 小时", "7d": "7 天", cycle: "本周期", auto: "自有模型", api: "其他模型" };
 
 const INTRO =
-  "每个工具可以添加多个账号，当前账号的额度用完后按“会话”里的设置切换。额度显示剩余比例，每 30 分钟自动更新。登录页在虚拟机浏览器中打开。";
+  "每个工具可以添加多个账号，终端会话里当前账号的额度用完后，按页面底部“额度耗尽”的设置切换。额度显示剩余比例，每 30 分钟自动更新。登录页在虚拟机浏览器中打开。";
 
 /** 自动补查额度的时间，查询失败时不会跟着轮询反复请求。 */
 const asked = new Map<string, number>();
@@ -361,6 +363,7 @@ function skeleton(): HTMLElement {
       group.dataset.agent = agent;
       return group;
     }),
+    slot("limit"),
   );
 }
 
@@ -405,6 +408,7 @@ export function renderAccounts(body: HTMLElement, status: Status): void {
     ];
     keyed(page.querySelector<HTMLElement>(`[data-agent="${agent}"]`)!, key, () => toolGroup(status, agent));
   }
+  renderQuotaCard(page.querySelector<HTMLElement>('[data-slot="limit"]')!, status);
   if (state.accountsFocus) {
     reveal(page, state.accountsFocus);
     state.accountsFocus = undefined;

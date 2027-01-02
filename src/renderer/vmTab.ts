@@ -1,8 +1,9 @@
-// 设置页“虚拟机”：资源分配和端口映射。
-import { ArrowRight, ArrowRightLeft, Cable, Cpu, HardDrive, MemoryStick, type IconNode } from "lucide";
+// 设置页“虚拟机”：资源分配和附加组件。
+import { ArrowRight, ArrowRightLeft, Cpu, HardDrive, MemoryStick, type IconNode } from "lucide";
 import type { Status } from "../core/daemon";
 import { h, keyed, toast } from "./dom";
-import { apply, button, card, chip, emptyLine, frame, glyph, page, row, saveBar, section, slot, toggle } from "./settingsUi";
+import { renderExtras } from "./extrasCard";
+import { button, card, frame, glyph, page, saveBar, section, slot } from "./settingsUi";
 import { putConfig, show } from "./store";
 
 interface Draft {
@@ -127,7 +128,7 @@ function resources(status: Status): HTMLElement[] {
   }
   return [
     section(
-      "资源",
+      "资源分配",
       { info: "内存是虚拟机可用上限，最多为本机内存的一半，本机按实际用量分配。硬盘只能扩大。交换区为 0 时关闭。保存后会自动重启虚拟机。" },
       card(sliders.cpus.node, sliders.memory.node, sliders.disk.node, sliders.swap.node),
     ),
@@ -135,37 +136,14 @@ function resources(status: Status): HTMLElement[] {
   ];
 }
 
-function ports(status: Status): HTMLElement {
-  const on = status.config.forwardPorts;
-  const mapped = status.ports ?? [];
-  return section(
-    "端口",
-    {},
-    card(
-      row({
-        icon: glyph(Cable, on ? "on" : ""),
-        title: "端口映射到本机",
-        info: "虚拟机端口固定偏移 10000 后映射到本机回环地址；冲突则继续偏移。用本机浏览器打开这些地址时，页面引用的外部资源走本机网络，不经过检查网关。",
-        desc: "在 Mac 上访问虚拟机里的服务，端口号加 10000",
-        controls: [toggle("端口映射到本机", on, (next) => apply(() => putConfig({ forwardPorts: next })))],
-      }),
-      on &&
-        status.vm.running &&
-        (mapped.length
-          ? h(
-              "div",
-              { class: "set-row sub set-ports" },
-              ...mapped.map((item) => (item.state === "mapped" && item.host ? chip(`${item.guest} → ${item.host}`, "on") : chip(`${item.guest} 冲突`, "warn"))),
-            )
-          : emptyLine("虚拟机里暂时没有可映射的端口")),
-    ),
-  );
-}
-
 export function renderVmTab(body: HTMLElement, status: Status): void {
   const at = frame(body, "vm", () =>
-    page("虚拟机", "分配给虚拟机的资源和端口访问", [button("运行状态", () => show("vm"), { icon: ArrowRight })], slot("ports"), slot("resources")),
+    page("虚拟机", "分配给虚拟机的资源，以及里面安装的组件", [button("运行状态", () => show("vm"), { icon: ArrowRight })], slot("resources"), slot("extras"), slot("save")),
   );
-  keyed(at("ports"), [status.config.forwardPorts, status.ports, status.vm.running], () => [ports(status)]);
-  keyed(at("resources"), status.config.vm, () => resources(status));
+  keyed(at("resources"), status.config.vm, () => {
+    const [content, bar] = resources(status);
+    at("save").replaceChildren(bar!);
+    return [content];
+  });
+  renderExtras(at("extras"), status);
 }

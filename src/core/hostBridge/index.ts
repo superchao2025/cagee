@@ -67,7 +67,7 @@ export class HostBridge {
   blocked(kind: Kind): string | undefined {
     if (this.closed || !this.host.vmRunning()) return "Cagemate 环境未启动";
     if (this.host.paused()) return "Cagemate 网络已暂停，设备与 Docker 通道同时断开";
-    if (!this.enabled(kind)) return `Cagemate 未开启 ${NAMES[kind]}，请在设置 → 设备与 Docker 中打开`;
+    if (!this.enabled(kind)) return `Cagemate 未开启 ${NAMES[kind]}，请在设置 → ${kind === "hostBuild" ? "编译与部署" : "设备与 Docker"} 中打开`;
     return undefined;
   }
 

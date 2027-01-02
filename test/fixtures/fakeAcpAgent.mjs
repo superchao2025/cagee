@@ -4,7 +4,38 @@ import { Readable, Writable } from "node:stream";
 import { agent, methods, ndJsonStream } from "@agentclientprotocol/sdk";
 
 let capabilities;
+const config = { model: "a", effort: "low" };
+const configOptions = () =>
+  process.argv.includes("--config")
+    ? [
+        { id: "effort", name: "Effort", category: "thought_level", type: "select", currentValue: config.effort, options: (config.model === "b" ? ["low", "high"] : ["low"]).map((value) => ({ value, name: value })) },
+        { id: "model", name: "Model", category: "model", type: "select", currentValue: config.model, options: ["a", "b"].map((value) => ({ value, name: value })) },
+      ]
+    : undefined;
 let waiting;
+let sessionMeta;
+let endWorkflow;
+
+/** 后台工作流：回合先结束，下一条消息时才收尾。 */
+async function workflow(sessionId, client) {
+  const send = (update) => client.notify(methods.client.session.update, { sessionId, update: { toolCallId: "wf", ...update } });
+  const meta = (extra = {}) => ({ claudeCode: { toolName: "Workflow", ...extra } });
+  const task = (subtype, fields) =>
+    sessionMeta?.claudeCode?.emitRawSDKMessages?.some((filter) => filter.subtype === subtype) &&
+    client.notify("_claude/sdkMessage", { sessionId, message: { type: "system", subtype, task_id: "w1", tool_use_id: "wf", ...fields } });
+  const script = "export const meta = { name: 'demo', description: '演示', phases: [{ title: '一' }] }";
+  await send({ sessionUpdate: "tool_call", title: "Workflow", kind: "other", status: "pending", rawInput: { script }, _meta: meta() });
+  await client.request(methods.client.session.requestPermission, {
+    sessionId,
+    toolCall: { toolCallId: "wf", title: "Workflow", _meta: meta() },
+    options: [{ optionId: "yes", name: "允许", kind: "allow_once" }],
+  });
+  await task("task_started", { task_type: "local_workflow", workflow_name: "demo", description: "演示" });
+  await send({ sessionUpdate: "tool_call_update", _meta: meta({ toolResponse: { status: "async_launched", taskId: "w1", runId: "wf_1" } }) });
+  await send({ sessionUpdate: "tool_call_update", status: "completed", rawOutput: "Workflow launched in background. Task ID: w1", _meta: meta() });
+  await task("task_progress", { description: "一: a", usage: { total_tokens: 10, tool_uses: 1, duration_ms: 100 }, workflow_progress: [{ type: "workflow_agent", index: 1, label: "a", phaseIndex: 1, state: "progress" }] });
+  endWorkflow = () => task("task_notification", { status: "completed", summary: "done", workflow_progress: [{ type: "workflow_agent", index: 1, label: "a", phaseIndex: 1, state: "done" }] });
+}
 const chunk = (sessionId, client, text) =>
   client.notify(methods.client.session.update, { sessionId, update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text } } });
 
@@ -57,13 +88,23 @@ agent({ name: "fake" })
     const image = !process.argv.includes("--no-image");
     return { protocolVersion: 1, agentCapabilities: { loadSession: true, promptCapabilities: { image } }, authMethods: [] };
   })
-  .onRequest(methods.agent.session.new, () => ({
+  .onRequest(methods.agent.session.new, ({ params }) => ((sessionMeta = params._meta), {
     sessionId: `native-${process.pid}`,
     modes: { currentModeId: "agent", availableModes: [{ id: "agent", name: "Agent" }, { id: "plan", name: "Plan" }] },
+    configOptions: configOptions(),
   }))
+  .onRequest(methods.agent.session.setConfigOption, ({ params }) => {
+    config[params.configId] = params.value;
+    return { configOptions: configOptions() };
+  })
+  .onRequest(methods.agent.session.setMode, () => {
+    if (process.argv.includes("--no-mode")) throw new Error("nope");
+    return {};
+  })
   .onRequest(methods.agent.session.load, async ({ params, client }) => {
     if (params.sessionId === "missing") throw new Error("not found");
     await chunk(params.sessionId, client, "重放的旧内容");
+    if (configOptions()) return { configOptions: configOptions() };
     if (process.argv.includes("--compress")) {
       setTimeout(() => client.notify(methods.client.session.update, { sessionId: params.sessionId, update: { sessionUpdate: "available_commands_update", availableCommands: [{ name: "compress", description: "" }] } }), 100);
     }
@@ -81,10 +122,14 @@ agent({ name: "fake" })
         await send({ sessionUpdate: "tool_call_update", toolCallId: "c1", status: "completed" });
         await send({ sessionUpdate: "usage_update", used: 20, size: 100 });
       }
+    } else if (text.includes("配置")) {
+      await chunk(sessionId, client, `${config.model}/${config.effort}`);
     } else if (text.includes("占用")) {
       await send({ sessionUpdate: "usage_update", used: 80, size: 100 });
       await chunk(sessionId, client, "好");
     } else if (text.includes("能力")) await chunk(sessionId, client, JSON.stringify(capabilities));
+    else if (text.includes("跑工作流")) await workflow(sessionId, client);
+    else if (text.includes("收尾")) await endWorkflow();
     else if (text.includes("子代理 ")) await subagent(text.split("子代理 ")[1].split("\n")[0], sessionId, client);
     else if (text.includes("改文件")) {
       const dir = text.split("改文件 ")[1];

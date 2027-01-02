@@ -3,7 +3,12 @@ import { contextBridge, ipcRenderer, webUtils } from "electron";
 contextBridge.exposeInMainWorld("cagemate", {
   api: (method: string, route: string, body?: unknown) => ipcRenderer.invoke("api", method, route, body),
   vncUrl: () => ipcRenderer.invoke("vnc-url"),
-  pickDirectory: () => ipcRenderer.invoke("pick-directory"),
+  pickDirectory: (start?: string, message?: string) => ipcRenderer.invoke("pick-directory", start, message),
+  projects: {
+    parent: (groupId?: string, recent?: string) => ipcRenderer.invoke("project-parent", groupId, recent),
+    plan: (input: unknown) => ipcRenderer.invoke("project-plan", input),
+    create: (input: unknown) => ipcRenderer.invoke("project-create", input),
+  },
   showLogs: () => ipcRenderer.invoke("show-logs"),
   files: {
     list: (dir?: string) => ipcRenderer.invoke("files-list", dir),
@@ -62,6 +67,8 @@ contextBridge.exposeInMainWorld("cagemate", {
     permission: (chainId: string, requestId: string, optionId: string) => ipcRenderer.invoke("chat-permission", chainId, requestId, optionId),
     setMode: (chainId: string, modeId: string) => ipcRenderer.invoke("chat-set-mode", chainId, modeId),
     setOption: (chainId: string, optionId: string, value: string) => ipcRenderer.invoke("chat-set-option", chainId, optionId, value),
+    setup: (target: unknown) => ipcRenderer.invoke("chat-setup", target),
+    preset: (target: unknown, id: string, value: string) => ipcRenderer.invoke("chat-preset", target, id, value),
     unqueue: (chainId: string, id: string) => ipcRenderer.invoke("chat-unqueue", chainId, id),
     resumeQueue: (chainId: string, id: string, target: unknown) => ipcRenderer.invoke("chat-resume-queue", chainId, id, target),
     release: (chainId: string) => ipcRenderer.invoke("chat-release", chainId),

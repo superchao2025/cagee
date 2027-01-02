@@ -1,7 +1,8 @@
 // 把终端会话转成对话页的会话：用 catchup 导出虚拟机里的记录，整理成对话条目。
 import type { ToolKind } from "@agentclientprotocol/sdk";
 import { toolChanges } from "./chatChanges";
-import { chatTitle, speaker, type ChatBody, type ChatItem, type ChatOrigin, type ChatPlanEntry, type ChatToolContent } from "./chats";
+import { chatTitle, PROMPT_LIMIT, speaker, type ChatBody, type ChatItem, type ChatOrigin, type ChatPlanEntry, type ChatToolContent } from "./chats";
+import { workflowInput } from "./chatTasks";
 import type { SessionRecord } from "./sessions";
 
 type ChatTool = Extract<ChatBody, { type: "tool" }>;
@@ -185,6 +186,7 @@ function toolOf(entry: TranscriptEntry, id: string): ChatTool {
   const item: ChatTool = { type: "tool", toolCallId: id, title: tool, kind, status: failed ? "failed" : "completed", content: [], locations };
 
   let input = raw || (Object.keys(fields).length ? JSON.stringify(fields, null, 2) : "");
+  let limit = INPUT_LIMIT;
   const description = str(fields.description);
   if (description) item.description = clip(description, 200);
   if (kind === "execute") {
@@ -208,6 +210,14 @@ function toolOf(entry: TranscriptEntry, id: string): ChatTool {
     item.subagent = sub ? { kind: sub } : {};
     item.title = `Task: ${description || sub || tool}`;
     input = str(fields.prompt, fields.message) || input;
+    limit = PROMPT_LIMIT;
+  } else if (tool === "Workflow") {
+    item.workflow = workflowInput(undefined, fields);
+  } else if (tool === "SendMessage" && str(fields.message)) {
+    const summary = str(fields.summary);
+    if (summary) item.description = clip(summary, 200);
+    input = str(fields.message);
+    limit = PROMPT_LIMIT;
   } else if (name === "calldynamictool" || name === "callmcptool" || name === "call_mcp_tool") {
     item.title = str(fields.toolName, fields.tool_name) || tool;
   } else if (tool.startsWith("mcp__")) {
@@ -215,7 +225,7 @@ function toolOf(entry: TranscriptEntry, id: string): ChatTool {
   } else if (name === "skill" && str(fields.skill)) {
     item.title = `Skill ${str(fields.skill)}`;
   }
-  if (input) item.input = clip(input, INPUT_LIMIT);
+  if (input) item.input = clip(input, limit);
   if (entry.text) item.output = clip(entry.text, OUTPUT_LIMIT);
   const exit = failed ? /^Exit code:? (\d+)/i.exec(entry.text ?? "") : null;
   if (exit) item.exitCode = Number(exit[1]);

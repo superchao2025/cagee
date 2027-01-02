@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 import {
+  branchPids,
   buildProcForest,
+  buildProcList,
   flattenProcForest,
   isSessionRoot,
   openMatchingBranches,
@@ -94,5 +96,35 @@ describe("进程树折叠", () => {
     const forest = buildProcForest(list);
     sortProcForest(forest, "cpu", -1, () => "");
     expect(forest.map((node) => node.proc.pid)).toEqual([10, 20]);
+  });
+
+  it("CPU 相同时会话进程在前，其次内存大的在前", () => {
+    const forest = buildProcList([proc(1, 0), proc(2, 0, { rssBytes: 50 }), proc(3, 0, { sessionId: session })]);
+    sortProcForest(forest, "cpu", -1, () => "");
+    expect(forest.map((node) => node.proc.pid)).toEqual([3, 2, 1]);
+  });
+
+  it("按会话排序时没有会话的进程总在后面", () => {
+    const forest = buildProcList([proc(1, 0), proc(2, 0, { sessionId: "a" }), proc(3, 0, { sessionId: "b" })]);
+    sortProcForest(forest, "session", 1, (item) => item.sessionId ?? "");
+    expect(forest.map((node) => node.proc.pid)).toEqual([2, 3, 1]);
+    sortProcForest(forest, "session", -1, (item) => item.sessionId ?? "");
+    expect(forest.map((node) => node.proc.pid)).toEqual([3, 2, 1]);
+  });
+
+  it("按名称排序可用显示名", () => {
+    const forest = buildProcList([proc(1, 0, { name: "a" }), proc(2, 0, { name: "b" })]);
+    sortProcForest(forest, "name", 1, () => "", (item) => (item.pid === 1 ? "z" : item.name));
+    expect(forest.map((node) => node.proc.pid)).toEqual([2, 1]);
+  });
+
+  it("平铺列表每个进程一行，只算自身占用", () => {
+    const flat = buildProcList(list);
+    expect(flat).toHaveLength(list.length);
+    expect(flat[0]).toMatchObject({ descendants: 0, cpu: 1, rssBytes: 20 });
+  });
+
+  it("取出所有可展开的分支", () => {
+    expect(branchPids(buildProcForest(list))).toEqual([10, 11, 12, 20]);
   });
 });

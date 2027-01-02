@@ -5,32 +5,30 @@ import { start, state } from "./store";
 
 let rfb: RFB | undefined;
 let connecting = false;
-let refreshing = false;
 let remoteClipboard = "";
 let ensured = false;
 let wasVisible = false;
-let awaitFullFrame = false;
 let refreshTimer: number | undefined;
 
 const visible = () => state.view === "browser" || (state.view === "workspace" && state.split) || state.view === "login";
 
-// 进入页面或远端改分辨率后，Chromium 静态界面可能还没进 VNC 画面；重连一次拉全帧。
+/** noVNC 没有公开请求整帧的接口，这里用到它内部的连接状态。 */
+interface RfbInternals {
+  _rfbConnectionState?: string;
+  _sock?: unknown;
+  _fbWidth?: number;
+  _fbHeight?: number;
+}
+type RfbMessages = { messages?: { fbUpdateRequest?: (sock: unknown, incremental: boolean, x: number, y: number, w: number, h: number) => void } };
+
+// 进入页面或远端改分辨率后，在原连接上补拉一次整帧，补齐可能漏掉的静态区域。画面保持不动。
 function scheduleFullFrame(): void {
   window.clearTimeout(refreshTimer);
   refreshTimer = window.setTimeout(() => {
-    if (!rfb || connecting || refreshing || !visible()) return;
-    refreshing = true;
-    const client = rfb;
-    rfb = undefined;
-    client.addEventListener(
-      "disconnect",
-      () => {
-        refreshing = false;
-        if (visible()) void connect();
-      },
-      { once: true },
-    );
-    client.disconnect();
+    if (!rfb || !visible()) return;
+    const { _rfbConnectionState: status, _sock: sock, _fbWidth: width, _fbHeight: height } = rfb as unknown as RfbInternals;
+    const request = (RFB as unknown as RfbMessages).messages?.fbUpdateRequest;
+    if (status === "connected" && sock && width && height && request) request(sock, false, 0, 0, width, height);
   }, 700);
 }
 
@@ -46,9 +44,7 @@ async function connect(): Promise<void> {
     client.scaleViewport = true;
     client.resizeSession = true;
     client.addEventListener("connect", () => {
-      if (rfb !== client || !awaitFullFrame) return;
-      awaitFullFrame = false;
-      scheduleFullFrame();
+      if (rfb === client) scheduleFullFrame();
     });
     client.addEventListener("disconnect", () => {
       // 断开后由下一次状态轮询重连。
@@ -71,12 +67,8 @@ export function renderBrowser(): void {
   const running = !!state.status?.vm.running && !["starting", "installing"].includes(state.status.phase);
   $("vnc-placeholder").hidden = running;
   const nowVisible = running && visible();
-  if (nowVisible && !wasVisible) awaitFullFrame = true;
   if (nowVisible) void connect();
-  if (nowVisible && !wasVisible && rfb) {
-    awaitFullFrame = false;
-    scheduleFullFrame();
-  }
+  if (nowVisible && !wasVisible && rfb) scheduleFullFrame();
   wasVisible = nowVisible;
   // 每次进入浏览器页只尝试一次；登录时的浏览器由 CLI 自己打开。
   if (state.view !== "browser") ensured = false;
