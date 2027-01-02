@@ -1,5 +1,6 @@
 // 左侧栏：浏览器、网络检查、账号与设置入口，通用 Agent 和项目树。会话在右侧工作区里管理。
 import { Box, ChevronDown, Folder, FolderOpen, GitBranch, Pencil, Play, Plus, Trash2 } from "lucide";
+import type { NewProjectMode } from "../core/newProject";
 import { GENERAL_AGENT_DIR, GENERAL_AGENT_NAME } from "../core/quickActions";
 import {
   listProjectGroups,
@@ -89,9 +90,10 @@ function statusNode(status: ScopeStatus): HTMLElement {
   );
 }
 
-function newProject(groupId?: string): void {
+function newProject(groupId?: string, mode?: NewProjectMode): void {
   openNewProject({
     groupId,
+    mode,
     onCreated: (id) => {
       // 展开所在分组和它的上级，让新项目露出来。
       const parentId = listProjectGroups(currentTree()).find((item) => item.id === id)?.parentId;
@@ -105,6 +107,7 @@ function newProject(groupId?: string): void {
 function addProjectMenu(anchor: HTMLElement): void {
   menu(anchor, [
     { label: "新建项目", action: () => newProject() },
+    { label: "克隆 Git 项目", action: () => newProject(undefined, "clone") },
     { label: "新建分组", action: () => void createProjectGroup() },
   ]);
 }
@@ -115,7 +118,8 @@ function folderMenu(event: MouseEvent, group: ProjectGroupNode, depth: number): 
   const tree = currentTree();
   const parentId = listProjectGroups(tree).find((item) => item.id === group.id)?.parentId;
   const items: MenuItem[] = [
-    { label: "在此分组新建项目", action: () => newProject(group.id) },
+    { label: "新建项目", action: () => newProject(group.id) },
+    { label: "克隆 Git 项目", action: () => newProject(group.id, "clone") },
     { label: "新建子分组", action: () => void createProjectGroup(group.id), disabled: depth >= 2 },
     { label: "重命名", action: () => void renameProjectGroupById(group.id, group.name) },
   ];
@@ -223,15 +227,11 @@ function folderGroup(group: ProjectGroupNode, depth: number): HTMLElement {
     h(
       "span",
       { class: "actions" },
-      lucideButton(Plus, depth >= 2 ? "在此分组新建项目" : "新建项目或子分组", (event) => {
-        const anchor = event.currentTarget as HTMLElement;
-        if (depth >= 2) {
-          newProject(group.id);
-          return;
-        }
-        menu(anchor, [
-          { label: "在此分组新建项目", action: () => newProject(group.id) },
-          { label: "新建子分组", action: () => void createProjectGroup(group.id) },
+      lucideButton(Plus, depth >= 2 ? "新建或克隆项目" : "新建项目或子分组", (event) => {
+        menu(event.currentTarget as HTMLElement, [
+          { label: "新建项目", action: () => newProject(group.id) },
+          { label: "克隆 Git 项目", action: () => newProject(group.id, "clone") },
+          ...(depth >= 2 ? [] : [{ label: "新建子分组", action: () => void createProjectGroup(group.id) }]),
         ]);
       }),
       lucideButton(Trash2, "解散分组", () => dissolveProjectGroup(group.id, group.name)),

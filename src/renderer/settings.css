@@ -1067,6 +1067,15 @@ input.set-range:disabled {
 .set-mcp-row .set-controls {
   align-self: center;
 }
+.set-mcp-actions {
+  display: inline-flex;
+  gap: 2px;
+  margin-right: 4px;
+}
+.set-page .set-mcp-actions .icon-button.danger:hover {
+  background: var(--danger-soft);
+  color: var(--danger);
+}
 .set-mcp-row.clickable {
   cursor: pointer;
 }
@@ -1318,6 +1327,10 @@ button.set-theme {
 .set-grow {
   flex: 1;
   min-width: 0;
+  overflow-wrap: anywhere;
+}
+.set-form-error {
+  white-space: pre-line;
   overflow-wrap: anywhere;
 }
 .set-form-error:empty {

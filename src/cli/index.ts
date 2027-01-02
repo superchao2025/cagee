@@ -341,7 +341,7 @@ async function accounts(argv: string[]): Promise<number> {
   if (status.accounts.length === 0) out("还没有账号，使用 cagemate login claude、cagemate login grok 或 cagemate login codex 添加。");
   for (const account of status.accounts) {
     const usage = (account.windows ?? [])
-      .map((w) => `${({ "5h": "5小时", "7d": "7天", cycle: "本周期", auto: "自有模型", api: "其他模型" } as Record<string, string>)[w.name] ?? w.name} ${Math.round(w.used)}%`)
+      .map((w) => `${({ "5h": "5小时", "7d": "7天", cycle: "本周期", auto: "内部模型", api: "其他模型" } as Record<string, string>)[w.name] ?? w.name} ${Math.round(w.used)}%`)
       .join(" · ");
     const flags = [
       account.loggedIn ? "" : "未登录",

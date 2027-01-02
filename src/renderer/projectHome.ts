@@ -105,7 +105,7 @@ function recents(scope: string): Recent[] {
             agent: chat.latest.agent,
             cli: chat.latest.cli,
             kind: "对话",
-            builtin: false,
+            builtin: isBuiltinRecord(chat.latest),
             status: status?.waiting ? "warn" : status?.busy ? "busy" : "",
             meta: status?.waiting ? "等待确认" : status?.busy ? "正在回复" : since(chat.updatedAt),
             open: () => openChat(scope, chat.chainId),

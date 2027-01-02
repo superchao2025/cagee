@@ -1,4 +1,4 @@
-// 项目行上“启动与部署”和 Git 面板里交给 Agent 的操作：在普通会话里执行，工具、模型和提示词在设置里配置。界面和守护进程共用，不依赖 Node。
+// 项目行上“启动与部署”和 Git 面板里交给 Agent 的操作：在 Cagemate 对话里执行，工具、模型和提示词在设置里配置。界面和守护进程共用，不依赖 Node。
 import type { Agent } from "./gateway/policy";
 
 export type DeviceAction = "deploy-mac" | "deploy-android" | "deploy-android-emulator" | "deploy-ios" | "deploy-ios-simulator";
@@ -217,9 +217,52 @@ export function quickTaskOf(action: QuickAction): QuickTask {
   return action === "push" ? "commit" : action;
 }
 
-/** 内置任务用的模型和免确认参数。会话工具与配置一致时用配置的模型，否则用该工具的低档模型。 */
+/** 内置任务用的模型。会话工具与配置一致时用配置的模型，否则用该工具的低档模型。 */
+export const builtinModel = (agent: Agent, setting: QuickTaskSetting): string => (setting.agent === agent ? setting.model : LOW_MODEL[agent]);
+
+/** 交给对话执行的内置任务：快捷操作或 MCP 安装，二选一。 */
+export interface BuiltinTask {
+  action?: QuickAction;
+  target?: DeployTarget;
+  /** 用户粘贴的 MCP 安装说明。 */
+  mcpInstall?: string;
+}
+
+/** 守护进程按设置准备好的一次内置任务。 */
+export interface PreparedTask {
+  /** 这次操作的名称，例如“部署到 Mac”。 */
+  label: string;
+  prompt: string;
+  model: string;
+}
+
+/** 界面和接口传来的内置任务只取认识的字段；没有时返回 undefined。 */
+export function parseBuiltinTask(value: unknown): BuiltinTask | undefined {
+  const input = (value ?? {}) as Record<string, unknown>;
+  const mcpInstall = typeof input.mcpInstall === "string" ? input.mcpInstall : undefined;
+  if (input.action === undefined || input.action === null) return mcpInstall === undefined ? undefined : { mcpInstall };
+  if (!isQuickAction(input.action)) throw new Error("快捷操作无效");
+  if (mcpInstall !== undefined) throw new Error("快捷操作和 MCP 安装不能同时进行");
+  const target = (input.target && typeof input.target === "object" ? input.target : undefined) as Record<string, unknown> | undefined;
+  return {
+    action: input.action,
+    ...(target
+      ? {
+          target: {
+            envId: String(target.envId ?? ""),
+            profile: String(target.profile ?? ""),
+            devices: Array.isArray(target.devices) ? target.devices.filter(isDeviceAction) : undefined,
+            serials: cleanSerials(target.serials as DeviceSerials | undefined),
+            app: target.app ? String(target.app) : undefined,
+          },
+        }
+      : {}),
+  };
+}
+
+/** 终端里内置任务用的模型和免确认参数。 */
 export function builtinFlags(agent: Agent, setting: QuickTaskSetting): string[] {
-  const model = setting.agent === agent ? setting.model : LOW_MODEL[agent];
+  const model = builtinModel(agent, setting);
   return [...(model ? ["--model", model] : []), ...PERMISSION_FLAGS[agent]];
 }
 
@@ -442,6 +485,13 @@ export function actionPrompt(action: QuickAction, hostBuild: boolean, options: P
 /** 发进已打开会话的单行指令。同一会话里可能换了目标（部署目标、是否推送），所以带上完整要求。 */
 export function followUpInput(action: QuickAction, hostBuild: boolean, options: PromptOptions = {}): string {
   return actionPrompt(action, hostBuild, options).replace(/\s*\n\s*/g, " ").replace(/\t/g, " ");
+}
+
+/** 一次快捷操作的名称：带上这次选的部署目标。 */
+export function taskLabel(action: QuickAction, options: PromptOptions = {}): string {
+  const { devices = [], target, app } = options;
+  const name = isDeviceAction(action) && devices.length > 1 ? devices.map((item) => ACTION_TITLE[item]).join("、") : ACTION_TITLE[action];
+  return [action === "deploy-env" && target ? `${name}：${target.env.name}` : name, ...(app && isDeployAction(action) ? [app] : [])].join(" · ");
 }
 
 /** 快捷会话的标题。同一会话里目标会变，标题用任务名。 */

@@ -27,7 +27,7 @@ const proxyHosts: Record<Agent, string> = {
   codex: "chatgpt.com 和 openai.com",
 };
 
-const quotaName: Record<string, string> = { "5h": "5 小时", "7d": "7 天", cycle: "本周期", auto: "自有模型", api: "其他模型" };
+const quotaName: Record<string, string> = { "5h": "5 小时", "7d": "7 天", cycle: "本周期", auto: "内部模型", api: "其他模型" };
 
 const creditKind: Record<string, { name: string; note: string }> = {
   full: { name: "全部重置", note: "同时重置 5 小时和每周额度" },

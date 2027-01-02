@@ -8,6 +8,7 @@ import type { ChatStart } from "../src/core/daemon";
 import type { GitRepo } from "../src/core/git";
 import { ChatFiles, type ChatAttachment } from "../src/main/chatFiles";
 import { ChatOptions, GROK_PERMISSION } from "../src/main/chatOptions";
+import { ChatPending } from "../src/main/chatPending";
 import { Chats, type ChatDeps, type ChatEvent, type ChatLive } from "../src/main/chats";
 import { tempDir } from "./helpers";
 
@@ -27,9 +28,11 @@ function fakeDaemon() {
   const history = new Map<string, ChatItem[]>();
   const titles: string[] = [];
   const adapters = { ready: true, installs: [] as string[], probes: 0 };
-  const quota = { exhausted: false };
+  const quota = { exhausted: false, resetAt: 0 };
   const stored: Record<string, string> = {};
+  const task = { model: "b", prompt: "配置", starts: [] as any[] };
   const api = (async (_method: string, route: string, body: any) => {
+    if (route === "/chats/task") return { label: "启动服务", prompt: task.prompt, model: task.model };
     if (route === "/chats/adapters") return { ready: adapters.ready };
     if (route === "/chats/adapters/install") {
       adapters.installs.push(body.agent);
@@ -37,6 +40,7 @@ function fakeDaemon() {
       return {};
     }
     if (route === "/chats/start") {
+      task.starts.push(body);
       const chainId: string = body.chainId ?? `chat-${records.length + 1}`;
       let record = records.find((item) => item.agent === body.agent);
       if (!record) records.push((record = { sessionId: records.length ? `s${records.length + 1}` : chainId, agent: body.agent, seenSeq: 0 }));
@@ -54,6 +58,7 @@ function fakeDaemon() {
         context: record.context,
         additionalDirectories: [],
         rewind: true,
+        ...(task.starts[0]?.action ? { builtin: { model: task.model } } : {}),
       } satisfies ChatStart;
     }
     if (route === "/chats/probe") {
@@ -89,9 +94,10 @@ function fakeDaemon() {
       return {};
     }
     if (route === "/sessions/limited") return quota.exhausted;
+    if (route === "/status") return { accounts: [{ id: "acc", windows: [{ name: "5h", used: 100, resetsAt: quota.resetAt }] }] };
     throw new Error(route);
   }) as unknown as typeof request;
-  return { api, records, history, titles, adapters, quota, stored };
+  return { api, records, history, titles, adapters, quota, stored, task };
 }
 
 const instances: Chats[] = [];
@@ -162,6 +168,44 @@ describe("对话客户端", () => {
     expect(live.compacting).toBeUndefined();
     expect(await textsOf(chats, chainId)).toEqual(["user:占用", "assistant:好", "notice:上下文已压缩，占用从 80% 降到 20%。"]);
     expect(records[0]).toMatchObject({ seenSeq: 3, context: { usage: { used: 20, size: 100 } } });
+  });
+
+  it("Grok 的上下文用量在回合中、回合后、续接和换模型时查询", async () => {
+    const { chats, events, records } = setup(["--grok-info", "--config"]);
+    const grok = { ...message, cli: "grok" as const };
+    const shown = (used: number, size = 100, after = 0) => until(() => lives(events.slice(after)).find((live) => live?.usage?.used === used && live.usage.size === size));
+    const chainId = await chats.send({ ...grok, text: "等待一下" });
+    expect((await shown(60))!.status).toBe("busy");
+    await chats.cancel(chainId);
+    expect((await ready(events)).usage).toEqual({ used: 80, size: 100 });
+    expect(records[0]!.context).toEqual({ usage: { used: 80, size: 100 }, compact: "compact" });
+
+    await chats.setOption(chainId, "model", "b");
+    await until(() => (records[0]!.context?.usage?.size === 200 ? true : undefined));
+    await chats.setOption(chainId, "model", "a");
+    await until(() => (records[0]!.context?.usage?.size === 100 ? true : undefined));
+
+    // 以前的会话没记过用量，续接时补上。
+    await chats.release(chainId);
+    records[0]!.context = { compact: "compact" };
+    let after = events.length;
+    await chats.send({ ...grok, chainId, text: "等待一下" });
+    await shown(80, 100, after);
+    await shown(60, 100, after);
+    await chats.cancel(chainId);
+    await ready(events, after);
+
+    after = events.length;
+    await chats.send({ ...grok, chainId, text: "", compact: true });
+    expect((await ready(events, after)).usage).toBeUndefined();
+    expect((await textsOf(chats, chainId)).at(-1)).toBe("notice:上下文已压缩。");
+    expect(records[0]!.context).toEqual({ compact: "compact" });
+
+    await chats.release(chainId);
+    after = events.length;
+    await chats.send({ ...grok, chainId, text: "接着" });
+    expect((await ready(events, after)).usage).toEqual({ used: 30, size: 100 });
+    expect(lives(events.slice(after)).some((live) => live?.usage?.used === 80)).toBe(false);
   });
 
   it("压缩时跳过的交接内容留给下一条消息", async () => {
@@ -235,6 +279,46 @@ describe("对话客户端", () => {
     expect(level(await chats.setup(grok))).toBe("bypassPermissions");
     expect(level(await chats.setup({ ...grok, chainId }))).toBe("auto");
     expect(await say(chainId)).toMatchObject({ said: "assistant:auto", shown: "auto" });
+  });
+
+  it("内置任务每次都按设置的模型和全部放行执行，不动新对话草稿的选择", async () => {
+    const { chats, events, titles, task } = setup(["--config"]);
+    const grok = { agent: "cursor" as const, cli: "grok" as const, cwd: "/tmp" };
+    await chats.setup(grok);
+    await chats.preset(grok, GROK_PERMISSION, "default");
+    const run = async (chainId?: string) => {
+      const after = events.length;
+      const id = await chats.send({ ...grok, chainId, text: "", task: { action: "start" } });
+      const live = await ready(events, after);
+      const value = (key: string) => live.options.find((item) => item.id === key)?.value;
+      return { id, model: value("model"), level: value(GROK_PERMISSION) };
+    };
+    const first = await run();
+    const chainId = first.id;
+    expect(first).toMatchObject({ model: "b", level: "bypassPermissions" });
+    expect(task.starts[0]).toMatchObject({ action: "start" });
+    expect(titles).toEqual([]);
+    expect((await chats.open(chainId)).entries[0]!.item).toMatchObject({ type: "user", text: "配置", task: "启动服务" });
+    expect(await textsOf(chats, chainId)).toEqual(["user:配置", "assistant:b/low"]);
+    expect((await chats.setup(grok)).options.find((item) => item.id === GROK_PERMISSION)?.value).toBe("default");
+
+    // 工具还在运行。
+    await chats.setOption(chainId, "model", "a");
+    await chats.setOption(chainId, GROK_PERMISSION, "auto");
+    expect(await run(chainId)).toMatchObject({ model: "b", level: "bypassPermissions" });
+
+    // 重新启动。
+    await chats.setOption(chainId, GROK_PERMISSION, "auto");
+    await chats.release(chainId);
+    task.model = "a";
+    task.prompt = "放行档位";
+    expect(await run(chainId)).toMatchObject({ model: "a", level: "bypassPermissions" });
+    expect((await textsOf(chats, chainId)).at(-1)).toBe("assistant:all");
+
+    task.model = "gone";
+    task.prompt = "配置";
+    expect(await run(chainId)).toMatchObject({ model: "a" });
+    expect(await textsOf(chats, chainId)).toContain("notice:当前工具没有提供模型 gone，沿用 a。");
   });
 
   it("工具没启动时也能看和选配置，发送时先生效，续接时沿用", async () => {
@@ -455,10 +539,12 @@ describe("对话客户端", () => {
   it("额度确认用完时通知界面", async () => {
     const { chats, events, quota } = setup();
     quota.exhausted = true;
+    quota.resetAt = Date.now() + 3_600_000;
     const chainId = await chats.send({ ...message, text: "额度" });
     const limited = await until(() => events.find((event) => event.type === "limited"));
     expect(limited).toMatchObject({ chainId, agent: "cursor", accountId: "acc" });
     expect((await textsOf(chats, chainId)).at(-1)).toMatch(/^notice:/);
+    expect((await chats.open(chainId)).entries.at(-1)!.item).toMatchObject({ resetAt: quota.resetAt });
   });
 
   it("只发附件也能开始对话，agent 拿到路径，消息里的链接能定位", async () => {
@@ -667,5 +753,137 @@ describe("修改已发出的消息", () => {
     expect(events.some((event) => event.type === "truncate")).toBe(false);
     await chats.send({ ...claude, chainId, text: "等待一下" });
     await expect(chats.send({ ...claude, chainId, text: "改", edit: target })).rejects.toThrow(/回复结束/);
+  });
+});
+
+describe("重启应用后恢复", () => {
+  const grok = { agent: "cursor" as const, cli: "grok" as const, cwd: "/tmp" };
+  const waiting = (events: ChatEvent[]) =>
+    until(() => events.find((event) => event.type === "items" && event.entries.some((entry) => "text" in entry.item && entry.item.text === "开始等待")));
+
+  function app(args: string[] = []) {
+    const dir = tempDir();
+    const store = `${dir}/sessions.json`;
+    const saved = `${dir}/pending`;
+    const first = setup([`--history=${store}`, "--grok", ...args], undefined, { pending: new ChatPending(saved) });
+    const restart = (extra: Partial<ChatDeps> = {}) =>
+      setup([`--history=${store}`, "--grok", ...args], undefined, { api: first.api, pending: new ChatPending(saved), attachments: new ChatFiles(() => dir), ...extra });
+    const native = (id = "native-1") => (JSON.parse(fs.readFileSync(store, "utf8")) as Record<string, string[][]>)[id]!;
+    const left = () => (fs.existsSync(saved) ? fs.readdirSync(saved) : []);
+    return { ...first, saved, restart, native, left };
+  }
+
+  it("继续被中断的回复，再依次发出排队的消息和附件", async () => {
+    const { chats, events, records, restart, native, left } = app();
+    const chainId = await chats.send({ ...grok, text: "等待一下" });
+    await waiting(events);
+    const file = (await chats.attachments.attachData("日志.txt", Buffer.from("boom"))) as Extract<ChatAttachment, { type: "file" }>;
+    await chats.send({ ...grok, chainId, text: "第二", files: [file.id] });
+    await chats.send({ ...grok, chainId, text: "第三" });
+    await chats.shutdown();
+
+    const next = restart();
+    expect((await next.chats.open(chainId)).queue).toMatchObject({ paused: false, items: [{ text: "第二", attachments: 1 }, { text: "第三" }] });
+    // 恢复之前发的消息排在后面。
+    await next.chats.send({ ...grok, chainId, text: "第四" });
+    expect(next.chats.hasInterrupted()).toBe(true);
+    await next.chats.recover();
+    await ready(next.events);
+    expect(await textsOf(next.chats, chainId)).toEqual([
+      "user:等待一下",
+      "assistant:开始等待",
+      "notice:上次的回复被中断，已自动继续。",
+      "assistant:继续做完",
+      "user:第二",
+      expect.stringContaining("日志.txt"),
+      "user:第三",
+      "assistant:收到：第三",
+      "user:第四",
+      "assistant:收到：第四",
+    ]);
+    expect(native()[1]).toEqual([expect.stringMatching(/^\[Cagemate 续接\]/)]);
+    expect(records[0]!.seenSeq).toBe(10);
+    expect(left()).toEqual([]);
+
+    // 续接的那一轮不影响修改之前的消息。
+    const mark = next.events.length;
+    const { item } = (await next.chats.open(chainId)).entries[6]!;
+    await next.chats.send({ ...grok, chainId, text: "改过", edit: { seq: 6, at: item.at } });
+    await ready(next.events, mark);
+    expect(native().map((turn) => turn[0]!.slice(0, 4))).toEqual(["等待一下", "[Cag", "第二", "改过"]);
+  });
+
+  it("工具没记住被中断的消息时连同经过一起交给它", async () => {
+    const { chats, events, records, restart, native } = app();
+    const chainId = await chats.send({ ...grok, text: "等待一下" });
+    await waiting(events);
+    await chats.shutdown();
+    records[0]!.nativeId = "missing";
+    const next = restart();
+    await next.chats.recover();
+    await ready(next.events);
+    expect((await textsOf(next.chats, chainId)).at(-1)).toBe("assistant:继续做完");
+    expect(native("native-2")).toEqual([[expect.stringMatching(/^\[Cagemate 交接\][\s\S]*等待一下[\s\S]*开始等待/)]]);
+  });
+
+  it("还没交给工具的消息原样重发", async () => {
+    const { chats, events, restart, native } = app();
+    const chainId = await chats.send({ ...grok, text: "一" });
+    await ready(events);
+    await chats.shutdown();
+    const stuck = restart({ spawn: () => spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { stdio: ["pipe", "pipe", "pipe"], detached: true }) });
+    await stuck.chats.send({ ...grok, chainId, text: "二" });
+    await stuck.chats.shutdown();
+    const next = restart();
+    await next.chats.recover();
+    await ready(next.events);
+    expect(await textsOf(next.chats, chainId)).toEqual(["user:一", "assistant:收到：一", "user:二", "assistant:收到：二"]);
+    expect(native()).toEqual([["一"], ["二"]]);
+  });
+
+  it("手动停止的不继续，暂停的队列保留；删掉的对话不恢复", async () => {
+    const { chats, events, restart, left } = app();
+    const chainId = await chats.send({ ...grok, text: "等待一下" });
+    await waiting(events);
+    await chats.send({ ...grok, chainId, text: "留着" });
+    await chats.cancel(chainId);
+    await ready(events);
+    await chats.shutdown();
+    const next = restart();
+    expect(next.chats.hasInterrupted()).toBe(false);
+    expect((await next.chats.open(chainId)).queue).toMatchObject({ paused: true, items: [{ text: "留着" }] });
+    await next.chats.recover(() => false);
+    expect((await next.chats.open(chainId)).queue.items).toEqual([]);
+    expect(left()).toEqual([]);
+  });
+
+  it("启动失败或反复中断时停下并暂停队列", async () => {
+    const { chats, events, api, history, saved, restart, left } = app();
+    const chainId = await chats.send({ ...grok, text: "等待一下" });
+    await waiting(events);
+    await chats.send({ ...grok, chainId, text: "留着" });
+    await chats.shutdown();
+    const file = `${saved}/${chainId}.json`;
+    const copy = fs.readFileSync(file, "utf8");
+
+    const broken = (async (method: string, route: string, body: unknown) => {
+      if (route === "/chats/start") throw new Error("没有账号");
+      return api(method as "POST", route, body);
+    }) as typeof api;
+    const failed = restart({ api: broken });
+    await failed.chats.recover();
+    expect((await textsOf(failed.chats, chainId)).at(-1)).toBe("notice:没能自动继续上次中断的回复：没有账号");
+    expect((await failed.chats.open(chainId)).queue.paused).toBe(true);
+
+    const record = JSON.parse(copy);
+    record.turn.attempts = 3;
+    record.turn.last = history.get(chainId)!.length - 1;
+    fs.writeFileSync(file, JSON.stringify(record));
+    const tired = restart();
+    await tired.chats.recover();
+    expect((await textsOf(tired.chats, chainId)).at(-1)).toContain("已停止重试");
+    expect(tired.chats.activity()).toEqual([]);
+    tired.chats.dropQueue(chainId);
+    expect(left()).toEqual([]);
   });
 });

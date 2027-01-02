@@ -6,7 +6,7 @@ import { AGENTS, type Agent } from "../core/gateway/agents";
 import { h, keyed } from "./dom";
 import { lucide, lucideButton } from "./lucideIcon";
 import { apply, card, chip, fold, glyph, row, section, segmented, toolGlyph } from "./settingsUi";
-import { agentName, chatOnly, hasLogin, putConfig } from "./store";
+import { agentName, hasLogin, putConfig } from "./store";
 
 function orderList(initial: Agent[]): HTMLElement {
   let order = [...initial];
@@ -81,7 +81,7 @@ function limitCard(status: Status): HTMLElement {
   );
   return section(
     "额度耗尽",
-    { note: chatOnly() ? "只影响内置任务的终端会话" : "只影响终端会话" },
+    { note: "只影响终端会话" },
     card(
       row({
         icon: glyph(BatteryLow),

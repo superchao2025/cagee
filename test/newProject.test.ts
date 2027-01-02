@@ -1,8 +1,11 @@
+import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { beforeEach, describe, expect, it } from "vitest";
 import { CONFIG_CONFLICT } from "../src/core/configRevision";
 import { createProject, parseNewProject, planProject, suggestProjectParent, type ProjectEnv, type ProjectHost, type ProjectStore } from "../src/core/newProject";
+import { cloneError, cloneProgress, gitClone } from "../src/core/git";
+import { parseGitUrl } from "../src/core/gitUrl";
 import { addProjectGroup, groupIdOfProject, projectAliasOf } from "../src/core/projectGroups";
 import { tempDir } from "./helpers";
 
@@ -112,5 +115,79 @@ describe("新建项目", () => {
     expect(suggestProjectParent(host.config, "", env.home, env.home)).toBe(env.home);
     expect(suggestProjectParent(host.config, "g1", env.home, env.home)).toBe(at("code"));
     expect(() => parseNewProject({ mode: "other" })).toThrow();
+  });
+});
+
+describe("克隆 Git 项目", () => {
+  const url = "https://example.com/team/demo.git";
+  const input = () => ({ mode: "clone" as const, dir: "~/code", name: "demo", url, groupId: "g1" });
+
+  function origin(): string {
+    const repo = tempDir("origin-");
+    const git = (...args: string[]) => execFileSync("git", ["-c", "user.name=a", "-c", "user.email=a@b", "-c", "commit.gpgsign=false", ...args], { cwd: repo });
+    git("init", "-q");
+    fs.writeFileSync(path.join(repo, "README.md"), "hi");
+    git("add", ".");
+    git("commit", "-qm", "init");
+    return repo;
+  }
+
+  it("识别仓库地址并取出名称", () => {
+    expect(parseGitUrl(` git clone ${url} `)).toEqual({ url, name: "demo" });
+    expect(parseGitUrl("git@github.com:team/my-app.git").name).toBe("my-app");
+    expect(parseGitUrl("ssh://git@host:2222/team/app.git").name).toBe("app");
+    expect(parseGitUrl("github.com/team/app")).toEqual({ url: "https://github.com/team/app", name: "app" });
+    expect(parseGitUrl("https://github.com/team/app/tree/main/src").url).toBe("https://github.com/team/app");
+    expect(parseGitUrl("https://gitlab.com/a/b/app/-/tree/main").url).toBe("https://gitlab.com/a/b/app");
+    expect(parseGitUrl("https://github.com/team/.github").name).toBe("github");
+    for (const bad of ["", "demo", "/tmp/repo", "file:///tmp/repo", "ext::sh -c id", "--upload-pack=x", "https://github.com/", "-oProxyCommand=x@h:r"]) {
+      expect(() => parseGitUrl(bad), bad).toThrow();
+    }
+    expect(() => parseGitUrl("https://u:secret@example.com/r.git")).toThrow(/密码/);
+  });
+
+  it("克隆到所选目录并放进分组", async () => {
+    const repo = origin();
+    const seen: string[] = [];
+    env.clone = (from, dir, options) => (seen.push(from), gitClone(repo, dir, { ...options, allowLocal: true }));
+    const created = await createProject(input(), store, env);
+    expect(seen).toEqual([url]);
+    expect(fs.readFileSync(path.join(created, "README.md"), "utf8")).toBe("hi");
+    expect(fs.readdirSync(at("code"))).toEqual(["demo"]);
+    expect(groupIdOfProject(host.config.projectTree, created)).toBe("g1");
+    expect(planProject(input(), host, env).error).toMatch(/同名文件夹/);
+    expect(planProject({ ...input(), name: "other", url: "" }, host, env).error).toMatch(/仓库地址/);
+    expect(parseNewProject(input())).toEqual(input());
+  });
+
+  it("失败或取消时不留文件", async () => {
+    env.clone = (_from, dir, options) => gitClone(at("missing"), dir, { ...options, allowLocal: true });
+    await expect(createProject(input(), store, env)).rejects.toThrow(/找不到这个仓库/);
+    const control = new AbortController();
+    env.clone = async (_from, dir) => {
+      fs.mkdirSync(dir);
+      control.abort();
+    };
+    await expect(createProject(input(), store, env, { signal: control.signal })).rejects.toThrow(/取消/);
+    await expect(gitClone(origin(), at("x"), { signal: control.signal, allowLocal: true })).rejects.toThrow(/取消/);
+    expect(fs.readdirSync(at("code"))).toEqual([]);
+    expect(host.config.workspaces).toEqual([]);
+  });
+
+  it("放进已共享的目录时在别处下载", async () => {
+    host.config.workspaces = [at("code")];
+    let staged = "";
+    env.clone = async (_from, dir) => {
+      staged = dir;
+      fs.mkdirSync(dir);
+    };
+    expect(await createProject(input(), store, env)).toBe(at("code", "demo"));
+    expect(staged.startsWith(env.appHome)).toBe(true);
+  });
+
+  it("进度和错误换成易懂的说明", () => {
+    expect(cloneProgress("Receiving objects:  45% (450/1000), 1.20 MiB | 2.00 MiB/s")).toBe("正在下载 45%（1.20 MiB，2.00 MiB/s）");
+    expect(cloneError("Cloning into 'x'...\nHost key verification failed.\nfatal: Could not read from remote repository.")).toMatch(/^这台 Mac 还没有信任/);
+    expect(cloneError("fatal: could not read Username for 'https://github.com': terminal prompts disabled")).toMatch(/^认证失败/);
   });
 });

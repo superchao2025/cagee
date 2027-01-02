@@ -51,7 +51,7 @@ export function zoomable(src: string, alt: string): HTMLImageElement {
 }
 
 /** 把消息里按文件发送的图片链接换成预览；读不到时保留链接。 */
-export function previewFiles(node: Element, chainId: string, scroll: HTMLElement): void {
+export function previewFiles(node: Element, chainId: string): void {
   for (const link of node.querySelectorAll<HTMLElement>(".chat-file[data-file]")) {
     const name = link.textContent ?? "";
     if (!IMAGE_NAME.test(name)) continue;
@@ -64,11 +64,7 @@ export function previewFiles(node: Element, chainId: string, scroll: HTMLElement
     }
     void preview.then((image) => {
       if (!image) return;
-      const picture = zoomable(imageSource(image), name);
-      // 原本停在底部时，图片撑开后仍停在底部。
-      const stick = scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight < 80;
-      if (stick) picture.onload = () => (scroll.scrollTop = scroll.scrollHeight);
-      link.replaceWith(picture);
+      link.replaceWith(zoomable(imageSource(image), name));
     });
   }
 }

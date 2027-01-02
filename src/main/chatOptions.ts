@@ -1,7 +1,7 @@
 // 记住各工具上报的模型和配置，工具没启动时也能显示和选择。
 import fs from "node:fs";
 import path from "node:path";
-import { isCollaboration, resumeOf } from "../core/chatPlan";
+import { isCollaboration, modeSwitch, resumeOf } from "../core/chatPlan";
 
 export interface ChatChoice {
   value: string;
@@ -196,6 +196,22 @@ export function splitVariant(picks: ChatPicks, id: string): ChatPicks {
     return at > 0 ? [[pair.slice(0, at).trim(), pair.slice(at + 1).trim()]] : [];
   });
   return { ...Object.fromEntries(params), ...picks, [id]: found[1]! };
+}
+
+/** 设置里的模型名对应到工具上报的选项；旧写法带参数时按模型名找。 */
+export function modelChoice(option: ChatOption, model: string): string | undefined {
+  return (option.choices.find((item) => item.value === model) ?? option.choices.find((item) => VARIANT.exec(item.value)?.[1] === model))?.value;
+}
+
+/** 执行内置任务时的配置：Agent 模式、全部放行，以及指定的模型。 */
+export function taskPicks(kind: string, setup: ChatSetup, model: string): ChatPicks {
+  const picks: ChatPicks = {};
+  const option = modelOf(setup);
+  const value = option && model ? modelChoice(option, model) : undefined;
+  if (option && value) picks[option.id] = value;
+  const mode = modeSwitch(setup);
+  if (mode) picks[mode.id] = mode.agent;
+  return { ...picks, ...defaultPermission(kind, setup) };
 }
 
 export class ChatOptions {

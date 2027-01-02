@@ -40,7 +40,7 @@ function modeCard(status: Status): HTMLElement {
       icon: glyph(MessagesSquare, only ? "on" : ""),
       title: "只用 Cagemate 对话",
       badges: [chip("ACP")],
-      info: "开启后点 + 直接打开新对话，已有的终端会话会转成对话。回收站里的终端会话在恢复时转换。快捷任务和 MCP 安装等内置任务仍在终端里运行。",
+      info: "开启后点 + 直接打开新对话，已有的终端会话会转成对话。回收站里的终端会话在恢复时转换。快捷任务和 MCP 安装始终在对话里执行，以前留下的内置任务终端会话不转换。",
       desc: only ? "新建会话直接打开对话，已有的终端会话转为对话" : "新建会话时可以选择对话或终端",
       controls: [toggle("只用 Cagemate 对话", only, switchChatOnly, conversion.running)],
     }),

@@ -14,6 +14,7 @@ import {
   visibleTabs,
   type TabState,
 } from "../core/workspaceTabs";
+import type { ChatActivity } from "../main/chats";
 import type { ShellWhere } from "../main/shells";
 import type { TerminalInfo } from "../main/terminals";
 import { state } from "./store";
@@ -156,6 +157,19 @@ export function reorderTab(scope: string, id: string, anchor: string, after: boo
   tabs.order = moveTab(tabs.order, id, anchor, after);
   // 没记下当前项时默认选最后一个，换了顺序要固定住原来那个。
   if (!tabs.order.includes(tabs.active)) tabs.active = active;
+  persistWorkspace();
+}
+
+/** 运行中的对话，由对话视图维护。 */
+export const chatActivity = new Map<string, ChatActivity>();
+
+/** 在后台加一个标签，当前项不变。 */
+export function addTab(scope: string, id: string): void {
+  const { active } = tabsOf(scope);
+  const tabs = tabsFor(scope);
+  if (!tabs.order.includes(id)) tabs.order = [...tabs.order, id];
+  tabs.active = active || id;
+  workspace.hidden.delete(id);
   persistWorkspace();
 }
 

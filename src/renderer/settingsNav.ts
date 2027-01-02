@@ -84,7 +84,7 @@ const groups: [string, Tab[]][] = [
         label: "项目与目录",
         icon: FolderTree,
         items: [
-          ["项目目录", "list", "新建项目 添加项目 分组 别名 共享目录 工作区"],
+          ["项目目录", "list", "新建项目 添加项目 克隆 clone git 仓库 分组 别名 共享目录 工作区"],
           ["缓存目录", "cache", "依赖 挂载 maven gradle sdk"],
         ],
       },

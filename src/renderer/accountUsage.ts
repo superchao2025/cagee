@@ -8,8 +8,8 @@ export const windowLabel: Record<string, string> = {
   "5h": "5h",
   "7d": "7d",
   cycle: "周期",
-  auto: "自有",
-  api: "其他",
+  auto: "内部模型",
+  api: "其他模型",
 };
 
 export function usageAgo(usageAt: number): string {

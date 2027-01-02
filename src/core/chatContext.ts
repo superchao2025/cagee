@@ -43,9 +43,21 @@ export function parseChatContext(value: unknown): ChatContext | undefined {
   };
 }
 
+/** Grok 不发 usage_update，用量在 _x.ai/session/info 的结果里。还没跑过模型时 used 为 0，当作没有数据。 */
+export function grokContext(reply: unknown): ContextUsage | undefined {
+  type Info = { context?: { used?: number; total?: number } | null } | null | undefined;
+  const outer = reply as (Info & { result?: Info }) | null | undefined;
+  const context = (outer?.result ?? outer)?.context;
+  const usage = parseChatContext({ usage: { used: context?.used, size: context?.total } })?.usage;
+  return usage?.used ? usage : undefined;
+}
+
+/** 不知道压缩后用量时的提示。 */
+export const COMPACTED = "上下文已压缩。";
+
 /** 压缩结束后留在对话里的一句话。工具没有上报新用量时不写数字。 */
 export function compactedText(before: ContextUsage | undefined, after: ContextUsage | undefined): string {
-  if (!after?.size || !after.used) return "上下文已压缩。";
+  if (!after?.size || !after.used) return COMPACTED;
   const now = `${contextPercent(after)}%`;
   return before?.size && before.used > after.used ? `上下文已压缩，占用从 ${contextPercent(before)}% 降到 ${now}。` : `上下文已压缩，当前占用 ${now}。`;
 }

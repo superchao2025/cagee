@@ -6,7 +6,7 @@ import type { Daemon, Status } from "./daemon";
 import { isAgent, type Agent } from "./gateway/policy";
 import { importLegacy } from "./legacyImport";
 import { paths } from "./paths";
-import { isQuickAction } from "./quickActions";
+import { isQuickAction, parseBuiltinTask, type QuickAction } from "./quickActions";
 
 type Body = Record<string, any>;
 
@@ -124,6 +124,14 @@ export function createApi(daemon: Daemon, shutdown: () => Promise<void>): http.S
         agent: body.agent as Agent,
         cli: body.cli === "grok" ? "grok" : undefined,
         cwd: String(body.cwd ?? ""),
+        chainId: typeof body.chainId === "string" && body.chainId ? body.chainId : undefined,
+        action: body.action === undefined ? undefined : (body.action as QuickAction),
+        mcpInstall: body.mcpInstall === true,
+      }),
+    "POST /chats/task": (body) =>
+      daemon.prepareChatTask({
+        ...parseBuiltinTask(body),
+        agent: body.agent as Agent,
         chainId: typeof body.chainId === "string" && body.chainId ? body.chainId : undefined,
       }),
     "POST /sessions/to-chat": (body) => daemon.convertToChat(typeof body.id === "string" && body.id ? body.id : undefined),

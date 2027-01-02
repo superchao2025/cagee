@@ -109,14 +109,6 @@ const KIND_ICON: Record<StepKind, IconNode> = {
 
 const kindIcon = (kind: StepKind | IconNode): HTMLElement => h("span", { class: "chat-kind" }, lucide(typeof kind === "string" ? KIND_ICON[kind] : kind));
 
-/** 进度一变节点就重建，按时钟对齐动画，免得每次从头开始。 */
-export function steady<T extends HTMLElement>(node: T): T {
-  const now = performance.now();
-  node.style.setProperty("--spin-phase", `-${Math.round(now % 700)}ms`);
-  node.style.setProperty("--shimmer-phase", `-${Math.round(now % 1800)}ms`);
-  return node;
-}
-
 export const busyIcon = (): HTMLElement => h("span", { class: "chat-kind busy" }, h("span", { class: "spinner" }));
 
 export function step({ seq, item }: ChatEntry, context: ActivityContext): Part {
@@ -169,7 +161,7 @@ function liveView(block: Extract<ChatBlock, { type: "activity" }>, key: string, 
       { class: "chat-chips" },
       ...parts.map((part) => h("span", { class: "chat-chip", title: part.text }, kindIcon(part.kind), h("span", { class: "chat-label", textContent: part.text }))),
     );
-  return steady(h("div", { class: "chat-activity live" }, fold(key, "chat-summary", context, [busyIcon(), title, commands, chips], build)));
+  return h("div", { class: "chat-activity live" }, fold(key, "chat-summary", context, [busyIcon(), title, commands, chips], build));
 }
 
 export function activityView(block: Extract<ChatBlock, { type: "activity" }>, active: boolean, context: ActivityContext): HTMLElement {
@@ -188,5 +180,5 @@ export function activityView(block: Extract<ChatBlock, { type: "activity" }>, ac
     h("span", { class: "chat-label", textContent: parts.length ? parts.map((part) => part.text).join(" · ") : summary.text, title: summary.text }),
     ...counts(summary.added, summary.removed),
   ];
-  return steady(h("div", { class: "chat-activity" }, fold(key, "chat-summary", context, head, build)));
+  return h("div", { class: "chat-activity" }, fold(key, "chat-summary", context, head, build));
 }

@@ -86,6 +86,7 @@ function groupRows(tree: ProjectTreeNode[], group: ProjectGroupNode, depth: numb
   const open = !collapsed.has(group.id);
   const items = (): MenuItem[] => [
     { label: "新建项目", action: () => newProject(group.id, "create") },
+    { label: "克隆 Git 项目", action: () => newProject(group.id, "clone") },
     { label: "添加已有目录", action: () => newProject(group.id) },
     ...(depth < 2 ? [{ label: "新建子分组", action: () => void createProjectGroup(group.id) }] : []),
     { label: "重命名", action: () => void renameProjectGroupById(group.id, group.name) },

@@ -1,11 +1,11 @@
 // 设置页：统一管理的 MCP 服务。
-import { Bot, ChevronDown, ChevronRight, Globe, Plug, Plus, Radio, ShieldCheck, SlidersHorizontal, SquareTerminal, type IconNode } from "lucide";
+import { Bot, ChevronDown, ChevronRight, ChevronUp, Globe, LogIn, LogOut, Pencil, Plug, Plus, Radio, RotateCw, ShieldCheck, SlidersHorizontal, SquareTerminal, Trash2, type IconNode } from "lucide";
 import type { Status } from "../core/daemon";
 import type { McpAuth, McpTarget, McpTool, McpTransport, McpView } from "../core/mcp";
-import { askConfirm, dialog, dropdown, h, keyed, toast, type MenuItem } from "./dom";
+import { askConfirm, dialog, dropdown, h, keyed, toast } from "./dom";
 import { renderPendingExtras } from "./extrasCard";
-import { lucide } from "./lucideIcon";
-import { apply, button, card, chip, danger, empty, emptyLine, errorText, formField, frame, glyph, moreButton, page, row, searchBox, section, segmented, shortPath, slot, spinner, toggle, withContextMenu } from "./settingsUi";
+import { lucide, lucideButton } from "./lucideIcon";
+import { apply, button, card, chip, empty, emptyLine, errorText, formField, frame, glyph, page, row, searchBox, section, segmented, shortPath, slot, spinner, toggle } from "./settingsUi";
 import { act, agentName, post, refresh, startMcpInstall } from "./store";
 
 const targetName: Record<McpTarget, string> = { ...agentName, grok: "Grok" };
@@ -68,6 +68,11 @@ async function enable(server: McpView): Promise<boolean> {
 async function remove(server: McpView): Promise<void> {
   const ok = await askConfirm("删除 MCP 服务", [`从所有工具的配置里删除“${server.name}”？`, "保存的密钥会一起删除。"], "删除");
   if (ok) await change("/mcp/remove", { name: server.name });
+}
+
+async function logout(server: McpView): Promise<void> {
+  const ok = await askConfirm("退出登录", [`退出“${server.name}”的登录？`, "保存的登录令牌会删除，所有工具都要等你重新登录后才能使用它。"], "退出登录");
+  if (ok) await change("/mcp/logout", { name: server.name });
 }
 
 /** 授权页在本机浏览器里打开，回调由 Cagemate 接收。 */
@@ -184,18 +189,24 @@ function serverRow(server: McpView): HTMLElement {
   const pending = server.state === "pending";
   const open = expanded.has(server.name) && canList(server);
   const target = commandLine(server);
-  const items = (): MenuItem[] => [
-    ...(canList(server) ? [{ label: open ? "收起工具" : "查看工具", action: () => flip(server) }] : []),
-    ...(open ? [{ label: "重新读取工具", action: () => void loadTools(server.name) }] : []),
-    { label: "编辑", action: () => openMcpForm(server) },
-    ...(server.auth === "oauth" && enabled && server.authorized
-      ? [
-          { label: "重新登录", action: () => void login(server) },
-          { label: "退出登录", action: () => void change("/mcp/logout", { name: server.name }) },
-        ]
-      : []),
-    danger("删除", () => void remove(server)),
-  ];
+  const signedIn = server.auth === "oauth" && enabled && !!server.authorized;
+  const reload = lucideButton(RotateCw, "重新读取工具", () => void loadTools(server.name));
+  reload.disabled = !!tools.get(server.name)?.loading;
+  const expand = lucideButton(open ? ChevronUp : ChevronDown, open ? "收起工具" : "查看工具", () => flip(server));
+  expand.setAttribute("aria-expanded", String(open));
+  const drop = lucideButton(Trash2, "删除", () => void remove(server));
+  drop.classList.add("danger");
+  // 偶尔出现的按钮放在左边，编辑和删除在各行对齐。
+  const actions = h(
+    "span",
+    { class: "set-mcp-actions" },
+    open && reload,
+    canList(server) && expand,
+    signedIn && lucideButton(LogIn, "重新登录", () => void login(server)),
+    signedIn && lucideButton(LogOut, "退出登录", () => void logout(server)),
+    lucideButton(Pencil, "编辑", () => openMcpForm(server)),
+    drop,
+  );
   const head = row({
     icon: glyph(transportIcon[server.transport], pending ? "warn" : enabled ? "on" : ""),
     title: server.name,
@@ -203,12 +214,14 @@ function serverRow(server: McpView): HTMLElement {
       chip(transportShort[server.transport]),
       server.proxied && h("span", { class: "set-safe", title: "经 Cagemate 代理，密钥只保存在本机" }, lucide(ShieldCheck)),
       enabled && server.auth === "oauth" && chip(server.authorized ? "已登录" : "待登录", server.authorized ? "on" : "warn"),
-      canList(server) && h("span", { class: "set-caret" }, lucide(open ? ChevronDown : ChevronRight)),
+      // 其他行的展开按钮在右侧。
+      pending && canList(server) && h("span", { class: "set-caret" }, lucide(open ? ChevronDown : ChevronRight)),
     ],
     desc: h(
       "div",
       { class: "set-mcp-meta" },
-      h("div", { class: "set-desc clip mono", textContent: target, title: target }),
+      // 已确认的服务在编辑里查看地址和命令。
+      pending && h("div", { class: "set-desc clip mono", textContent: target, title: target }),
       pending && server.source === "agent" && h("div", { class: "set-desc clip", textContent: `由会话里的 Agent 添加${server.project ? ` · ${shortPath(server.project)}` : ""}` }),
       targetTags(server),
     ),
@@ -216,13 +229,12 @@ function serverRow(server: McpView): HTMLElement {
       ? [button("删除", () => void remove(server), { small: true }), button("启用", () => void enable(server), { small: true, primary: true })]
       : [
           needsLogin(server) && button("登录", () => void login(server), { small: true, primary: true }),
-          moreButton(items),
+          actions,
           toggle(`启用 ${server.name}`, enabled, (next) => (next ? enable(server) : change("/mcp/toggle", { name: server.name, enabled: false }))),
         ],
     class: ["set-mcp-row", canList(server) && "clickable", !enabled && !pending && "off"].filter(Boolean).join(" "),
   });
   head.onclick = () => flip(server);
-  withContextMenu(head, items);
   return h("div", { class: "set-mcp" }, head, open && toolPanel(server));
 }
 

@@ -324,6 +324,8 @@ export function openPlan(entries: ChatEntry[]): OpenPlan | undefined {
       continue;
     }
     if (item.type === "assistant") replied = true;
+    // 重启后自动继续的部分和被中断的那一轮算在一起。
+    if (item.type === "notice" && item.resumed) continue;
     // 这一轮出错或被停止，回复多半不完整。
     if (item.type === "notice" && !item.compact && !fallback) broken = true;
     if (!begins(item)) continue;

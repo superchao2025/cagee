@@ -20,7 +20,6 @@ import {
 } from "../core/projectGroups";
 import {
   ACTION_TITLE,
-  followUpInput,
   GENERAL_AGENT_DIR,
   GIT_TASKS,
   isDeployAction,
@@ -29,12 +28,13 @@ import {
   sessionTitle,
   type DeployTarget,
   type QuickAction,
+  type QuickTask,
 } from "../core/quickActions";
 import type { SessionCli } from "../core/sessions";
 import type { TerminalInfo } from "../main/terminals";
 import { askConfirm, askText, dialog, dropdown, h, toast } from "./dom";
 import { tabId } from "../core/workspaceTabs";
-import { adoptConvertedTabs, keepConvertedTabs, persistWorkspace, revealTab, revealTerminal, scopeOf, workspace } from "./workspaceState";
+import { addTab, adoptConvertedTabs, chatActivity, keepConvertedTabs, persistWorkspace, revealTab, revealTerminal, scopeOf, workspace } from "./workspaceState";
 
 /** login 是账号登录：只显示虚拟机浏览器，登录终端在后台。 */
 export type View = "home" | "workspace" | "login" | "browser" | "network" | "vm" | "settings";
@@ -135,7 +135,7 @@ export const chatOnly = (): boolean => state.status?.config.sessionTypes === "ch
 
 type StoredRecord = Status["sessions"][number];
 
-/** 内置任务依赖终端里的参数和权限，不转换。 */
+/** 以前在终端里开的内置任务不转换。 */
 export const canConvert = (record: StoredRecord | undefined): record is StoredRecord => !!record && !record.action && !record.mcpInstall;
 
 export const convertibleSessions = (): StoredRecord[] => state.status?.sessions.filter((item) => item.open !== false && canConvert(item)) ?? [];
@@ -299,11 +299,10 @@ function requireOpen(agent: Agent): boolean {
   return true;
 }
 
-async function openTerminal(request: Omit<TerminalRequest, "cols" | "rows">, focus = true): Promise<string | undefined> {
+async function openTerminal(request: Omit<TerminalRequest, "cols" | "rows">): Promise<string | undefined> {
   try {
     const id = await window.cagemate.terminals.open({ ...request, cols: 120, rows: 32 });
-    // 快捷任务默认不抢当前画面。
-    if (focus) revealOpened(id, request);
+    revealOpened(id, request);
     return id;
   } catch (err) {
     toast((err as Error).message);
@@ -313,7 +312,7 @@ async function openTerminal(request: Omit<TerminalRequest, "cols" | "rows">, foc
 
 /** 切到刚打开的终端；它可能还没出现在终端列表里。 */
 function revealOpened(id: string, request: Omit<TerminalRequest, "cols" | "rows">): void {
-  const scope = request.cwd ? scopeOf(request.cwd, !!request.mcpInstall) : undefined;
+  const scope = request.cwd ? scopeOf(request.cwd) : undefined;
   if (request.kind === "login" || !scope) {
     show("login", { terminalId: id, split: false });
     return;
@@ -376,7 +375,7 @@ export function resumeEndedSession(info: TerminalInfo): void {
     .catch((err: Error) => toast(err.message));
 }
 
-/** 设置页用 Agent 方式添加 MCP：在通用 Agent 里开内置会话，按用户粘贴的说明安装。 */
+/** 设置页用 Agent 方式添加 MCP：在通用 Agent 里开内置任务对话，按用户粘贴的说明安装。 */
 export function startMcpInstall(text: string): void {
   const status = state.status;
   if (!status) {
@@ -391,13 +390,15 @@ export function startMcpInstall(text: string): void {
     return;
   }
   if (!requireOpen(agent)) return;
-  void openTerminal({
-    kind: "session",
-    agent,
-    cli: cliOf(agent),
-    cwd: GENERAL_AGENT_DIR,
-    mcpInstall: text,
-  });
+  void (async () => {
+    try {
+      const chainId = await window.cagemate.chats.send({ agent, cli: cliOf(agent), cwd: GENERAL_AGENT_DIR, text: "", task: { mcpInstall: text } });
+      await refresh();
+      revealChat(GENERAL_AGENT_DIR, chainId);
+    } catch (err) {
+      toast((err as Error).message);
+    }
+  })();
 }
 
 export function openSession(agent: Agent, cwd: string, resume?: string, from?: string, _cli?: SessionCli): void {
@@ -420,9 +421,6 @@ export function openSession(agent: Agent, cwd: string, resume?: string, from?: s
 }
 
 const launching = new Set<string>();
-/** 上次把指令发给某个快捷会话的时间；CLI 启动中还不显示忙碌，短时间内不重复发。 */
-const actionSentAt = new Map<string, number>();
-const RESEND_AFTER_MS = 20_000;
 
 export const hasLogin = (agent: Agent): boolean => !!state.status?.accounts.some((item) => item.agent === agent && item.loggedIn);
 
@@ -454,36 +452,69 @@ const actionOf = (info: TerminalInfo): QuickAction | undefined =>
 
 const isWorking = (info: TerminalInfo): boolean => !!(info.busy || info.limit || info.limitWait);
 
-/** 项目里正在改动仓库的快捷会话；有的话不能再切分支、更新或发起另一个 Git 任务。 */
-export function gitWorking(cwd: string): TerminalInfo | undefined {
-  return state.terminals.find((t) => {
+/** 项目里开着的快捷任务对话，最近用过的在前。 */
+function taskChats(cwd: string): { chainId: string; action: QuickAction; agent: Agent }[] {
+  const chains = new Map<string, StoredRecord>();
+  for (const item of state.status?.chatSessions ?? []) {
+    if (item.open === false || item.cwd !== cwd || !item.action) continue;
+    const chainId = item.chainId || item.id;
+    const known = chains.get(chainId);
+    if (!known || item.updatedAt > known.updatedAt) chains.set(chainId, item);
+  }
+  return [...chains].sort(([, x], [, y]) => y.updatedAt - x.updatedAt).map(([chainId, item]) => ({ chainId, action: item.action!, agent: item.agent }));
+}
+
+const chatWorking = (chainId: string): boolean => {
+  const status = chatActivity.get(chainId);
+  return !!(status?.busy || status?.waiting);
+};
+
+function revealChat(cwd: string, chainId: string): void {
+  const scope = scopeOf(cwd);
+  if (!scope) return;
+  revealTab(scope, tabId("chat", chainId));
+  show("workspace", { terminalId: "", split: false });
+}
+
+/** 项目里正在改动仓库的快捷任务；有的话不能再切分支、更新或发起另一个 Git 任务。 */
+export function gitWorking(cwd: string): { action: QuickAction; open: () => void } | undefined {
+  const chat = taskChats(cwd).find((item) => GIT_TASKS.includes(quickTaskOf(item.action)) && chatWorking(item.chainId));
+  if (chat) return { action: chat.action, open: () => revealChat(cwd, chat.chainId) };
+  // 以前在终端里开的任务可能还在跑。
+  for (const t of state.terminals) {
     const action = actionOf(t);
-    return t.kind === "session" && t.running && t.cwd === cwd && !!action && GIT_TASKS.includes(quickTaskOf(action)) && isWorking(t);
-  });
+    if (t.kind === "session" && t.running && t.cwd === cwd && action && GIT_TASKS.includes(quickTaskOf(action)) && isWorking(t)) {
+      return { action, open: () => focusTerminal(t) };
+    }
+  }
+  return undefined;
+}
+
+/** 正在执行的同类任务，包括以前在终端里开的。 */
+function taskWorking(task: QuickTask, cwd: string): boolean {
+  return (
+    taskChats(cwd).some((item) => quickTaskOf(item.action) === task && chatWorking(item.chainId)) ||
+    state.terminals.some((t) => {
+      const previous = actionOf(t);
+      return t.kind === "session" && t.running && t.cwd === cwd && !!previous && quickTaskOf(previous) === task && isWorking(t);
+    })
+  );
+}
+
+/** 可以接着用的对话：部署总是接着上一次的，其他任务只在标签开着或工具还在运行时复用。设置里换过工具后不再复用。 */
+function reusableChat(task: QuickTask, cwd: string, agent: Agent): string | undefined {
+  const order = workspace.tabs[scopeOf(cwd) ?? ""]?.order ?? [];
+  return taskChats(cwd).find(
+    (item) =>
+      quickTaskOf(item.action) === task &&
+      item.agent === agent &&
+      (task === "deploy" || chatActivity.has(item.chainId) || order.includes(tabId("chat", item.chainId))),
+  )?.chainId;
 }
 
 /**
- * 把部署续接到这个项目已结束的部署会话里；没有可续接的返回 false。
- * 列表里已结束的旧终端先移掉，避免同一个会话出现两行。
- */
-async function resumeDeploy(action: QuickAction, cwd: string, agent: Agent, key: string, target?: DeployTarget): Promise<boolean> {
-  const record = state.status?.sessions
-    .filter((item) => item.open !== false && item.cwd === cwd && item.agent === agent && isDeployAction(item.action))
-    .sort((a, b) => b.updatedAt - a.updatedAt)[0];
-  if (!record) return false;
-  const previous = state.terminals.filter((item) => item.kind === "session" && item.sessionId === record.id);
-  const viewing = state.view === "workspace" && previous.some((item) => item.id === state.terminalId);
-  for (const info of previous) window.cagemate.terminals.release(info.id);
-  actionSentAt.set(key, Date.now());
-  const id = await openTerminal({ kind: "session", agent, cli: record.cli, cwd, resume: record.id, action, target }, false);
-  // 本来就在看这个部署会话时，接到新终端上，避免画面落空。
-  if (viewing && id) revealOpened(id, { kind: "session", agent, cwd, resume: record.id });
-  return true;
-}
-
-/**
- * 项目快捷按钮：已有运行中的同类会话就复用，空闲的再发一次指令；否则新开一个。
- * 不切换当前画面。各部署目标算同一类，一个项目的部署都在一个会话里，部署中不能再发起。
+ * 项目快捷按钮：在 Cagemate 对话里执行，工具和模型按设置。有可复用的同类对话就再发一次指令，否则新开一个。
+ * 不切换当前画面。各部署目标算同一类，一个项目的部署都在一个对话里，部署中不能再发起。
  */
 export async function runAction(action: QuickAction, cwd: string, choose?: ChooseDeploy): Promise<void> {
   if ((isDeployAction(action) || action === "push") && state.status && !state.status.config.hostBridge.hostBuild) {
@@ -497,49 +528,16 @@ export async function runAction(action: QuickAction, cwd: string, choose?: Choos
   }
   const task = quickTaskOf(action);
   const key = `${task}\n${cwd}`;
+  const blocked = (): boolean => {
+    const other = GIT_TASKS.includes(task) ? gitWorking(cwd) : undefined;
+    if (other && quickTaskOf(other.action) !== task) toast(`“${sessionTitle(other.action)}”的会话还在进行中，完成后再操作`);
+    else if (taskWorking(task, cwd)) toast(task === "deploy" ? "正在部署，完成后才能重新部署" : `“${sessionTitle(action)}”的会话还在进行中`);
+    else return launching.has(key);
+    return true;
+  };
+  if (blocked()) return;
   // 工具和模型只按设置执行；设置页只能选可用的工具。
   const { agent } = state.status.config.quickTasks;
-  const other = GIT_TASKS.includes(task) ? gitWorking(cwd) : undefined;
-  if (other && quickTaskOf(actionOf(other)!) !== task) {
-    toast(`“${sessionTitle(actionOf(other)!)}”的会话还在进行中，完成后再操作`);
-    return;
-  }
-  const active = state.terminals.filter((t) => {
-    const previous = actionOf(t);
-    return t.kind === "session" && t.running && t.cwd === cwd && !!previous && quickTaskOf(previous) === task;
-  });
-  const working = active.find(isWorking);
-  // 设置里换过工具后，空闲的旧会话不再复用。
-  const running = working ?? active.find((t) => t.agent === agent);
-  if (running) {
-    if (working || Date.now() - (actionSentAt.get(key) ?? 0) < RESEND_AFTER_MS) {
-      toast(task === "deploy" ? "正在部署，完成后才能重新部署" : `“${sessionTitle(action)}”的会话还在进行中`);
-      return;
-    }
-    const confirmed = await confirmAction(action, cwd, true, choose);
-    if (!confirmed) return;
-    // 确认框开着时会话可能已经忙起来了。
-    if (state.terminals.some((t) => t.id === running.id && isWorking(t))) {
-      toast("会话正在执行，完成后再操作");
-      return;
-    }
-    actionSentAt.set(key, Date.now());
-    const { config } = state.status;
-    const env = config.k8sEnvs.find((item) => item.id === confirmed.target?.envId);
-    const options = {
-      prompts: config.quickPrompts,
-      target: env && { env, profile: confirmed.target?.profile ?? "" },
-      devices: confirmed.target?.devices,
-      serials: confirmed.target?.serials,
-      app: confirmed.target?.app,
-    };
-    window.cagemate.terminals.input(running.id, followUpInput(confirmed.action, config.hostBridge.hostBuild, options));
-    // 文本和回车分开发送，避免被当成粘贴。
-    await new Promise((resolve) => setTimeout(resolve, 200));
-    window.cagemate.terminals.input(running.id, "\r");
-    return;
-  }
-  if (launching.has(key)) return;
   // 设置会自动指向有账号的工具，走到这里说明一个可用账号都没有。
   if (!hasLogin(agent)) {
     toast("快捷任务需要至少一个已登录的工具账号，请先添加并登录");
@@ -547,18 +545,34 @@ export async function runAction(action: QuickAction, cwd: string, choose?: Choos
     return;
   }
   if (!requireOpen(agent)) return;
-  const confirmed = await confirmAction(action, cwd, false, choose);
+  const confirmed = await confirmAction(action, cwd, !!reusableChat(task, cwd, agent), choose);
   if (!confirmed) return;
-  const { target } = confirmed;
   // 确认框被别的对话框顶掉时不会返回结果，所以到这里才占位。
-  if (launching.has(key)) return;
+  if (blocked()) return;
   launching.add(key);
   try {
-    if (task === "deploy" && (await resumeDeploy(confirmed.action, cwd, agent, key, target))) return;
-    actionSentAt.set(key, Date.now());
-    await openTerminal({ kind: "session", agent, cli: cliOf(agent), cwd, action: confirmed.action, target }, false);
+    const chainId = await window.cagemate.chats.send({
+      chainId: reusableChat(task, cwd, agent),
+      agent,
+      cli: cliOf(agent),
+      cwd,
+      text: "",
+      task: { action: confirmed.action, target: confirmed.target },
+    });
+    // 标签要等对话记录到了才留得住。
+    const order = ++requested;
+    const status = await window.cagemate.api<Status>("GET", "/status").catch(() => undefined);
+    if (status && order > applied) {
+      applied = order;
+      state.status = status;
+    }
+    const scope = scopeOf(cwd);
+    if (scope) addTab(scope, tabId("chat", chainId));
+  } catch (err) {
+    toast((err as Error).message);
   } finally {
     launching.delete(key);
+    await refresh();
   }
 }
 

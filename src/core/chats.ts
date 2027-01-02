@@ -49,8 +49,8 @@ export interface ChatPlanEntry {
 }
 
 export type ChatBody =
-  /** planning：这一轮是在 Plan 模式下进行的；executed：由 Grok 自己发起的执行计划，它的会话里没有这条消息。 */
-  | { type: "user"; text: string; images?: ChatImage[]; files?: ChatFile[]; planning?: boolean; executed?: boolean }
+  /** planning：这一轮是在 Plan 模式下进行的；executed：由 Grok 自己发起的执行计划，它的会话里没有这条消息；task：内置任务自动发出的指令，值是这次操作的名称。 */
+  | { type: "user"; text: string; images?: ChatImage[]; files?: ChatFile[]; planning?: boolean; executed?: boolean; task?: string }
   | { type: "assistant" | "thought"; text: string; messageId?: string }
   | {
       type: "tool";
@@ -85,8 +85,8 @@ export type ChatBody =
   | { type: "plan"; entries: ChatPlanEntry[] }
   /** 一轮结束后本轮改动过的文件。 */
   | { type: "changes"; files: ChatChange[] }
-  /** takeover：换工具后自动接手的那一轮；compact：压缩上下文的那一轮。 */
-  | { type: "notice"; tone: "info" | "error"; text: string; takeover?: boolean; compact?: boolean };
+  /** takeover：换工具后自动接手的那一轮；resumed：和 takeover 一起出现，是应用重启后自动继续的那一轮；compact：压缩上下文的那一轮；resetAt：额度用完后预计恢复的时间。 */
+  | { type: "notice"; tone: "info" | "error"; text: string; takeover?: boolean; resumed?: boolean; compact?: boolean; resetAt?: number };
 
 export interface ChatSubagent {
   /** 子代理自己的 ACP 会话；Claude 不分会话。 */

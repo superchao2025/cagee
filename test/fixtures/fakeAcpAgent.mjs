@@ -116,8 +116,30 @@ async function replay(sessionId, client) {
   }
 }
 const any = (params) => params;
+// --grok-info：像 Grok 那样不推送用量，只在查询时给出；压缩后到下一次回复前仍报旧数。
+const grokInfo = process.argv.includes("--grok-info");
+let grokUsed = 0;
 
-agent({ name: "fake" })
+async function grokTurn(text, sessionId, client) {
+  const notify = (update, id = sessionId) => client.notify("_x.ai/session_notification", { sessionId: id, update });
+  await client.notify(methods.client.session.update, { sessionId, update: { sessionUpdate: "available_commands_update", availableCommands: [{ name: "compact", description: "" }] } });
+  if (text === "/compact") {
+    await notify({ sessionUpdate: "auto_compact_started", tokens_used: grokUsed, no_estimate: true });
+    await notify({ sessionUpdate: "auto_compact_completed", tokens_before: grokUsed, tokens_after: grokUsed });
+  } else {
+    grokUsed = text.includes("接着") ? 30 : 60;
+    await notify({ sessionUpdate: "response_completed", usage: { input_tokens: 0 } });
+    if (text.includes("等待一下")) await new Promise((resolve) => (waiting = resolve));
+    if (!text.includes("接着")) grokUsed = 80;
+    await chunk(sessionId, client, "好");
+  }
+  await notify({ sessionUpdate: "turn_completed" });
+  return { stopReason: "end_turn" };
+}
+
+const server = agent({ name: "fake" });
+if (grokInfo) server.onRequest("_x.ai/session/info", any, ({ params }) => ({ result: { sessionId: params.sessionId, context: { used: grokUsed, total: config.model === "b" ? 200 : 100 } } }));
+server
   .onRequest("session/fork", any, ({ params }) => {
     if (process.argv.includes("--no-fork")) throw new Error("fork refused");
     const id = newId();
@@ -158,6 +180,7 @@ agent({ name: "fake" })
   })
   .onRequest(methods.agent.session.load, async ({ params, client }) => {
     if (params.sessionId === "missing") throw new Error("not found");
+    grokUsed = 80;
     permission = permissionOf(params._meta?.yoloMode, params._meta?.autoMode);
     if (store) await replay(params.sessionId, client);
     else await chunk(params.sessionId, client, "重放的旧内容");
@@ -172,6 +195,11 @@ agent({ name: "fake" })
     const text = params.prompt.map((block) => (block.type === "text" ? block.text : `[${block.type}]`)).join("\n");
     const send = (update) => client.notify(methods.client.session.update, { sessionId, update });
     remember(sessionId, params.prompt);
+    if (grokInfo) return grokTurn(text, sessionId, client);
+    if (text.includes("上一轮任务因为应用退出被中断了")) {
+      await chunk(sessionId, client, "继续做完");
+      return { stopReason: "end_turn" };
+    }
     if (text === "/compact" || text === "/compress") {
       await send({ sessionUpdate: "tool_call", toolCallId: "c1", title: "Compact conversation", kind: "think", status: "in_progress" });
       if (process.argv.includes("--compact-fails")) {

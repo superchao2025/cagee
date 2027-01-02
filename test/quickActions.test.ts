@@ -261,6 +261,31 @@ describe("快捷操作会话", () => {
     expect(argsOf(resumed)).toEqual([...flags, "--resume", run.sessionId]);
   });
 
+  it("在对话里执行内置任务：给出指令和模型，对话记为内置任务", async () => {
+    expect(daemon.prepareChatTask({ agent: "claude", action: "commit" })).toEqual({ label: "提交代码", prompt: actionPrompt("commit", false), model: "haiku" });
+    expect(daemon.prepareChatTask({ agent: "codex", action: "start" }).model).toBe("gpt-6-luna");
+    expect(() => daemon.prepareChatTask({ agent: "claude", action: "deploy-ios" })).toThrow(/在 Mac 上编译和安装/);
+    expect(() => daemon.prepareChatTask({ agent: "claude" })).toThrow(/快捷操作无效/);
+
+    const run = await daemon.startChat({ agent: "claude", cwd: workspace, action: "commit" });
+    expect(run.builtin).toEqual({ model: "haiku" });
+    expect(run.remoteCommand).toContain("'GIT_AUTHOR_NAME=Tester'");
+    expect(daemon.sessions.get(run.sessionId)).toMatchObject({ ui: "chat", action: "commit", title: "提交和推送", titleLocked: true });
+    daemon.updateChatSession(run.sessionId, { title: "别的" });
+    expect(daemon.sessions.get(run.sessionId)?.title).toBe("提交和推送");
+    expect(daemon.prepareChatTask({ agent: "claude", action: "push", chainId: run.chainId }).label).toBe("提交并推送");
+    expect(() => daemon.prepareChatTask({ agent: "claude", action: "start", chainId: run.chainId })).toThrow();
+    expect((await daemon.startChat({ agent: "claude", cwd: workspace, chainId: run.chainId })).remoteCommand).toContain("'GIT_AUTHOR_NAME=Tester'");
+
+    daemon.config.hostBridge.hostBuild = true;
+    expect(daemon.prepareChatTask({ agent: "claude", action: "deploy-mac", target: { devices: ["deploy-mac", "deploy-ios"], app: "web" } }).label).toBe("部署到 Mac、部署到 iOS 真机 · web");
+
+    expect(daemon.prepareChatTask({ agent: "claude", mcpInstall: "装一个" }).prompt).toContain("装一个");
+    const mcp = await daemon.startChat({ agent: "claude", cwd: "", mcpInstall: true });
+    expect(daemon.sessions.get(mcp.sessionId)).toMatchObject({ ui: "chat", mcpInstall: true, title: "添加 MCP 服务", cwd: "/Users/cagee-agent" });
+    expect((await daemon.startChat({ agent: "claude", cwd: workspace })).builtin).toBeUndefined();
+  });
+
   it("没开启在 Mac 上编译时拒绝部署", async () => {
     await expect(daemon.startSession({ agent: "claude", cwd: workspace, args: [], action: "deploy-ios" })).rejects.toThrow(/在 Mac 上编译和安装/);
     expect(daemon.sessions.list()).toEqual([]);

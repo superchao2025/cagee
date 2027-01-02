@@ -379,18 +379,9 @@ function fileImage(file: LocatedFile): Promise<string | null> {
   return src;
 }
 
-/** 图片加载完撑开时，原本停在底部的对话仍停在底部。 */
-function keepBottom(img: HTMLImageElement): void {
-  img.addEventListener("load", () => {
-    const scroll = img.closest<HTMLElement>(".chat-scroll");
-    if (scroll && scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight - img.offsetHeight < 80) scroll.scrollTop = scroll.scrollHeight;
-  });
-}
-
 /** 对话里的一张图片，点开大图；读不到时换成 fallback。 */
 export function chatImage(target: LinkTarget, base: string, alt: string, fallback?: () => HTMLElement): HTMLElement {
   const img = h("img", { class: "chat-picture", alt: alt || "图片", title: alt || "点击放大", hidden: true });
-  keepBottom(img);
   const missing = () => img.replaceWith(fallback ? fallback() : h("span", { class: "chat-picture-missing", textContent: `[图片${alt && alt !== "图片" ? `：${alt}` : ""}]` }));
   img.onerror = missing;
   const fill = (src: string | null, subject?: Subject) => {

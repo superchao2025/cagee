@@ -16,6 +16,8 @@ export function rewindSupport(origin: ChatOrigin): "fork" | "rewind" | undefined
 
 export const HANDOFF_MARK = "[Cagemate 交接]";
 export const HANDOFF_END = "接下来是用户的新消息。";
+/** 应用重启后替用户请工具接着做的提示词开头。 */
+export const RESUME_MARK = "[Cagemate 续接]";
 export const FILES_MARK = "用户附带的文件，请按路径读取：";
 
 export const sameTool = (a: ChatOrigin, b: ChatOrigin): boolean =>
@@ -200,7 +202,7 @@ interface ParsedTurn {
 function parse(turn: NativeTurn): ParsedTurn {
   let rest = turn.text.trim();
   const handoff = rest.startsWith(HANDOFF_MARK);
-  let takeover = rest.startsWith("[cage-handoff]");
+  let takeover = rest.startsWith("[cage-handoff]") || rest.startsWith(RESUME_MARK);
   if (takeover) rest = "";
   if (handoff) {
     const at = rest.lastIndexOf(HANDOFF_END);
@@ -284,6 +286,15 @@ export interface RewindPlan {
   empty: boolean;
   /** 本地历史从这里到被修改的消息之间的内容，要随新消息交接给工具。 */
   from: number;
+}
+
+/** 工具自己的会话里有没有第 seq 条开始的这一轮或它之后的续接。 */
+export function holdsTurn(items: ChatItem[], seq: number, history: NativeHistory): boolean {
+  const target = items[seq];
+  if (!target || !history.turns.length) return false;
+  const local = localTurns(items, target).slice(-ALIGN_LIMIT);
+  const pairs = align(local, history.turns.slice(-ALIGN_LIMIT).map(parse));
+  return local.some((turn, index) => turn.seq >= seq && pairs.has(index));
 }
 
 const LOST = "在工具的会话记录里找不到这条消息，无法从这里修改";

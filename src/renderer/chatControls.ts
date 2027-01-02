@@ -26,6 +26,8 @@ export interface ContextControl {
   compacting: boolean;
   /** 现在不能压缩的原因。 */
   blocked?: string;
+  /** 没有用量时的说明。 */
+  unknown?: string;
 }
 
 export interface Controls {
@@ -105,7 +107,7 @@ function contextPanel(context: ContextControl): HTMLElement[] {
     ? "当前工具不支持手动压缩，上下文快满时会自动处理。"
     : context.compacting
       ? "正在压缩上下文…"
-      : (context.blocked ?? "把之前的对话压缩成摘要，腾出空间。页面上的记录会保留，但工具可能记不清较早的细节。");
+      : `${!usage && context.unknown ? context.unknown : ""}${context.blocked ?? "把之前的对话压缩成摘要，腾出空间。页面上的记录会保留，但工具可能记不清较早的细节。"}`;
   return [
     head,
     ...(usage ? [h("div", { class: "chat-context-bar" }, fill)] : []),
@@ -155,7 +157,7 @@ function quotaPanel(account: Account): HTMLElement[] {
       const reset = resetLabel(window.resetsAt);
       return h(
         "div",
-        { class: "chat-quota-row" },
+        { class: window.name === "auto" || window.name === "api" ? "chat-quota-row wide" : "chat-quota-row" },
         ring(left, leftTone(left)),
         h("span", { textContent: windowLabel[window.name] ?? window.name }),
         h("span", { textContent: `剩余 ${Math.round(left)}%` }),

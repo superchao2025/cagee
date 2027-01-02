@@ -11,9 +11,10 @@ import type { SessionCli, SessionRecord } from "../core/sessions";
 import type { ChatAttachment } from "../main/chatFiles";
 import type { ChatSetup } from "../main/chatOptions";
 import type { ChatActivity, ChatEvent, ChatLive, ChatOption, ChatPermission, ChatQueue } from "../main/chats";
-import { activityView, busyIcon, steady, type ActivityContext } from "./chatActivity";
+import { activityView, busyIcon, type ActivityContext } from "./chatActivity";
 import { contextMeter, quotaMeter, settingsButton, syncControls, type ContextControl, type Setting } from "./chatControls";
 import { editAttachments, editable, editorView, paintEditor, type ChatEdit } from "./chatEditor";
+import { followBottom, type Follower } from "./chatFollow";
 import { previewFiles, zoomable, zoomImage } from "./chatImages";
 import { imageSource, itemShell, outputBlock, renderItem, toolParts, type ChatDiff } from "./chatItems";
 import { attachmentMenu, openFile, previewAttachment, setLinkContext } from "./chatLinks";
@@ -25,7 +26,7 @@ import { $, askText, dropdown, h, keyed, toast } from "./dom";
 import { lucide, lucideButton } from "./lucideIcon";
 import { agentInstalled, agentName, changed, isOpen, post, refresh, sessionKinds, show, state, toolName } from "./store";
 import { bytes } from "./vmPage";
-import { CHAT_DRAFT, closeTab, renameChatDraft, revealTab, scopeOf } from "./workspaceState";
+import { CHAT_DRAFT, chatActivity as activity, closeTab, renameChatDraft, revealTab, scopeOf } from "./workspaceState";
 import { tabId } from "../core/workspaceTabs";
 
 interface Kind {
@@ -68,7 +69,6 @@ const preparing: { key: string; name: string }[] = [];
 let sending = false;
 const chosen = new Map<string, Kind>();
 const drafts = new Map<string, { text: string; attachments: ChatAttachment[] }>();
-const activity = new Map<string, ChatActivity>();
 const queues = new Map<string, ChatQueue>();
 const limited = new Map<string, { agent: Agent; accountId: string }>();
 /** 已画好的块；parts 是画它用到的数据。 */
@@ -79,6 +79,7 @@ let ticker: number | undefined;
 
 interface Frame {
   scroll: HTMLElement;
+  follower: Follower;
   messages: HTMLElement;
   /** 消息末尾的提问表单和执行入口。 */
   asks: HTMLElement;
@@ -141,10 +142,6 @@ function currentKind(): Kind | undefined {
 
 // ---- 消息 ----
 
-function nearBottom(node: HTMLElement): boolean {
-  return node.scrollHeight - node.scrollTop - node.clientHeight < 80;
-}
-
 /** seq 这一轮里改过的内容，给末尾的改动清单展开用。 */
 function turnDiffs(seq: number): ChatDiff[] {
   const found: ChatDiff[] = [];
@@ -173,7 +170,6 @@ function blockView(block: Exclude<ChatView, { type: "item" }>, active: boolean, 
 /** 按当前条目和回合状态更新消息区，数据没变的块保留原节点。 */
 function sync(): void {
   if (!frame) return;
-  const stick = nearBottom(frame.scroll);
   const cwd = current()?.cwd ?? draftCwd;
   const entries = [...items].sort(([a], [b]) => a - b).map(([seq, item]) => ({ seq, item }));
   const grouped = chatBlocks(entries);
@@ -201,7 +197,7 @@ function sync(): void {
     const active = block.type === "activity" && turnLive && (block === blocks.at(-1) || block.entries.some((entry) => isRunning(entry.item)));
     const parts: unknown[] = [cwd, speaker, turnLive, active];
     const editing = block.type === "item" && edit?.seq === block.seq ? edit : undefined;
-    const mayEdit = canEdit && !editing && block.type === "item" && block.item.type === "user" && !block.item.executed && !!rewindSupport(block.item);
+    const mayEdit = canEdit && !editing && block.type === "item" && block.item.type === "user" && !block.item.executed && !block.item.task && !!rewindSupport(block.item);
     if (editing) parts.push(editing);
     else if (block.type !== "activity") parts.push(block.item, mayEdit);
     if (block.type === "workflow") parts.push(!!block.continued);
@@ -232,7 +228,7 @@ function sync(): void {
         node = itemShell(editing.original, before, editing.view.root);
       } else if (block.type === "item") {
         node = renderItem(block.item, cwd, before, block.item.type === "changes" ? turnDiffs(block.seq) : []);
-        if (block.item.type === "user" && block.item.files?.length) previewFiles(node, selected, frame.scroll);
+        if (block.item.type === "user" && block.item.files?.length) previewFiles(node, selected);
         if (mayEdit) editable(node as HTMLElement, () => openEdit(block.seq));
       }
       else node = itemShell(item, before, blockView(block, active, context));
@@ -279,7 +275,7 @@ function sync(): void {
   }
   if (edit) refreshEditor(edit);
   renderAsks(frame.asks, cwd);
-  if (stick) frame.scroll.scrollTop = frame.scroll.scrollHeight;
+  frame.follower.follow();
 }
 
 function paintAll(): void {
@@ -287,7 +283,7 @@ function paintAll(): void {
   views.clear();
   frame.messages.replaceChildren();
   sync();
-  frame.scroll.scrollTop = frame.scroll.scrollHeight;
+  frame.follower.pin();
 }
 
 // ---- 操作 ----
@@ -450,7 +446,7 @@ async function executePlan(target: { seq: number; at: number }): Promise<void> {
     await window.cagemate.chats.send({ chainId: conversation.chainId, agent: kind.agent, cli: kind.cli, cwd: conversation.cwd, text: "", execute: target });
     chosen.delete(key);
     limited.delete(conversation.chainId);
-    if (frame && shownKey === key) frame.scroll.scrollTop = frame.scroll.scrollHeight;
+    if (frame && shownKey === key) frame.follower.pin();
     await refresh();
   } catch (err) {
     toast((err as Error).message);
@@ -689,7 +685,8 @@ function contextControl(kind: Kind | undefined, view: ChatLive | null, busy: boo
   if (!known && !command) return undefined;
   const previous = lastUsed();
   const blocked = busy || sending ? "回复结束后可以压缩。" : !view && previous && kindKey(previous) !== kindKey(kind) ? "先发一条消息让这个工具接手，再压缩。" : undefined;
-  return { usage: known, compact: command ? () => void compactContext(kind) : undefined, compacting: !!view?.compacting, blocked };
+  const unknown = kind.cli === "grok" ? (busy ? "Grok 开始回复后会显示用量。" : "发一条消息后会更新用量。") : undefined;
+  return { usage: known, compact: command ? () => void compactContext(kind) : undefined, compacting: !!view?.compacting, blocked, unknown };
 }
 
 export async function renameConversation(chainId: string, title: string): Promise<void> {
@@ -998,7 +995,7 @@ function build(): Frame {
     if ((event.target as Element).closest(".task-panel")) openLink(event);
   });
   root.replaceChildren(scroll, banner, permissions, composer);
-  return { scroll, messages, asks, pending, banner, permissions, queue, tasks, slash, images, input, toolbar };
+  return { scroll, follower: followBottom(scroll), messages, asks, pending, banner, permissions, queue, tasks, slash, images, input, toolbar };
 }
 
 /** 带名称的下拉：名称说明这一项管什么，悬停看解释。 */
@@ -1291,7 +1288,7 @@ async function switchAccount(agent: Agent, accountId: string): Promise<void> {
     const last = [...items.entries()]
       .sort((a, b) => b[0] - a[0])
       .map(([, item]) => item)
-      .find(startsTurn);
+      .find((item) => startsTurn(item) && !(item.type === "notice" && item.resumed));
     // 失败的是自动接手时用新账号重来；是用户的消息时放回输入框，确认后重新发送。
     if (last?.type === "notice" && last.compact) await compactContext(kindOf(last));
     else if (last?.type === "notice") await takeOver(kindOf(last));
@@ -1326,7 +1323,7 @@ function redraw(): void {
     if (live && live.status !== "ready" && !live.permissions.length) {
       const replying = live.status !== "starting" && !live.compacting;
       const text = live.status === "starting" ? `正在启动 ${toolName(live.agent, live.cli)}` : live.compacting ? "正在压缩上下文" : "正在回复";
-      return [steady(h("span", { class: replying ? "chat-waiting replying" : "chat-waiting" }, busyIcon(), h("span", { class: "chat-label running", textContent: text })))];
+      return [h("span", { class: replying ? "chat-waiting replying" : "chat-waiting" }, busyIcon(), h("span", { class: "chat-label running", textContent: text }))];
     }
     if (loading) return [h("span", { textContent: "载入中…" })];
     if (!items.size) return [h("span", { textContent: "Agent 在虚拟机里运行，读写文件和执行命令都在隔离环境中。" })];

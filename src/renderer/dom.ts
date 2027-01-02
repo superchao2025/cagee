@@ -371,3 +371,30 @@ export function keyed(node: HTMLElement, key: unknown, build: () => Child[]): vo
   keys.set(node, next);
   node.replaceChildren(...build().filter((child): child is Node | string => !!child));
 }
+
+const LOOPS = new Set(["session-spin", "chat-shimmer", "set-slide"]);
+const LOOPING = ".spinner, .chat-label.running, .set-progress.busy i, .spinning .icon, .net-spinning .icon, .net-hero-row.busy .net-hero-icon .icon";
+
+function align(node: Element): void {
+  for (const animation of node.getAnimations()) {
+    if (animation instanceof CSSAnimation && LOOPS.has(animation.animationName) && animation.playState === "running" && animation.startTime !== 0) animation.startTime = 0;
+  }
+}
+
+/** 加载动画都从同一时刻起算，节点重建后接着原来的位置转。 */
+export function syncLoops(): void {
+  // 赶在第一帧画出来之前对齐。
+  new MutationObserver((records) => {
+    for (const record of records) {
+      for (const node of record.addedNodes) {
+        if (!(node instanceof Element)) continue;
+        if (node.matches(LOOPING)) align(node);
+        if (node.firstElementChild) node.querySelectorAll(LOOPING).forEach(align);
+      }
+    }
+  }).observe(document.body, { childList: true, subtree: true });
+  // 之后才显示出来或换了样式的。
+  document.addEventListener("animationstart", (event) => {
+    if (LOOPS.has(event.animationName) && event.target instanceof Element) align(event.target);
+  });
+}

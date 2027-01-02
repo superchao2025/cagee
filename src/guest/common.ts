@@ -521,7 +521,56 @@ export function parseGrokUsage(data: Record<string, any>): UsageWindow[] {
   return [{ name, used: asNumber(limit.usedPercent)!, resetsAt: resetTime(limit.resetsAt ?? limit.resetsAtMs ?? limit.resetAt) }];
 }
 
+const GROK_API_ORIGIN = "https://api2.cursor.sh";
+const GROK_USAGE_URL = `${GROK_API_ORIGIN}/aiserver.v1.DashboardService/GetCurrentPeriodUsage`;
+
+/** 内部模型和其他模型各有一套额度；套餐不分这两套时返回空。 */
+export function parseGrokPools(data: Record<string, any>): UsageWindow[] {
+  const plan = data.planUsage ?? {};
+  const auto = asNumber(plan.autoPercentUsed);
+  const api = asNumber(plan.apiPercentUsed);
+  if (auto === undefined && api === undefined) return [];
+  const resetsAt = resetTime(data.billingCycleEnd);
+  // 接口会省略值为 0 的字段。
+  return [
+    { name: "auto", used: auto ?? 0, resetsAt },
+    { name: "api", used: api ?? 0, resetsAt },
+  ];
+}
+
+/** Grok CLI 保存的登录凭据，只交给签发它的那个服务。 */
+export function grokPoolToken(auth: Record<string, any>): string | undefined {
+  const session = auth?.["cursor::session"];
+  if (typeof session?.key !== "string" || !session.key) return undefined;
+  return (session.api_origin ?? GROK_API_ORIGIN) === GROK_API_ORIGIN ? session.key : undefined;
+}
+
+/** `grok usage` 只给合计，分开的两套额度要从账单接口读。 */
+async function grokPools(env: NodeJS.ProcessEnv): Promise<UsageWindow[]> {
+  if (!env.GROK_HOME) return [];
+  const token = grokPoolToken(readJson<Record<string, any>>(path.join(env.GROK_HOME, "auth.json"), {}));
+  if (!token) return [];
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      const response = await fetch(GROK_USAGE_URL, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json", "Connect-Protocol-Version": "1" },
+        body: "{}",
+        redirect: "error",
+        signal: AbortSignal.timeout(12_000),
+      });
+      if (response.ok) return parseGrokPools((await response.json()) as Record<string, any>);
+      if (response.status < 500 && response.status !== 429) return [];
+    } catch {
+      // 网络波动，再试一次。
+    }
+  }
+  return [];
+}
+
 export async function grokUsage(env: NodeJS.ProcessEnv): Promise<UsageWindow[]> {
+  const pools = await grokPools(env);
+  if (pools.length) return pools;
   let out: string;
   try {
     out = await capture(grokBinary(env), ["usage", "--json"], env, { timeoutMs: 40_000 });

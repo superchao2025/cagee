@@ -1,7 +1,7 @@
 // 界面入口：订阅状态与终端事件，按当前视图绘制。
 import { locationName } from "../core/quickActions";
 import { renderBrowser } from "./browserView";
-import { $, toast } from "./dom";
+import { $, syncLoops, toast } from "./dom";
 import { renderNetwork } from "./networkPage";
 import { renderHome } from "./pages";
 import { renderSettings } from "./settingsNav";
@@ -98,6 +98,7 @@ window.addEventListener(
 window.cagemate.onCloseTab(() => {
   if (state.view !== "workspace" || !closeActiveTab()) window.close();
 });
+syncLoops();
 initChatLinks();
 initWorkspace();
 

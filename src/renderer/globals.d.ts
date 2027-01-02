@@ -9,7 +9,10 @@ interface CagemateBridge {
   projects: {
     parent(groupId?: string, recent?: string): Promise<string>;
     plan(input: import("../core/newProject").NewProjectInput): Promise<import("../core/newProject").NewProjectPlan>;
-    create(input: import("../core/newProject").NewProjectInput): Promise<string>;
+    /** job 用来跟踪和取消这次克隆。 */
+    create(input: import("../core/newProject").NewProjectInput, job?: string): Promise<string>;
+    cancel(job: string): Promise<void>;
+    onProgress(listener: (job: string, text: string) => void): void;
   };
   showLogs(): Promise<void>;
   files: {

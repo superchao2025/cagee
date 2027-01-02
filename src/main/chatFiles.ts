@@ -123,6 +123,11 @@ export class ChatFiles {
     return this.add({ name: path.basename(copy), path: copy, agentPath: copy, size: data.length }, preview);
   }
 
+  /** 重启前登记过的附件重新登记。 */
+  restore(file: ChatFile): void {
+    this.files.set(file.id, file);
+  }
+
   find(id: string): ChatFile | undefined {
     return this.files.get(id);
   }

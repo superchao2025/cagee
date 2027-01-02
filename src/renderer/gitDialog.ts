@@ -2,7 +2,7 @@
 import type { GitBranch, GitFile, GitRepo } from "../core/git";
 import { ACTION_TITLE, type QuickAction } from "../core/quickActions";
 import { dialog, dropdown, h, icon, iconButton, menu, toast, type IconName } from "./dom";
-import { focusTerminal, gitWorking, runAction, runnerText, state } from "./store";
+import { gitWorking, runAction, runnerText, state } from "./store";
 
 /** 仓库目录 → 正在做的事。面板关掉后操作仍在进行，所以放在外面。 */
 const running = new Map<string, string>();
@@ -327,7 +327,7 @@ export function openGitDialog(project: string): void {
             textContent: "查看会话",
             onclick: () => {
               close();
-              focusTerminal(session);
+              session.open();
             },
           }),
         ),

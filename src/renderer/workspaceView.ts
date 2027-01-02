@@ -31,7 +31,7 @@ import { renderFileTree } from "./fileTree";
 import { closeHistory, historyAttention, historyMode, renderHistory, toggleHistory, type HistoryMode } from "./historyPanel";
 import { lucide, lucideButton, WheelieBin } from "./lucideIcon";
 import { renderProjectHome, toolGlyph } from "./projectHome";
-import { isBuiltin, newSessionMenu, sessionItems, showSessionInfo, terminalTitle } from "./sessionActions";
+import { isBuiltin, isBuiltinRecord, newSessionMenu, sessionItems, showSessionInfo, terminalTitle } from "./sessionActions";
 import { fitShells, initShellPanel, renderShellPanel, toggleShellPanel } from "./shellPanel";
 import {
   act,
@@ -116,7 +116,7 @@ function tabViews(scope: string, ids: string[]): TabView[] {
     if (tab?.kind === "chat") {
       const chat = chats.find((item) => item.chainId === tab.key);
       const label = chat?.title || "新对话";
-      return [{ id, kind: "chat", label, title: label, chat }];
+      return [{ id, kind: "chat", label, title: label, chat, builtin: !!chat && isBuiltinRecord(chat.latest) }];
     }
     const info = terminalOfTab(scope, id);
     if (!info) return [];
@@ -249,7 +249,7 @@ function tabStatus(view: TabView): HTMLElement {
     const status = view.chat && chatStatus(view.chat.chainId);
     if (status?.waiting) return h("span", { class: "dot warn", title: "等待确认" });
     if (status?.busy) return h("span", { class: "spinner", title: "正在回复" });
-    const glyph = lucide(MessageSquare);
+    const glyph = lucide(view.builtin ? Bot : MessageSquare);
     if (view.chat) glyph.classList.add("ws-tool", toolClass(view.chat.latest.agent, view.chat.latest.cli));
     return glyph;
   }

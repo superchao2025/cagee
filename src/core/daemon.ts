@@ -90,9 +90,14 @@ import { readFlatKubeconfig } from "./kubeconfig";
 import { cleanTmp, ensureDirs, paths } from "./paths";
 import { PortForwarder, type PortForwarderLike } from "./ports";
 import {
+  ACTION_TITLE,
   actionFlags,
   actionPrompt,
   builtinFlags,
+  builtinModel,
+  taskLabel,
+  type BuiltinTask,
+  type PreparedTask,
   cleanSerials,
   GENERAL_AGENT_DIR,
   GIT_TASKS,
@@ -250,6 +255,9 @@ export interface ChatStartRequest {
   cli?: SessionCli;
   cwd: string;
   chainId?: string;
+  /** 新开的是内置任务的对话。 */
+  action?: QuickAction;
+  mcpInstall?: boolean;
 }
 
 export interface ChatStart {
@@ -270,6 +278,8 @@ export interface ChatStart {
   additionalDirectories: string[];
   /** 守护进程支持修改已发出的消息。 */
   rewind?: boolean;
+  /** 内置任务的对话：这个工具该用的模型，空字符串表示工具默认。 */
+  builtin?: { model: string };
 }
 
 export interface LimitReport extends SessionRequest {
@@ -1849,7 +1859,7 @@ export class Daemon extends EventEmitter {
   }
 
   /** 快捷操作这次用的提示词选项；部署到服务端时核对目标。 */
-  private promptOptions(request: SessionRequest): PromptOptions {
+  private promptOptions(request: Pick<SessionRequest, "action" | "target">): PromptOptions {
     const prompts = this.config.quickPrompts;
     const app = request.target?.app || undefined;
     if (app && !isAppDir(app)) throw new Error("应用目录无效");
@@ -2382,9 +2392,31 @@ export class Daemon extends EventEmitter {
     return live.map(({ record }) => ({ id: record.id, chainId, cwd: record.cwd }));
   }
 
+  /** 在对话里执行一次内置任务：核对请求，给出这次的指令和模型。带 chainId 时接着原来的对话。 */
+  prepareChatTask(request: BuiltinTask & { agent: Agent; chainId?: string }): PreparedTask {
+    const { agent, action, mcpInstall, chainId } = request;
+    if (!isAgent(agent)) throw new Error("只支持 claude、grok 或 codex");
+    const model = builtinModel(agent, this.config.quickTasks);
+    if (mcpInstall !== undefined) {
+      if (action || chainId) throw new Error("MCP 安装要在新对话里进行");
+      const error = mcpInstallError(mcpInstall);
+      if (error) throw new Error(error);
+      return { label: MCP_INSTALL_TITLE, prompt: mcpInstallPrompt(mcpInstall), model };
+    }
+    if (!isQuickAction(action)) throw new Error("快捷操作无效");
+    if (isDeployAction(action) && !this.config.hostBridge.hostBuild) throw new Error("部署需要先开启“在 Mac 上编译和安装”");
+    if (chainId) {
+      const previous = this.requireChat(chainId).find((item) => item.action)?.action;
+      if (!previous || quickTaskOf(previous) !== quickTaskOf(action)) throw new Error(`这个对话不是用来${ACTION_TITLE[action]}的`);
+    }
+    const options = this.promptOptions(request);
+    return { label: taskLabel(action, options), prompt: actionPrompt(action, this.config.hostBridge.hostBuild, options), model };
+  }
+
   async startChat(request: ChatStartRequest): Promise<ChatStart> {
     const { agent } = request;
     if (!isAgent(agent)) throw new Error("只支持 claude、grok 或 codex");
+    if (request.action && !isQuickAction(request.action)) throw new Error("快捷操作无效");
     const cli = this.sessionCli({ agent });
     await this.serial(() => this.syncAccountTargets());
     this.requireOpen(agent);
@@ -2394,7 +2426,10 @@ export class Daemon extends EventEmitter {
     if (request.chainId && !records.length) throw new Error("找不到这个对话");
     if (records.some((item) => this.purging.has(item.id))) throw new Error("这个对话正在删除");
     const existing = records.find((item) => item.agent === agent && item.cli === cli);
-    const cwd = this.mountedCwd(records[0]?.cwd ?? request.cwd);
+    const cwd = this.mountedCwd(records[0]?.cwd ?? (request.mcpInstall ? GENERAL_AGENT_DIR : request.cwd));
+    // 换工具接手后仍是内置任务。
+    const action = records.length ? records.find((item) => item.action)?.action : request.action;
+    const mcpInstall = records.length ? records.some((item) => item.mcpInstall) : !!request.mcpInstall;
     const current = this.accounts.current(agent);
     // 续接跟当前账号走；新会话优先挑没有在等额度恢复的账号。
     const preferred = current?.loggedIn ? current : this.loggedInAccount(agent);
@@ -2413,8 +2448,10 @@ export class Daemon extends EventEmitter {
           cli,
           ui: "chat",
           cwd,
-          title: records[0]?.title ?? "",
-          ...(records[0]?.titleLocked ? { titleLocked: true } : {}),
+          title: records[0]?.title ?? (action ? sessionTitle(action) : mcpInstall ? MCP_INSTALL_TITLE : ""),
+          ...(records[0]?.titleLocked || action || mcpInstall ? { titleLocked: true } : {}),
+          ...(action ? { action } : {}),
+          ...(mcpInstall ? { mcpInstall: true } : {}),
           accountId,
           chainId,
         });
@@ -2430,12 +2467,13 @@ export class Daemon extends EventEmitter {
       cwd,
       accountId,
       accountName: account.name,
-      remoteCommand: this.remote(cwd, agent, account, extra),
+      remoteCommand: this.remote(cwd, agent, account, extra, action && GIT_TASKS.includes(quickTaskOf(action)) ? gitIdentityEnv(cwd) : []),
       nativeId: existing?.nativeId,
       seenSeq: existing?.seenSeq ?? 0,
       context: existing?.context,
       additionalDirectories: this.vm.mountedDependencies,
       rewind: true,
+      ...(action || mcpInstall ? { builtin: { model: builtinModel(agent, this.config.quickTasks) } } : {}),
     };
   }
 

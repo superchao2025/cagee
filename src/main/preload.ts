@@ -12,7 +12,9 @@ function exposeApp(): void {
     projects: {
       parent: (groupId?: string, recent?: string) => ipcRenderer.invoke("project-parent", groupId, recent),
       plan: (input: unknown) => ipcRenderer.invoke("project-plan", input),
-      create: (input: unknown) => ipcRenderer.invoke("project-create", input),
+      create: (input: unknown, job?: string) => ipcRenderer.invoke("project-create", input, job),
+      cancel: (job: string) => ipcRenderer.invoke("project-cancel", job),
+      onProgress: (listener: (job: string, text: string) => void) => ipcRenderer.on("project-progress", (_event, job, text) => listener(job, text)),
     },
     showLogs: () => ipcRenderer.invoke("show-logs"),
     files: {

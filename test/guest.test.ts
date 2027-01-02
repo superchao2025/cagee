@@ -2,7 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { configPatch, takeOption } from "../src/cli/index";
-import { exhausted, linkShared, parseClaudeUsage, parseCodexUsage, parseGrokIdentity, parseGrokUsage, trustClaudeProject } from "../src/guest/common";
+import { exhausted, linkShared, parseClaudeUsage, parseCodexUsage, grokPoolToken, parseGrokIdentity, parseGrokPools, parseGrokUsage, trustClaudeProject } from "../src/guest/common";
 import { findGrokCliBinary, grokStore, hasGrokSession, isGrokCli, pinCliLinks, prepareGrok } from "../src/guest/cursorCli";
 import { applyHook } from "../src/guest/hook";
 import { QUOTA_RESUME_PROMPT } from "../src/guest/common";
@@ -413,6 +413,16 @@ describe("额度", () => {
       { name: "7d", used: 30, resetsAt: "2026-12-23T06:50:36.000Z" },
     ]);
     expect(parseGrokUsage({ status: "unavailable" })).toEqual([]);
+    const resetsAt = "2026-12-23T06:50:36.000Z";
+    expect(parseGrokPools({ billingCycleEnd: "1798008636000", planUsage: { autoPercentUsed: 25, apiPercentUsed: 37, totalPercentUsed: 27 } })).toEqual([
+      { name: "auto", used: 25, resetsAt },
+      { name: "api", used: 37, resetsAt },
+    ]);
+    expect(parseGrokPools({ billingCycleEnd: "1798008636000", planUsage: { autoPercentUsed: 5 } })[1]).toEqual({ name: "api", used: 0, resetsAt });
+    expect(parseGrokPools({ planUsage: { totalPercentUsed: 27 } })).toEqual([]);
+    expect(grokPoolToken({ "cursor::session": { key: "k", api_origin: "https://api2.cursor.sh" } })).toBe("k");
+    expect(grokPoolToken({ "cursor::session": { key: "k", api_origin: "https://example.com" } })).toBeUndefined();
+    expect(grokPoolToken({})).toBeUndefined();
     expect(
       parseCodexUsage({
         rateLimits: {

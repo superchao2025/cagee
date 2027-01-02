@@ -1,8 +1,9 @@
 // 对话消息的绘制：回复、思考过程、改动对比和计划清单。
 import { structuredPatch } from "diff";
-import { Brain, Circle, CircleCheck, CircleDot, ExternalLink, FileText, Folder } from "lucide";
+import { Bot, Brain, ChevronRight, Circle, CircleCheck, CircleDot, Clock, ExternalLink, FileText, Folder } from "lucide";
 import { isImagePath, parseHref, type LinkTarget } from "../core/chatLinks";
 import type { ChatChange, ChatFile, ChatImage, ChatItem, ChatToolContent } from "../core/chats";
+import { recoveryText, resetFromText } from "../core/quota";
 import { imageSource } from "./chatImages";
 import { chatImage, fileLinkNode } from "./chatLinks";
 import { h } from "./dom";
@@ -170,16 +171,53 @@ function fileLink(file: ChatFile): HTMLElement {
 /** 工具调用不在这里画，见 chatActivity。 */
 export type ChatMessage = Exclude<ChatItem, { type: "tool" }>;
 
+let recoveryTimer = 0;
+
+function paintRecovery(label: HTMLElement): void {
+  const text = recoveryText(Number(label.dataset.resetAt), Date.now());
+  if (label.textContent !== text) label.textContent = text;
+}
+
+/** 剩余时间跟着走。 */
+function recoveryLine(stamp: number): HTMLElement {
+  const label = h("span");
+  label.dataset.resetAt = String(stamp);
+  paintRecovery(label);
+  recoveryTimer ||= window.setInterval(() => document.querySelectorAll<HTMLElement>(".chat-recovery [data-reset-at]").forEach(paintRecovery), 20_000);
+  return h("div", { class: "chat-recovery" }, lucide(Clock), label);
+}
+
+/** 展开着的内置任务指令，重画后保持。 */
+const openTasks = new Set<number>();
+
+/** 内置任务的指令很长，默认只显示操作名称。 */
+function taskBubble(item: Extract<ChatItem, { type: "user" }>, cwd: string): HTMLElement {
+  const arrow = lucide(ChevronRight);
+  arrow.classList.add("chat-task-arrow");
+  const node = h(
+    "details",
+    { class: "chat-bubble chat-task-prompt", open: openTasks.has(item.at) },
+    h("summary", { title: "查看发给 Agent 的完整指令" }, lucide(Bot), h("span", { textContent: item.task ?? "" }), arrow),
+    h("div", {}, ...linkify(item.text, cwd)),
+  );
+  node.ontoggle = () => (node.open ? openTasks.add(item.at) : openTasks.delete(item.at));
+  return node;
+}
+
 function body(item: ChatMessage, cwd: string, diffs: ChatDiff[]): HTMLElement {
   if (item.type === "changes") return changesCard(item, cwd, diffs);
-  if (item.type === "notice") return h("div", { class: `chat-notice ${item.tone}` }, ...linkify(item.text, cwd));
+  if (item.type === "notice") {
+    // 以前记下的和从终端导入的提示没有恢复时间，从原文里读。
+    const resetAt = item.resetAt ?? (item.tone === "error" ? resetFromText(item.text, item.at) : undefined);
+    return h("div", { class: `chat-notice ${item.tone}` }, ...linkify(item.text, cwd), resetAt ? recoveryLine(resetAt) : undefined);
+  }
   if (item.type === "user") {
     return h(
       "div",
       { class: "chat-user" },
       item.images?.length ? h("div", { class: "chat-images" }, ...item.images.map((image) => h("img", { src: imageSource(image), alt: "图片" }))) : undefined,
       item.files?.length ? h("div", { class: "chat-files" }, ...item.files.map(fileLink)) : undefined,
-      item.text && h("div", { class: "chat-bubble" }, ...linkify(item.text, cwd)),
+      item.task ? taskBubble(item, cwd) : item.text && h("div", { class: "chat-bubble" }, ...linkify(item.text, cwd)),
     );
   }
   if (item.type === "plan") return planCard(item);

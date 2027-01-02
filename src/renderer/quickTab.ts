@@ -34,7 +34,7 @@ function toolCard(status: Status): HTMLElement {
   const usable = usableAgents(status);
   const current = status.config.quickTasks;
   const info =
-    "项目行上的 Git 面板（提交、推送、处理冲突）和“启动与部署”菜单按这里的工具和模型执行，用 Agent 安装 MCP 服务时也用它。只能选已登录账号的工具；原来选的工具不可用时，设置会自动改成可用的工具。模型列表由对应工具的 CLI 读取。换工具时会改用该工具的低档模型；列表里没有时改用 CLI 返回的第一项。已经开着的会话沿用原来的模型。";
+    "项目行上的 Git 面板（提交、推送、处理冲突）和“启动与部署”菜单按这里的工具和模型在 Cagemate 对话里执行，用 Agent 安装 MCP 服务时也用它。只能选已登录账号的工具；原来选的工具不可用时，设置会自动改成可用的工具。模型列表由对应工具的 CLI 读取。换工具时会改用该工具的低档模型；列表里没有时改用 CLI 返回的第一项。每次发起任务都按这里的设置执行。";
   if (!usable.length) {
     return section(
       "执行方式",
@@ -52,7 +52,7 @@ function toolCard(status: Status): HTMLElement {
     { info },
     card(
       row({ icon: glyph(Bot), title: "工具", desc: "执行 Git 操作、启动、部署和 MCP 安装", controls: [agent.node], wide: true }),
-      row({ icon: glyph(BrainCircuit), title: "模型", desc: model.desc || "对新开的任务会话生效", controls: [model.node], wide: true }),
+      row({ icon: glyph(BrainCircuit), title: "模型", desc: model.desc || "每次发起任务时生效", controls: [model.node], wide: true }),
     ),
   );
 }

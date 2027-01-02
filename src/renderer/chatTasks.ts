@@ -470,15 +470,18 @@ export function placeTaskPanel(): void {
   opened.node.style.maxHeight = `min(65vh, ${Math.max(160, top - 60)}px)`;
 }
 
-/** 最多三个按钮；再多就只列两个，其余合在一起。正在看的那个始终单独列出。 */
+const STRIP_LIMIT = 5;
+
+/** 最多五个按钮；再多就少列一个，其余合在一起。正在看的那个始终单独列出。 */
 function splitTasks(tasks: StripTask[]): [StripTask[], StripTask[]] {
   if (opened?.more) {
     const { seqs } = opened;
     return [tasks.filter((task) => !seqs.includes(task.seq)), tasks.filter((task) => seqs.includes(task.seq))];
   }
-  if (tasks.length <= 3) return [tasks, []];
+  if (tasks.length <= STRIP_LIMIT) return [tasks, []];
   const pinned = tasks.find((task) => task.seq === opened?.seqs[0]);
-  const shown = pinned && tasks.indexOf(pinned) > 1 ? [tasks[0]!, pinned] : tasks.slice(0, 2);
+  const room = STRIP_LIMIT - 1;
+  const shown = pinned && tasks.indexOf(pinned) >= room ? [...tasks.slice(0, room - 1), pinned] : tasks.slice(0, room);
   return [shown, tasks.filter((task) => !shown.includes(task))];
 }
 
@@ -488,24 +491,37 @@ function drawStrip(): void {
   const [shown, others] = splitTasks(source.tasks);
   const busy = others.some((task) => !task.ended);
   host.hidden = !source.tasks.length;
-  const chip = (seqs: number[], more: boolean, icon: IconNode, name: string, detail: string, state: string) => {
+  const chips: { seqs: number[]; more: boolean; icon: IconNode; name: string; detail: string; state: string }[] = shown.map((task) => ({
+    seqs: [task.seq],
+    more: false,
+    icon: task.workflow ? Workflow : Bot,
+    name: task.name,
+    detail: task.detail,
+    state: task.ended ?? "running",
+  }));
+  if (others.length) {
+    chips.push({ seqs: others.map((task) => task.seq), more: true, icon: Users, name: `另有 ${others.length} 个`, detail: busy ? "正在运行" : "已结束", state: busy ? "running" : others[0]!.ended! });
+  }
+  const chip = ({ seqs, more, icon, name, state }: (typeof chips)[number]) => {
     const open = isOpened(seqs, more);
     const node = h(
       "button",
-      { type: "button", class: open ? "task-chip open" : "task-chip", title: `${name}\n${detail}\n${open ? "点击收起" : "点击展开"}`, onclick: () => togglePanel(seqs, more) },
+      { type: "button", class: open ? "task-chip open" : "task-chip", onclick: () => togglePanel(seqs, more) },
       state === "running" ? h("span", { class: "spinner" }) : stateIcon(state),
       lucide(icon),
       span("task-name", name),
-      span("chat-label", detail),
       lucide(ChevronUp),
     );
     node.setAttribute("aria-expanded", String(open));
     return node;
   };
-  keyed(host, [source.chat, source.tasks, opened && [opened.more, opened.seqs]], () => [
-    ...shown.map((task) => chip([task.seq], false, task.workflow ? Workflow : Bot, task.name, task.detail, task.ended ?? "running")),
-    others.length > 0 && chip(others.map((task) => task.seq), true, Users, `另有 ${others.length} 个`, busy ? "正在运行" : "已结束", busy ? "running" : others[0]!.ended!),
-  ]);
+  // 详情只在提示里，变化时不重建按钮。
+  keyed(host, [source.chat, chips.map(({ seqs, more, name, state }) => [seqs, more, name, state]), shown.map((task) => !!task.workflow), opened && [opened.more, opened.seqs]], () => chips.map(chip));
+  chips.forEach(({ seqs, more, name, detail }, index) => {
+    const node = host.children[index] as HTMLElement | undefined;
+    const title = `${name}\n${detail}\n${isOpened(seqs, more) ? "点击收起" : "点击展开"}`;
+    if (node && node.title !== title) node.title = title;
+  });
   drawPanel();
 }
 

@@ -41,8 +41,9 @@ export function closedConversations(scope: string): Conversation[] {
 
 /** 看不到的会话里有需要处理的事项时，对应按钮显示提醒点。 */
 export function historyAttention(scope: string, mode: "history" | "builtin"): boolean {
-  const terminals = hiddenTerminals(scope).some((item) => isBuiltin(item) === (mode === "builtin") && (item.limit || item.limitWait));
-  return terminals || (mode === "history" && closedConversations(scope).some((item) => chatStatus(item.chainId)?.waiting));
+  const builtin = mode === "builtin";
+  const terminals = hiddenTerminals(scope).some((item) => isBuiltin(item) === builtin && (item.limit || item.limitWait));
+  return terminals || closedConversations(scope).some((item) => isBuiltinRecord(item.latest) === builtin && chatStatus(item.chainId)?.waiting);
 }
 
 export function closeHistory(): void {
@@ -288,12 +289,9 @@ function entries(scope: string, mode: HistoryMode): Entry[] {
     ...pendingSessions(scope)
       .filter((item) => isBuiltinRecord(item) === builtin)
       .map(recordEntry),
-    // 对话都是用户自己开的。
-    ...(builtin
-      ? []
-      : scopeConversations(scope)
-          .filter((item) => item.open)
-          .map((item) => chatEntry(scope, item))),
+    ...scopeConversations(scope)
+      .filter((item) => item.open && isBuiltinRecord(item.latest) === builtin)
+      .map((item) => chatEntry(scope, item)),
   ];
 }
 

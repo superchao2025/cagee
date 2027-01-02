@@ -33,6 +33,7 @@ import type { LocatedFile } from "../core/chatLinks";
 import { imagePreview } from "./chatFiles";
 import { guestSource, hostSource, PreviewStore } from "./chatPreview";
 import { ChatOptions } from "./chatOptions";
+import { ChatPending } from "./chatPending";
 import { Chats, parseChatSend } from "./chats";
 import { registerShellIpc } from "./shellIpc";
 import { initTheme, windowBackground } from "./theme";
@@ -60,9 +61,11 @@ const chats = new Chats({
   emit: (event) => mainWindow?.webContents.send("chat", event),
   gitRepos: async (cwd) => gitRepos(cwd, await workspaceRoots()),
   options: new ChatOptions(path.join(paths.home, "chat-options.json")),
+  pending: new ChatPending(path.join(paths.home, "chat-pending")),
 });
 const shells = registerShellIpc(() => mainWindow);
 const restoring = new Set<string>();
+const clones = new Map<string, AbortController>();
 let converting: Promise<ConvertResult> | undefined;
 
 /** 先停掉终端，再把会话转成对话。不传 id 时转换全部进行中的会话。 */
@@ -92,6 +95,10 @@ async function restoreOpenSessions(): Promise<void> {
     return;
   }
   if (converting || status.phase !== "ready" || status.gate.mode !== "open") return;
+  if (!quitting && chats.hasInterrupted()) {
+    const open = new Set(status.chatSessions.filter((item) => item.open !== false).map((item) => item.chainId || item.id));
+    void chats.recover((chainId) => open.has(chainId)).catch(() => undefined);
+  }
   for (const item of terminals.list()) {
     if (item.kind !== "session" || !item.running || !item.sessionId || !item.accountId) continue;
     const session = status.sessions.find((entry) => entry.id === item.sessionId);
@@ -99,7 +106,7 @@ async function restoreOpenSessions(): Promise<void> {
   }
   const live = new Set(terminals.list().filter((item) => item.kind === "session" && item.sessionId).map((item) => item.sessionId));
   for (const session of status.sessions) {
-    // 对话页的会话只在发消息时启动。
+    // 对话页的会话只在发消息或继续被中断的回复时启动。
     if (session.ui === "chat") continue;
     if (session.open === false || session.stopped || live.has(session.id) || restoring.has(session.id) || terminals.closed(session.id)) continue;
     if (session.handoffFromId && live.has(session.handoffFromId)) continue;
@@ -199,9 +206,25 @@ function registerIpc(): void {
     suggestProjectParent((await request<Status>("GET", "/status")).config, String(groupId ?? ""), String(recent ?? "")),
   );
   ipcMain.handle("project-plan", async (_event, input: unknown) => planProject(parseNewProject(input), await request<Status>("GET", "/status")));
-  ipcMain.handle("project-create", (_event, input: unknown) =>
-    createProject(parseNewProject(input), { read: () => request<Status>("GET", "/status"), write: (patch) => request("PUT", "/config", patch) }),
-  );
+  ipcMain.handle("project-create", async (event, input: unknown, job?: string) => {
+    const id = String(job ?? "");
+    const control = new AbortController();
+    if (id) clones.set(id, control);
+    let sentAt = 0;
+    try {
+      return await createProject(parseNewProject(input), { read: () => request<Status>("GET", "/status"), write: (patch) => request("PUT", "/config", patch) }, undefined, {
+        signal: control.signal,
+        onProgress: (text) => {
+          if (!id || Date.now() - sentAt < 150 || event.sender.isDestroyed()) return;
+          sentAt = Date.now();
+          event.sender.send("project-progress", id, text);
+        },
+      });
+    } finally {
+      clones.delete(id);
+    }
+  });
+  ipcMain.handle("project-cancel", (_event, job: string) => clones.get(String(job ?? ""))?.abort());
   ipcMain.handle("show-logs", () => shell.openPath(paths.logs));
   ipcMain.handle("files-list", async (_event, dir?: string) =>
     dir && isVmPath(dir) ? (await runningGuest()).list(dir) : listWorkspace(dir, await workspaceRoots()),
@@ -415,13 +438,14 @@ if (!app.requestSingleInstanceLock()) {
     if (!hosted) app.quit();
   });
   app.on("before-quit", (event) => {
+    for (const control of clones.values()) control.abort();
     shells.closeAll();
     chats.stopProbes();
     if (quitting || (!hosted && !chats.activity().length)) return;
     event.preventDefault();
     quitting = true;
     // 先关掉对话进程并写完历史，再停守护服务。
-    void chats.releaseAll().finally(() => (hosted ? hosted.shutdown() : app.quit()));
+    void chats.shutdown().finally(() => (hosted ? hosted.shutdown() : app.quit()));
   });
 
   void app.whenReady().then(async () => {
@@ -435,7 +459,7 @@ if (!app.requestSingleInstanceLock()) {
         () => new Daemon(),
         () => {
           quitting = true;
-          void chats.releaseAll();
+          void chats.shutdown();
           app.quit();
         },
       );

@@ -1,12 +1,13 @@
 // 项目 Git 面板里的 git 查询、切换和更新，在 Mac 上执行。
 // 仓库的 .git 虚拟机里可以改写，所以这里禁用钩子，并拒绝能在本机执行命令的仓库配置。
-import { execFile } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
 import { workspaceFor } from "./config";
 import { existingWorkspaces } from "./files";
+import { killGroup } from "./vm/sshGroup";
 
 const run = promisify(execFile);
 const QUERY_TIMEOUT_MS = 20_000;
@@ -268,4 +269,109 @@ export async function gitPull(dir: string, workspaces: string[]): Promise<GitRep
   const state = await inspect(repo, path.basename(repo), roots);
   if (failure && !state.conflicts.length) throw failure;
   return state;
+}
+
+const CLONE_IDLE_MS = 5 * 60_000;
+export const CLONE_CANCELLED = "已取消克隆";
+
+const CLONE_STAGES: [RegExp, string][] = [
+  [/Counting objects|Compressing objects|Enumerating objects/, "正在准备"],
+  [/Receiving objects/, "正在下载"],
+  [/Resolving deltas/, "正在整理"],
+  [/Updating files|Checking out files/, "正在检出文件"],
+];
+
+/** 把 git clone --progress 的一行输出换成界面上的进度。 */
+export function cloneProgress(line: string): string {
+  const stage = CLONE_STAGES.find(([pattern]) => pattern.test(line))?.[1];
+  if (!stage) return "";
+  const percent = /(\d+)%/.exec(line)?.[1];
+  const speed = /,\s*([\d.]+ \S+ \| [\d.]+ \S+\/s)/.exec(line)?.[1];
+  return `${stage}${percent ? ` ${percent}%` : ""}${speed ? `（${speed.replace(" | ", "，")}）` : ""}`;
+}
+
+export function cloneError(output: string): string {
+  const lines = output.split(/[\r\n]+/).map((line) => line.trim()).filter((line) => line && !cloneProgress(line) && !/^(Cloning into|remote:\s*$)/.test(line) && !/done\.$/.test(line));
+  const detail = lines.slice(-4).join("\n");
+  const hint = /Host key verification failed/.test(output)
+    ? "这台 Mac 还没有信任该服务器的 SSH 主机密钥。请先在终端里用 ssh 连接一次并确认，或改用 HTTPS 地址。"
+    : /Permission denied \(publickey/.test(output)
+      ? "SSH 认证失败。请确认这台 Mac 上的 SSH 密钥可用；带口令的密钥需要先加入 ssh-agent。"
+      : /could not read (Username|Password)|Authentication failed|terminal prompts disabled|HTTP Basic: Access denied/.test(output)
+        ? "认证失败。请先在这台 Mac 的终端里克隆或拉取一次，让 Git 记住凭据，或改用 SSH 地址。"
+        : /not found|does not exist|does not appear to be a git repository/i.test(output)
+          ? "找不到这个仓库，或者当前账号没有访问权限。"
+          : /Could not resolve host|Failed to connect|Connection (timed out|refused)|Operation timed out/i.test(output)
+            ? "连不上仓库服务器，请检查地址和网络。"
+            : "克隆失败。";
+  return detail ? `${hint}\n${detail}` : hint;
+}
+
+export interface CloneOptions {
+  signal?: AbortSignal;
+  onProgress?: (text: string) => void;
+  /** 只给测试用：允许从本机目录克隆。 */
+  allowLocal?: boolean;
+}
+
+/** 用本机的 Git 和凭据把仓库克隆到 dir，dir 必须还不存在。 */
+export async function gitClone(url: string, dir: string, { signal, onProgress, allowLocal = false }: CloneOptions = {}): Promise<void> {
+  const flags = await safeFlags();
+  if (signal?.aborted) throw new Error(CLONE_CANCELLED);
+  const env = gitEnv();
+  // 用户在全局配置里放开的协议也不越过这个范围。
+  env.GIT_ALLOW_PROTOCOL = allowLocal ? "file:https:http:ssh:git" : "https:http:ssh:git";
+  env.GIT_ASKPASS = "";
+  env.SSH_ASKPASS_REQUIRE = "never";
+  env.GCM_INTERACTIVE = "never";
+  await new Promise<void>((resolve, reject) => {
+    // 单独的进程组，取消时连同 ssh 和下载进程一起结束，也不会去抢终端要密码。
+    const child = spawn("git", [...flags, "clone", "--progress", "--no-recurse-submodules", "--", url, dir], {
+      cwd: path.dirname(dir),
+      env,
+      stdio: ["ignore", "ignore", "pipe"],
+      detached: true,
+    });
+    let output = "";
+    let rest = "";
+    let shown = "";
+    let stopped = "";
+    let timer: NodeJS.Timeout | undefined;
+    const stop = (reason: string) => {
+      stopped ||= reason;
+      killGroup(child);
+    };
+    const idle = () => {
+      clearTimeout(timer);
+      timer = setTimeout(() => stop("克隆长时间没有进展，已停止"), CLONE_IDLE_MS);
+    };
+    const cancel = () => stop(CLONE_CANCELLED);
+    signal?.addEventListener("abort", cancel, { once: true });
+    idle();
+    child.stderr!.setEncoding("utf8");
+    child.stderr!.on("data", (chunk: string) => {
+      idle();
+      output = (output + chunk).slice(-8_000);
+      const lines = (rest + chunk).split(/[\r\n]/);
+      rest = lines.pop() ?? "";
+      for (const line of lines) {
+        const text = cloneProgress(line);
+        if (text && text !== shown) onProgress?.((shown = text));
+      }
+    });
+    const done = () => {
+      clearTimeout(timer);
+      signal?.removeEventListener("abort", cancel);
+    };
+    child.once("error", (err: NodeJS.ErrnoException) => {
+      done();
+      reject(new Error(err.code === "ENOENT" ? "这台 Mac 上找不到 git，请先安装" : err.message));
+    });
+    child.once("close", (code) => {
+      done();
+      if (stopped) reject(new Error(stopped));
+      else if (code === 0) resolve();
+      else reject(new Error(cloneError(output)));
+    });
+  });
 }
