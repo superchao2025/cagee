@@ -127,6 +127,8 @@ export function createApi(daemon: Daemon, shutdown: () => Promise<void>): http.S
         chainId: typeof body.chainId === "string" && body.chainId ? body.chainId : undefined,
       }),
     "POST /sessions/to-chat": (body) => daemon.convertToChat(typeof body.id === "string" && body.id ? body.id : undefined),
+    "POST /chats/probe": (body) =>
+      daemon.probeChat({ agent: body.agent as Agent, cli: body.cli === "grok" ? "grok" : undefined, cwd: String(body.cwd ?? "") }),
     "POST /chats/adapters": () => daemon.chatAdapters(),
     "POST /chats/adapters/install": (body) => daemon.installChatAdapters(body.agent as Agent),
     "POST /chats/session": (body) =>

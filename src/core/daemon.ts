@@ -2410,6 +2410,32 @@ export class Daemon extends EventEmitter {
     };
   }
 
+  /** 只为读取工具的模型和配置而启动，不建会话记录，也不切换账号。 */
+  async probeChat(request: ChatStartRequest): Promise<ChatStart> {
+    const { agent } = request;
+    if (!isAgent(agent)) throw new Error("只支持 claude、cursor 或 codex");
+    const cli: SessionCli | undefined = agent === "cursor" ? (request.cli === "grok" ? "grok" : "cursor") : undefined;
+    await this.serial(() => this.syncAccountTargets());
+    this.requireOpen(agent);
+    const cwd = this.mountedCwd(request.cwd);
+    const current = this.accounts.current(agent);
+    let account = current?.loggedIn ? current : this.loggedInAccount(agent);
+    if (!account && cli === "grok") account = current ?? this.accounts.list("cursor")[0];
+    if (!account) throw new Error(`还没有已登录的 ${AGENT_LABEL[agent]} 账号`);
+    return {
+      sessionId: "",
+      chainId: "",
+      agent,
+      cli,
+      cwd,
+      accountId: account.id,
+      accountName: account.name,
+      remoteCommand: this.remote(cwd, agent, account, ["--acp", ...(cli ? ["--cli", cli] : [])]),
+      seenSeq: 0,
+      additionalDirectories: [],
+    };
+  }
+
   async chatAdapters(): Promise<{ ready: boolean }> {
     return { ready: (await this.vm.adaptersReady?.()) ?? true };
   }
