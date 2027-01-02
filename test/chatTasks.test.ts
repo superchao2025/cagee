@@ -2,7 +2,7 @@ import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import type { SessionUpdate } from "@agentclientprotocol/sdk";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   agentDetail,
   chatBlocks,
@@ -23,10 +23,11 @@ import {
   type ChatTool,
   type SubagentBlock,
 } from "../src/core/chatGroups";
-import { handoffText, mergeUpdate, type ChatItem } from "../src/core/chats";
+import { deleteChatItems, handoffText, loadChatText, mergeUpdate, saveChatTexts, type ChatItem } from "../src/core/chats";
 import { mergeSessionMessage, mergeSubagent } from "../src/core/chatSubagents";
-import { applySavedRun, pendingRuns, resumedBy, savedRunsScript, TaskTracker } from "../src/core/chatTaskEvents";
-import { cleanReport, mergeProgress, resultText, scriptMeta, workflowOf } from "../src/core/chatTasks";
+import { applySavedRun, journalScript, pendingRuns, resumedBy, savedRunsScript, TaskTracker, unfilledRuns, type JournalQuery } from "../src/core/chatTaskEvents";
+import { JournalFollower, stash, stashJournal, stashRun, TextStash } from "../src/core/chatTexts";
+import { cleanReport, fillTexts, mergeProgress, mergeSavedRun, parseCutJson, resultText, scriptMeta, workflowOf } from "../src/core/chatTasks";
 import { tempDir } from "./helpers";
 
 const origin = { agent: "claude" } as const;
@@ -76,6 +77,8 @@ describe("后台子代理", () => {
     const { item, entries } = c.block("t1");
     expect(item.task).toMatchObject({ state: "completed", endedAt: 66_000 });
     expect(c.tracker.active(c.items)).toEqual([]);
+    expect(runningTasks(c.blocks(), () => ({ turnLive: false, tasks: [] }))).toEqual([]);
+    expect(runningTasks(c.blocks(), () => ({ turnLive: false, tasks: [] }), [1])).toEqual([{ seq: 1, workflow: false, name: "排查登录", detail: "已完成", ended: "completed" }]);
     expect(subagentReport(item, entries)).toBe("找到原因了");
     expect(subagentUsage(item, entries)).toBe("1 次调用 · 15k tokens · 1 分 5 秒");
     expect(subagentTimeline(c.block("t1"), false).map((part) => part.type)).toEqual(["note", "steps"]);
@@ -297,5 +300,127 @@ describe("动态工作流", () => {
     const item = items[0] as ChatTool;
     expect(item.task?.state).toBe("stopped");
     expect(workflowPhases(item.workflow!, false).map((phase) => [phase.title, phase.agents.map((agent) => agent.state)])).toEqual([["审查", []], ["修正", ["done", "stopped"]]]);
+  });
+});
+
+describe("工作流全文", () => {
+  const long = { batch: "T1", fixed: ["修好了登录页在弱网下重复提交的问题，补了防抖和回归测试，覆盖三种网络状况", "另一处"], extra: "补充".repeat(400) };
+  const preview = `${JSON.stringify(long).slice(0, 400)}…`;
+  const row = (fields: object) => ({ type: "workflow_agent", index: 1, agentId: "a1", label: "修:T1", state: "done", resultPreview: preview, promptPreview: "任务…", ...fields });
+
+  function setup() {
+    const home = tempDir();
+    const dir = path.join(home, ".cage/shared/claude/projects/p/sess");
+    const base = path.join(dir, "subagents/workflows/wf_1");
+    fs.mkdirSync(base, { recursive: true });
+    fs.mkdirSync(path.join(dir, "workflows"));
+    const lines = (...rows: object[]) => rows.map((item) => `${JSON.stringify(item)}\n`).join("");
+    const run = (script: string) => JSON.parse(execFileSync(process.execPath, ["-"], { input: script, env: { ...process.env, HOME: home }, encoding: "utf8" }));
+    return { dir, base, lines, run };
+  }
+
+  it("截断的 JSON 读出还在的部分", () => {
+    expect(parseCutJson('{"batch":"T1","fixed":["第一处","第二…')).toEqual({ batch: "T1", fixed: ["第一处", "第二…"] });
+    expect(parseCutJson('{"a":"x\\u4e2d\\u4e…')).toEqual({ a: "x中…" });
+    expect(parseCutJson('{"a":1,"b…')).toEqual({ a: 1 });
+    expect(parseCutJson("[链接](http://x)")).toBeUndefined();
+    expect(excerpt(preview)).toMatch(/^fixed：修好了登录页/);
+    expect(excerpt(JSON.stringify(long))).toMatch(/^fixed 2 项：修好了登录页/);
+  });
+
+  it("长内容另存，条目里只留摘要，后续预览不会盖掉", async () => {
+    const saved: Record<string, string> = {};
+    const { value } = await stash((batch) => stashJournal({ offset: 9, results: { a1: long, a2: "短" }, prompts: { a1: "任务".repeat(500) } }, batch), async (texts) => Object.assign(saved, texts), () => undefined);
+    let workflow = fillTexts(mergeProgress({ phases: [], agents: [] }, [row({}), row({ index: 2, agentId: "a2" })]), value.agents);
+    const [first, second] = workflow.agents;
+    expect(JSON.parse(saved[first!.resultRef!]!)).toEqual(long);
+    expect(saved[first!.promptRef!]).toHaveLength(1_000);
+    expect(first!.result!.length).toBeLessThan(500);
+    expect(agentDetail(first!)).toMatch(/^fixed 2 项/);
+    expect(second).toMatchObject({ result: "短" });
+    expect(fillTexts(workflow, value.agents)).toBe(workflow);
+
+    workflow = mergeProgress(workflow, [row({}), row({ index: 2, agentId: "a2", resultPreview: "短" })]);
+    expect(workflow.agents[0]).toMatchObject({ resultRef: first!.resultRef, promptRef: first!.promptRef });
+    const merged = mergeSavedRun(workflow, undefined, { status: "completed", workflowProgress: [row({})] }).workflow;
+    expect(merged.agents[0]).toMatchObject({ resultRef: first!.resultRef, promptRef: first!.promptRef });
+
+    const failed = await stash((batch) => stashRun({ full: true, result: long, workflowProgress: [row({ result: long })] }, batch), () => Promise.reject(new Error("未知接口")), () => undefined);
+    expect(failed.stored).toBe(false);
+    expect(failed.value.full).toBe(false);
+    expect((failed.value.workflowProgress as object[])[0]).not.toHaveProperty("resultRef");
+  });
+
+  it("增量读 journal，没写完的一行留到下次", () => {
+    const { dir, base, lines, run } = setup();
+    const file = path.join(base, "journal.jsonl");
+    const tail = lines({ type: "result", key: "k2", agentId: "a2", result: "二" });
+    fs.writeFileSync(file, lines({ type: "result", key: "k1", agentId: "a1", result: long }) + tail.slice(0, 10));
+    fs.writeFileSync(
+      path.join(base, "agent-a1.jsonl"),
+      lines(
+        { type: "attachment" },
+        { type: "user", message: { content: "[Workflow harness — user request] relayed:\n  继续" } },
+        { type: "user", message: { content: "[Workflow harness — computed task] The computed task text follows:\n  第一行\n    缩进" } },
+        { type: "assistant", message: { content: [] } },
+      ),
+    );
+    const one = run(journalScript("sess", { runId: "wf_1", offset: 0, prompts: ["a1", "../x"] }));
+    expect(one.results).toEqual({ a1: long });
+    expect(one.prompts).toEqual({ a1: "第一行\n  缩进" });
+    fs.appendFileSync(file, tail.slice(10));
+    expect(run(journalScript("sess", { runId: "wf_1", offset: one.offset, prompts: [] })).results).toEqual({ a2: "二" });
+
+    const big = { list: Array.from({ length: 200 }, () => "字".repeat(500)) };
+    fs.writeFileSync(path.join(dir, "workflows/wf_1.json"), JSON.stringify({ runId: "wf_1", taskId: "w1", status: "completed", result: big, workflowProgress: [row({})] }));
+    expect(run(journalScript("sess", { runId: "wf_1", offset: 0, prompts: [], total: "other" })).total).toBeUndefined();
+    const out = run(savedRunsScript("sess", [{ key: 0, runId: "wf_1", taskId: "w1", at: 0 }]))[0];
+    expect(out.result).toEqual(big);
+    const batch = new TextStash();
+    const { workflow } = mergeSavedRun({ phases: [], agents: [] }, undefined, stashRun(out, batch));
+    expect(workflow.full).toBe(true);
+    expect(JSON.parse(batch.texts[workflow.resultRef!]!)).toEqual(big);
+    expect(workflow.result!.length).toBeLessThanOrEqual(4_000);
+    expect(workflow.agents[0]!.prompt).toBe("第一行\n  缩进");
+  });
+
+  it("挨得近的合成一次读，晚到的结果再试", async () => {
+    let workflow = mergeProgress({ phases: [], agents: [], runId: "wf_1" }, [row({ promptPreview: undefined }), row({ index: 2, agentId: "a2", state: "progress" })]);
+    const asked: JournalQuery[] = [];
+    const replies = [{ offset: 10, results: { a2: "先到" }, prompts: { a1: "一", a2: "二" } }, { offset: 20, results: { a1: "后到" }, prompts: {} }];
+    const follower = new JournalFollower({
+      read: async (query) => (asked.push(query), replies.shift()),
+      save: async () => undefined,
+      current: () => workflow,
+      update: (next) => (workflow = next),
+      log: () => undefined,
+      waitMs: 5,
+      retryMs: 10,
+    });
+    follower.poke();
+    follower.poke();
+    await vi.waitFor(() => expect(workflow.agents[0]!.result).toBe("后到"));
+    expect(asked).toMatchObject([{ offset: 0, prompts: ["a1", "a2"] }, { offset: 10, prompts: [] }]);
+    workflow = mergeProgress(workflow, [row({ index: 2, agentId: "a2", resultPreview: "先…" })]);
+    follower.poke();
+    expect(workflow.agents[1]!.result).toBe("先到");
+    expect(asked).toHaveLength(2);
+  });
+
+  it("早先的记录补全文，删对话时一起删", () => {
+    const c = chat();
+    c.call("w", "Workflow", {});
+    c.task("task_started", { task_id: "w1", tool_use_id: "w", task_type: "local_workflow" });
+    c.done("w", "Workflow", "Workflow launched in background. Task ID: w1", { status: "async_launched", taskId: "w1", runId: "wf_1" });
+    c.task("task_notification", { task_id: "w1", status: "completed" });
+    applySavedRun(c.items, 1, { status: "completed", result: "总", workflowProgress: [row({})] });
+    expect(unfilledRuns(c.items, c.tracker)).toEqual([{ key: 1, query: { runId: "wf_1", offset: 0, prompts: ["a1"], total: "w1" } }]);
+
+    const file = path.join(tempDir(), "db");
+    saveChatTexts("c1", { x: "全文" }, file);
+    expect(loadChatText("c1", "x", file)).toBe("全文");
+    expect(loadChatText("c2", "x", file)).toBeUndefined();
+    deleteChatItems("c1", file);
+    expect(loadChatText("c1", "x", file)).toBeUndefined();
   });
 });

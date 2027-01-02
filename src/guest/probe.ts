@@ -70,13 +70,41 @@ function ipJson(...args: string[]): any[] | null {
   }
 }
 
+const unescapeMount = (text: string): string => text.replace(/\\([0-7]{3})/g, (_, code: string) => String.fromCharCode(parseInt(code, 8)));
+
 function virtiofsMounts(): { tag: string; path: string }[] {
-  return fs
-    .readFileSync("/proc/mounts", "utf8")
-    .split("\n")
-    .map((line) => line.split(" "))
-    .filter((parts) => parts[2] === "virtiofs")
-    .map(([tag, target]) => ({ tag, path: target.replaceAll("\\040", " ") }));
+  const found: { tag: string; path: string }[] = [];
+  const bound = new Set<string>();
+  let root = "";
+  for (const line of fs.readFileSync("/proc/self/mountinfo", "utf8").split("\n")) {
+    const [left = "", right = ""] = line.split(" - ");
+    const [type, tag] = right.split(" ");
+    if (type !== "virtiofs" || !tag) continue;
+    const parts = left.split(" ");
+    const inner = unescapeMount(parts[3] ?? "/");
+    const target = unescapeMount(parts[4] ?? "");
+    // 可增减的共享设备：每个子目录单独挂到项目路径，按子目录名上报。
+    if (tag === "cageshares") {
+      if (inner === "/") root = target;
+      else {
+        const name = inner.slice(1);
+        bound.add(name);
+        found.push({ tag: name, path: target });
+        continue;
+      }
+    }
+    found.push({ tag, path: target });
+  }
+  if (root) {
+    let names: string[] = [];
+    try {
+      names = fs.readdirSync(root);
+    } catch {
+      // 一个目录都没有时读这个根目录会报错。
+    }
+    for (const name of names) if (!bound.has(name)) found.push({ tag: `unbound:${name}`, path: `${root}/${name}` });
+  }
+  return found;
 }
 
 function sharedFile(file: string, challenge: string): string {

@@ -43,6 +43,8 @@ interface CagemateBridge {
   openHostLink(url: string): Promise<void>;
   onNavigate(listener: (view: string) => void): void;
   onCloseTab(listener: () => void): void;
+  /** 网页预览里点了链接；host 表示按住了 Ctrl 或 Command。 */
+  onPreviewLink(listener: (url: string, host: boolean) => void): void;
   theme: {
     get(): Promise<import("../main/theme").ThemeSource>;
     set(value: import("../main/theme").ThemeSource): Promise<void>;
@@ -66,6 +68,11 @@ interface CagemateBridge {
     attachData(name: string, data: ArrayBuffer): Promise<import("../main/chatFiles").ChatAttachment>;
     attachClipboard(): Promise<import("../main/chatFiles").ChatAttachment[]>;
     filePreview(chainId: string, fileId: string): Promise<import("../core/chats").ChatImage | null>;
+    locate(cwd: string, files: string[]): Promise<Record<string, import("../core/chatLinks").LocatedFile>>;
+    locateOne(cwd: string, file: string): Promise<import("../core/chatLinks").LocatedFile>;
+    /** 附件的位置；不在项目里时 path 为空。 */
+    attachment(chainId: string, fileId: string): Promise<import("../core/chatLinks").LocatedFile>;
+    preview(target: { path?: string; chainId?: string; fileId?: string }): Promise<import("../main/chatPreview").ChatPreview>;
     revealFile(chainId: string, fileId: string): Promise<void>;
     subscribe(listener: (event: import("../main/chats").ChatEvent) => void): void;
   };

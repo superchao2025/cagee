@@ -2,6 +2,7 @@
 import { ArrowUp, FileText, Folder, Plus, ShieldQuestion, Square, X } from "lucide";
 import { defaultCompact } from "../core/chatContext";
 import { chatBlocks, chatViews, isRunning, runningTasks, startsTurn, type ChatView } from "../core/chatGroups";
+import { rewindSupport } from "../core/chatRewind";
 import type { ChatEntry, ChatItem } from "../core/chats";
 import type { Agent } from "../core/gateway/agents";
 import { newlineKeyLabel, sendKeyLabel, sendsOnEnter, type SendKey } from "../core/sendKey";
@@ -9,13 +10,15 @@ import type { SessionCli, SessionRecord } from "../core/sessions";
 import type { ChatAttachment } from "../main/chatFiles";
 import type { ChatSetup } from "../main/chatOptions";
 import type { ChatActivity, ChatEvent, ChatLive, ChatOption, ChatPermission, ChatQueue } from "../main/chats";
-import { activityView, type ActivityContext } from "./chatActivity";
+import { activityView, busyIcon, steady, type ActivityContext } from "./chatActivity";
 import { contextMeter, quotaMeter, settingsButton, syncControls, type ContextControl, type Setting } from "./chatControls";
+import { editAttachments, editable, editorView, paintEditor, type ChatEdit } from "./chatEditor";
 import { previewFiles, zoomable, zoomImage } from "./chatImages";
-import { imageSource, itemShell, renderItem, toolParts, type ChatDiff } from "./chatItems";
+import { imageSource, itemShell, outputBlock, renderItem, toolParts, type ChatDiff } from "./chatItems";
+import { attachmentMenu, openFile, previewAttachment, setLinkContext } from "./chatLinks";
 import { choiceCategory, choiceName, modeLabel, optionLabel, type OptionLabel } from "./chatLabels";
 import { renderQueue } from "./chatQueue";
-import { subagentView, taskStrip, teamView, tickTasks, workflowView } from "./chatTasks";
+import { closeTaskPanel, openedTasks, placeTaskPanel, renderTaskStrip, subagentView, teamView, tickTaskPanel, tickTasks, workflowView } from "./chatTasks";
 import { $, askText, dropdown, h, keyed, toast } from "./dom";
 import { lucide, lucideButton } from "./lucideIcon";
 import { agentInstalled, agentName, changed, isOpen, post, refresh, sessionKinds, show, state, toolName } from "./store";
@@ -53,6 +56,10 @@ let items = new Map<number, ChatItem>();
 let live: ChatLive | null = null;
 let loading = "";
 let buffered: ChatEntry[] = [];
+/** 载入期间被截掉的历史从哪一条开始。 */
+let bufferedCut = Infinity;
+/** 各对话里正在修改的消息，切走再回来还在。 */
+const edits = new Map<string, ChatEdit>();
 let attachments: ChatAttachment[] = [];
 /** 正在读取或复制、还没就绪的附件。 */
 const preparing: { key: string; name: string }[] = [];
@@ -151,26 +158,6 @@ function blockView(block: Exclude<ChatView, { type: "item" }>, active: boolean, 
   return block.type === "workflow" ? workflowView(block, context) : subagentView(block, context);
 }
 
-/** 跳到某个子代理或工作流并展开。 */
-function revealTask(seq: number): void {
-  if (!frame) return;
-  const holder = [...views].find(([key]) => key === `subagent:${seq}` || key === `workflow:${seq}`)?.[1].node;
-  const team = holder ? undefined : [...views].filter(([key, view]) => key.startsWith("team:") && (view.parts.includes(seq))).at(0);
-  const target = holder ?? team?.[1].node;
-  if (!target) return;
-  for (const key of [team && `t:${team[0].slice(5)}`, `g:${seq}`]) {
-    if (!key) continue;
-    toggles.set(key, true);
-    const node = target.querySelector<HTMLDetailsElement>(`details[data-key="${key}"]`);
-    if (node && !node.open) {
-      node.open = true;
-      // 内容在 toggle 事件里才生成，这里立刻生成好再滚动。
-      node.dispatchEvent(new Event("toggle"));
-    }
-  }
-  target.querySelector(`details[data-key="g:${seq}"]`)?.scrollIntoView({ block: "start", behavior: "smooth" });
-}
-
 /** 按当前条目和回合状态更新消息区，数据没变的块保留原节点。 */
 function sync(): void {
   if (!frame) return;
@@ -183,6 +170,12 @@ function sync(): void {
   const running = !!live && live.status !== "ready";
   const tasks = live?.tasks ?? [];
   const stale = new Set(views.keys());
+  let edit = edits.get(selected);
+  if (edit && !edit.sending && !loading && items.get(edit.seq)?.at !== edit.original.at) {
+    edits.delete(selected);
+    edit = undefined;
+  }
+  const canEdit = !!selected && !editBlocked();
   let previous: ChatItem | undefined;
   let next = frame.messages.firstChild;
   for (const block of blocks) {
@@ -194,7 +187,10 @@ function sync(): void {
     // 回合里的最后一组一直算进行中，步骤之间不来回切换。
     const active = block.type === "activity" && turnLive && (block === blocks.at(-1) || block.entries.some((entry) => isRunning(entry.item)));
     const parts: unknown[] = [cwd, speaker, turnLive, active];
-    if (block.type !== "activity") parts.push(block.item);
+    const editing = block.type === "item" && edit?.seq === block.seq ? edit : undefined;
+    const mayEdit = canEdit && !editing && block.type === "item" && block.item.type === "user" && !!rewindSupport(block.item);
+    if (editing) parts.push(editing);
+    else if (block.type !== "activity") parts.push(block.item, mayEdit);
     if (block.type === "workflow") parts.push(!!block.continued);
     if (block.type === "team") parts.push(...block.members.flatMap((member) => [member.seq, member.item]));
     if (block.type !== "item") parts.push(...block.entries.map((entry) => entry.item));
@@ -211,14 +207,19 @@ function sync(): void {
       const old = node;
       const context: ActivityContext = {
         cwd,
+        chat: selected,
         turnLive,
         tasks,
         isOpen: (id, fallback = false) => toggles.get(id) ?? fallback,
         toggled: (id, open) => void toggles.set(id, open),
       };
-      if (block.type === "item") {
+      if (editing) {
+        editing.view ??= buildEditor(editing);
+        node = itemShell(editing.original, before, editing.view.root);
+      } else if (block.type === "item") {
         node = renderItem(block.item, cwd, before, block.item.type === "changes" ? turnDiffs(block.seq) : []);
         if (block.item.type === "user" && block.item.files?.length) previewFiles(node, selected, frame.scroll);
+        if (mayEdit) editable(node as HTMLElement, () => openEdit(block.seq));
       }
       else node = itemShell(item, before, blockView(block, active, context));
       if (old) {
@@ -232,6 +233,8 @@ function sync(): void {
     }
     if (node === next) next = node.nextSibling;
     else frame.messages.insertBefore(node, next);
+    node.classList.toggle("chat-dropped", !!edit && block.seq > edit.seq);
+    if (editing && node !== view?.node) editing.view?.resize();
     stale.delete(key);
     previous = item;
   }
@@ -239,14 +242,28 @@ function sync(): void {
     views.get(key)!.node.remove();
     views.delete(key);
   }
-  const working = runningTasks(grouped, (seq) => ({ turnLive: running && seq >= turnStart, tasks }));
-  frame.tasks.hidden = !working.length;
-  keyed(frame.tasks, [selected, working], () => taskStrip(working, revealTask));
-  if (working.length && ticker === undefined) ticker = window.setInterval(() => frame && tickTasks(frame.messages), 1_000);
-  else if (!working.length && ticker !== undefined) {
+  const liveness = (seq: number) => ({ turnLive: running && seq >= turnStart, tasks });
+  const working = runningTasks(grouped, liveness, openedTasks(selected));
+  renderTaskStrip(frame.tasks, {
+    chat: selected,
+    tasks: working,
+    above: frame.permissions,
+    find: (seq) => {
+      const block = grouped.find((item) => item.seq === seq);
+      if (block?.type !== "subagent" && block?.type !== "workflow") return undefined;
+      return { block, context: { cwd, chat: selected, ...liveness(seq), isOpen: () => false } };
+    },
+  });
+  if (working.length && ticker === undefined) {
+    ticker = window.setInterval(() => {
+      if (frame) tickTasks(frame.messages);
+      tickTaskPanel();
+    }, 1_000);
+  } else if (!working.length && ticker !== undefined) {
     clearInterval(ticker);
     ticker = undefined;
   }
+  if (edit) refreshEditor(edit);
   if (stick) frame.scroll.scrollTop = frame.scroll.scrollHeight;
 }
 
@@ -268,7 +285,7 @@ async function load(chainId: string): Promise<void> {
   try {
     const snapshot = await window.cagemate.chats.open(chainId);
     if (selected !== chainId) return;
-    items = new Map([...snapshot.entries, ...buffered].map((entry) => [entry.seq, entry.item]));
+    items = new Map([...snapshot.entries.filter((entry) => entry.seq < bufferedCut), ...buffered].map((entry) => [entry.seq, entry.item]));
     live = snapshot.live;
     queues.set(chainId, snapshot.queue);
   } catch (err) {
@@ -276,6 +293,7 @@ async function load(chainId: string): Promise<void> {
   }
   loading = "";
   buffered = [];
+  bufferedCut = Infinity;
   paintAll();
   redraw();
 }
@@ -288,7 +306,9 @@ function switchTo(chainId: string, scope: string, key: string): void {
   items = new Map();
   live = null;
   toggles.clear();
+  closeTaskPanel();
   buffered = [];
+  bufferedCut = Infinity;
   loading = chainId;
   attachments = drafts.get(key)?.attachments ?? [];
   // 离开期间对话可能在后台用过，回来时重新取一次配置。
@@ -299,7 +319,7 @@ function switchTo(chainId: string, scope: string, key: string): void {
     hideSlash();
   }
   paintAll();
-  requestAnimationFrame(() => frame?.input.focus());
+  requestAnimationFrame(() => (edits.get(chainId)?.view?.input ?? frame?.input)?.focus());
   if (chainId) void load(chainId);
 }
 
@@ -361,6 +381,134 @@ async function submit(): Promise<void> {
     toast((err as Error).message);
   } finally {
     sending = false;
+    redraw();
+  }
+}
+
+// ---- 修改已发出的消息 ----
+
+/** 现在不能修改消息的原因。 */
+function editBlocked(): string | undefined {
+  if (live && live.status !== "ready") return "回复结束后才能修改消息";
+  if (live?.tasks?.length) return "还有子代理或工作流在运行，结束后才能修改消息";
+  return undefined;
+}
+
+function openEdit(seq: number): void {
+  const item = items.get(seq);
+  if (item?.type !== "user" || !selected) return;
+  const blocked = editBlocked();
+  if (blocked) return toast(blocked);
+  const opened = edits.get(selected);
+  if (opened?.sending) return;
+  if (opened && opened.text.trim() !== opened.original.text.trim() && !confirm("放弃另一条消息上还没发送的修改？")) return;
+  const edit: ChatEdit = { chainId: selected, seq, original: item, text: item.text, attachments: editAttachments(item), preparing: [], sending: false };
+  edits.set(selected, edit);
+  sync();
+  const input = edit.view?.input;
+  if (!input) return;
+  input.focus({ preventScroll: true });
+  input.setSelectionRange(input.value.length, input.value.length);
+  edit.view!.root.scrollIntoView({ block: "nearest" });
+}
+
+function closeEdit(edit: ChatEdit): void {
+  if (edit.sending || edits.get(edit.chainId) !== edit) return;
+  edits.delete(edit.chainId);
+  sync();
+  frame?.input.focus({ preventScroll: true });
+}
+
+async function prepareEdit(edit: ChatEdit, name: string, load: () => Promise<ChatAttachment[]>): Promise<void> {
+  if (edit.sending) return;
+  edit.preparing = [...edit.preparing, name];
+  refreshEditor(edit);
+  try {
+    for (const item of await load()) {
+      const limit = item.type === "image" ? IMAGE_COUNT : FILE_COUNT;
+      if (edit.attachments.filter((other) => other.type === item.type).length >= limit) toast(item.type === "image" ? `一次最多发送 ${limit} 张图片` : `一次最多发送 ${limit} 个文件`);
+      else edit.attachments = [...edit.attachments, item];
+    }
+  } catch (err) {
+    toast((err as Error).message);
+  } finally {
+    const rest = [...edit.preparing];
+    rest.splice(rest.indexOf(name), 1);
+    edit.preparing = rest;
+    refreshEditor(edit);
+  }
+}
+
+function buildEditor(edit: ChatEdit) {
+  return editorView(edit, {
+    sendKey,
+    changed: () => refreshEditor(edit),
+    submit: () => void submitEdit(edit),
+    cancel: () => closeEdit(edit),
+    addFiles: (files) => {
+      for (const file of files) void prepareEdit(edit, file.name, async () => [await attachFile(file)]);
+    },
+    pasteFiles: (files) => void prepareEdit(edit, "剪贴板内容", () => clipboardAttachments(files)),
+  });
+}
+
+/** 修改后仍交给原来处理这条消息的工具。 */
+function refreshEditor(edit: ChatEdit): void {
+  if (edit.chainId !== selected || edits.get(selected) !== edit) return;
+  const kind = kindOf(edit.original);
+  const view = live && kindKey(kindOf(live)) === kindKey(kind) ? live : null;
+  const config = setupFor(kind, view);
+  paintEditor(
+    edit,
+    {
+      key: [config?.setup.options, config?.loading, !!view],
+      fields: () => [
+        h("span", { class: "chat-edit-tool", textContent: toolName(kind.agent, kind.cli) }),
+        ...(config ? modelFields(config.setup, config.configure) : []),
+        config?.loading && h("span", { class: "chat-setup-loading", title: "正在读取模型和配置" }, h("span", { class: "spinner" }), "读取模型…"),
+      ],
+      sendKey: sendKey(),
+      blocked: edit.sending ? undefined : editBlocked(),
+    },
+    { submit: () => void submitEdit(edit), cancel: () => closeEdit(edit) },
+    (item) =>
+      attachmentCard(item, () => {
+        edit.attachments = edit.attachments.filter((other) => other !== item);
+        refreshEditor(edit);
+      }),
+  );
+}
+
+async function submitEdit(edit: ChatEdit): Promise<void> {
+  const conversation = current();
+  if (edit.sending || sending || conversation?.chainId !== edit.chainId) return;
+  const blocked = editBlocked() ?? (edit.preparing.length ? "附件还在处理，请稍候" : undefined);
+  if (blocked) return toast(blocked);
+  const text = edit.text.trim();
+  if (!text && !edit.attachments.length) return;
+  const kind = kindOf(edit.original);
+  edit.sending = true;
+  refreshEditor(edit);
+  try {
+    await window.cagemate.chats.send({
+      chainId: edit.chainId,
+      agent: kind.agent,
+      cli: kind.cli,
+      cwd: conversation.cwd,
+      text,
+      images: edit.attachments.flatMap((item) => (item.type === "image" ? [{ mimeType: item.mimeType, data: item.data }] : [])),
+      files: edit.attachments.flatMap((item) => (item.type === "file" ? [item.id] : [])),
+      edit: { seq: edit.seq, at: edit.original.at },
+    });
+    if (edits.get(edit.chainId) === edit) edits.delete(edit.chainId);
+    chosen.delete(edit.chainId);
+    limited.delete(edit.chainId);
+    if (selected === edit.chainId) frame?.input.focus({ preventScroll: true });
+    await refresh();
+  } catch (err) {
+    toast((err as Error).message);
+  } finally {
+    edit.sending = false;
     redraw();
   }
 }
@@ -510,19 +658,26 @@ function addFiles(files: File[]): void {
   for (const file of files) void prepare(file.name, async () => [await attachFile(file)]);
 }
 
-function pasteFiles(files: File[]): void {
-  void prepare("剪贴板内容", async () => {
-    // 从访达复制的文件要读系统剪贴板，粘贴事件里可能只有它的图标。
-    const copied = await window.cagemate.chats.attachClipboard();
-    return copied.length ? copied : Promise.all(files.map(attachFile));
-  });
+async function clipboardAttachments(files: File[]): Promise<ChatAttachment[]> {
+  // 从访达复制的文件要读系统剪贴板，粘贴事件里可能只有它的图标。
+  const copied = await window.cagemate.chats.attachClipboard();
+  return copied.length ? copied : Promise.all(files.map(attachFile));
 }
 
-function attachmentCard(attachment: ChatAttachment): HTMLElement {
-  const remove = lucideButton(X, "移除", () => {
-    attachments = attachments.filter((item) => item !== attachment);
-    renderAttachments();
-  });
+function pasteFiles(files: File[]): void {
+  void prepare("剪贴板内容", () => clipboardAttachments(files));
+}
+
+function attachmentCard(attachment: ChatAttachment, drop?: () => void): HTMLElement {
+  const remove = lucideButton(
+    X,
+    "移除",
+    drop ??
+      (() => {
+        attachments = attachments.filter((item) => item !== attachment);
+        renderAttachments();
+      }),
+  );
   if (attachment.type === "image") {
     return h("div", { class: "chat-attachment" }, zoomable(imageSource(attachment), "待发送的图片"), remove);
   }
@@ -531,7 +686,14 @@ function attachmentCard(attachment: ChatAttachment): HTMLElement {
   }
   return h(
     "div",
-    { class: "chat-attachment file", title: attachment.name },
+    {
+      class: "chat-attachment file previewable",
+      title: `点击预览\n${attachment.name}`,
+      onclick: (event: MouseEvent) => {
+        if (!(event.target as Element).closest("button")) void previewAttachment(attachment.id, attachment.name);
+      },
+      oncontextmenu: (event: MouseEvent) => attachmentMenu(event, event.currentTarget as HTMLElement, attachment.id, attachment.name),
+    },
     lucide(attachment.folder ? Folder : FileText),
     h("span", { class: "chat-file-name", textContent: attachment.name }),
     !attachment.folder && h("span", { class: "meta", textContent: bytes(attachment.size) }),
@@ -545,7 +707,7 @@ function renderAttachments(): void {
   // 图片数据很大，重画判断只看长度。
   const key = [shownKey, attachments.map((item) => (item.type === "file" ? item.id : item.data.length)), loadingNames];
   keyed(frame.images, key, () => [
-    ...attachments.map(attachmentCard),
+    ...attachments.map((item) => attachmentCard(item)),
     ...loadingNames.map((name) =>
       h("div", { class: "chat-attachment file" }, h("span", { class: "spinner" }), h("span", { class: "chat-file-name", textContent: name })),
     ),
@@ -679,18 +841,31 @@ function build(): Frame {
     event.preventDefault();
     addFiles(files);
   };
-  messages.addEventListener("click", (event) => {
+  const openLink = (event: MouseEvent) => {
     const target = event.target as HTMLElement;
     if (target instanceof HTMLImageElement && target.closest(".chat-images")) zoomImage(target.src);
     const file = target.closest<HTMLElement>("[data-file]");
-    if (file) void window.cagemate.chats.revealFile(selected, file.dataset.file!).catch((err: Error) => toast(err.message));
+    if (file) void previewAttachment(file.dataset.file!, file.dataset.name ?? "");
     const opener = target.closest<HTMLElement>("[data-open]");
     if (opener) {
       // 按钮在 summary 里，打开文件时不顺带展开对比。
       event.preventDefault();
-      revealTab(draftCwd, tabId("file", opener.dataset.open!));
-      changed();
+      openFile(opener.dataset.open!, current()?.cwd ?? draftCwd);
     }
+  };
+  setLinkContext(() => {
+    const conversation = current();
+    const agent = conversation?.latest.agent ?? currentKind()?.agent;
+    const account = conversation?.latest.accountId || state.status?.accounts.find((item) => item.agent === agent && item.current)?.id || "";
+    return { chat: selected, cwd: conversation?.cwd ?? draftCwd, scope: draftCwd, accountId: account };
+  });
+  messages.addEventListener("click", openLink);
+  messages.addEventListener("contextmenu", (event) => {
+    const file = (event.target as Element).closest<HTMLElement>("[data-file]");
+    if (file) attachmentMenu(event, file, file.dataset.file!, file.dataset.name ?? "");
+  });
+  composer.addEventListener("click", (event) => {
+    if ((event.target as Element).closest(".task-panel")) openLink(event);
   });
   root.replaceChildren(scroll, banner, permissions, composer);
   return { scroll, messages, pending, banner, permissions, queue, tasks, slash, images, input, toolbar };
@@ -916,7 +1091,7 @@ function permissionCard(permission: ChatPermission): HTMLElement {
     ),
     permission.workflow?.description && h("div", { textContent: permission.workflow.description }),
     !!permission.workflow?.phases.length && h("div", { class: "task-facts", textContent: `阶段：${permission.workflow.phases.join(" → ")}` }),
-    permission.input && h("pre", { class: "chat-input", textContent: permission.input }),
+    permission.input && outputBlock("chat-input", permission.input, cwd),
     ...toolParts(permission.content, cwd),
     h(
       "div",
@@ -994,9 +1169,12 @@ function redraw(): void {
   renderBanner(target.banner);
   renderQueue(target.queue, selected, queues.get(selected), !!live && live.status !== "ready", queueActions);
   keyed(target.permissions, [selected, live?.permissions.map((item) => item.id)], () => (live?.permissions ?? []).map(permissionCard));
+  placeTaskPanel();
   keyed(target.pending, [live?.status, live?.compacting, live?.permissions.length, !items.size, selected, loading], () => {
     if (live && live.status !== "ready" && !live.permissions.length) {
-      return [h("span", { class: "spinner" }), h("span", { textContent: live.status === "starting" ? `正在启动 ${toolName(live.agent, live.cli)}…` : live.compacting ? "正在压缩上下文…" : "正在回复…" })];
+      const replying = live.status !== "starting" && !live.compacting;
+      const text = live.status === "starting" ? `正在启动 ${toolName(live.agent, live.cli)}` : live.compacting ? "正在压缩上下文" : "正在回复";
+      return [steady(h("span", { class: replying ? "chat-waiting replying" : "chat-waiting" }, busyIcon(), h("span", { class: "chat-label running", textContent: text })))];
     }
     if (loading) return [h("span", { textContent: "载入中…" })];
     if (!items.size) return [h("span", { textContent: "Agent 在虚拟机里运行，读写文件和执行命令都在隔离环境中。" })];
@@ -1027,6 +1205,20 @@ function onEvent(event: ChatEvent): void {
       return;
     }
     for (const entry of event.entries) items.set(entry.seq, entry.item);
+    sync();
+    return;
+  }
+  if (event.type === "truncate") {
+    edits.delete(event.chainId);
+    if (event.chainId !== selected) return;
+    closeTaskPanel();
+    toggles.clear();
+    if (loading) {
+      bufferedCut = Math.min(bufferedCut, event.from);
+      buffered = buffered.filter((entry) => entry.seq < event.from);
+      return;
+    }
+    for (const seq of [...items.keys()]) if (seq >= event.from) items.delete(seq);
     sync();
     return;
   }

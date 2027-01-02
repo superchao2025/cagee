@@ -72,3 +72,25 @@ export function pruneOrder(order: string[], known: ReadonlySet<string>): string[
   const next = order.filter((id) => isFileTab(id) || known.has(id));
   return next.length === order.length ? order : next;
 }
+
+/** 把标签挪到另一个标签的前面或后面；夹在中间、暂时不显示的标签留在原处。 */
+export function moveTab(order: string[], id: string, anchor: string, after: boolean): string[] {
+  if (id === anchor || !order.includes(id) || !order.includes(anchor)) return order;
+  const next = order.filter((item) => item !== id);
+  next.splice(next.indexOf(anchor) + (after ? 1 : 0), 0, id);
+  return next;
+}
+
+/** 拖动中的标签该落到第几位：前沿越过邻居的中线就和它换位。left 是拖动后的左边缘，宽度按原来的顺序给出。 */
+export function dropIndex(widths: readonly number[], from: number, left: number): number {
+  const right = left + (widths[from] ?? 0);
+  let index = from;
+  let start = 0;
+  widths.forEach((width, at) => {
+    const middle = start + width / 2;
+    if (at < from && left < middle) index--;
+    if (at > from && right > middle) index++;
+    start += width;
+  });
+  return index;
+}

@@ -177,10 +177,12 @@ function cacheCard(status: Status): HTMLElement {
 
 export function renderProjectsTab(body: HTMLElement, status: Status): void {
   const { workspaces, projectTree, dependencies, hostBridge } = status.config;
-  const at = frame(body, "projects", () =>
+  const live = !!status.vm.liveShares;
+  const running = status.vm.running;
+  const at = frame(body, `projects:${live}:${running}`, () =>
     page(
       "项目与目录",
-      "与虚拟机共享的目录。新增或移除后虚拟机会自动重启",
+      live ? "与虚拟机共享的目录。新增或移除项目后立即生效" : running ? "与虚拟机共享的目录。新增或移除后虚拟机会自动重启" : "与虚拟机共享的目录",
       [button("新建分组", () => void createProjectGroup(), { icon: FolderPlus }), button("添加已有目录", () => newProject(), { icon: FolderOpen }), button("新建项目", () => newProject(undefined, "create"), { icon: Plus, primary: true })],
       slot("list"),
       slot("cache"),
@@ -202,7 +204,7 @@ export function renderProjectsTab(body: HTMLElement, status: Status): void {
         "项目目录",
         {
           note: `${workspaces.length} 个`,
-          info: "项目目录新增或移除后会自动重启虚拟机，正在运行的会话会中断。分组只整理左侧列表，最多嵌套两层，不会改变共享范围。别名只改显示名称，不改目录。双击项目可以改别名，拖到分组上可以移动。",
+          info: `${live ? "项目目录新增或移除后立即生效，不用重启虚拟机。" : running ? "项目目录新增或移除后会自动重启虚拟机，正在运行的会话会中断。" : ""}分组只整理左侧列表，最多嵌套两层，不会改变共享范围。别名只改显示名称，不改目录。双击项目可以改别名，拖到分组上可以移动。`,
           actions: [search],
         },
         holder,

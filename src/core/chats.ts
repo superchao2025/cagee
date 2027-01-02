@@ -1,6 +1,8 @@
 // 对话页的历史：ACP 更新合并成消息条目、存进数据库，以及换工具时的交接文本。
 // 界面只从这里引用类型。
 import type { ContentBlock, SessionUpdate, ToolCallContent, ToolCallStatus, ToolKind } from "@agentclientprotocol/sdk";
+import { createHash } from "node:crypto";
+import { STORED_IMAGE } from "./chatLinks";
 import {
   cleanReport,
   defined,
@@ -38,7 +40,7 @@ export interface ChatImage {
   data: string;
 }
 
-export type ChatToolContent = { type: "text"; text: string } | { type: "diff"; path: string; oldText: string; newText: string };
+export type ChatToolContent = { type: "text"; text: string; /** 另存的图片的引用。 */ image?: string } | { type: "diff"; path: string; oldText: string; newText: string };
 
 export interface ChatPlanEntry {
   content: string;
@@ -151,9 +153,38 @@ function blockText(block: ContentBlock): string {
   return "text" in block.resource ? block.resource.text : block.resource.uri;
 }
 
-function toolContent(content: ToolCallContent[]): ChatToolContent[] {
+/** 把图片另存起来，返回引用；存不了时返回 undefined。 */
+export type KeepImage = (dataUrl: string) => string | undefined;
+
+const KEPT_IMAGE = /^image\/(png|jpeg|gif|webp)$/;
+const KEPT_IMAGE_LIMIT = 8_000_000;
+
+export const imageRef = (dataUrl: string): string => createHash("sha256").update(dataUrl).digest("hex").slice(0, 32);
+
+function keepImage(block: ContentBlock, keep?: KeepImage): string | undefined {
+  if (!keep || block.type !== "image" || !KEPT_IMAGE.test(block.mimeType) || !block.data || block.data.length > KEPT_IMAGE_LIMIT) return undefined;
+  return keep(`data:${block.mimeType};base64,${block.data}`);
+}
+
+/** 回复里的图片和文件链接写成 Markdown，界面上可以点开。 */
+function replyText(block: ContentBlock, keep?: KeepImage): string {
+  if (block.type === "image") {
+    const ref = keepImage(block, keep);
+    if (ref) return `\n\n![图片](${STORED_IMAGE}${ref})\n\n`;
+    if (block.uri && /^(file:\/\/)?\//.test(block.uri)) return `\n\n![图片](<${block.uri}>)\n\n`;
+  }
+  if (block.type === "resource_link" && /^(https?:\/\/|file:\/\/|\/)/.test(block.uri)) {
+    return `[${(block.title || block.name || block.uri).replace(/[[\]\n]/g, " ")}](<${block.uri}>)`;
+  }
+  return blockText(block);
+}
+
+function toolContent(content: ToolCallContent[], keep?: KeepImage): ChatToolContent[] {
   return content.flatMap((item): ChatToolContent[] => {
-    if (item.type === "content") return [{ type: "text", text: clip(blockText(item.content)) }];
+    if (item.type === "content") {
+      const image = keepImage(item.content, keep);
+      return [{ type: "text", text: clip(blockText(item.content)), ...(image ? { image } : {}) }];
+    }
     if (item.type === "diff") return [{ type: "diff", path: item.path, oldText: clip(item.oldText ?? ""), newText: clip(item.newText) }];
     return [];
   });
@@ -337,12 +368,12 @@ function appendText(items: ChatItem[], type: "assistant" | "thought", text: stri
  * 续接时 agent 重放的历史不要交给这里，否则会重复。
  * parent 是子代理会话对应的发起调用；Claude 不分会话，从 _meta 里取。
  */
-export function mergeUpdate(items: ChatItem[], update: SessionUpdate, origin: ChatOrigin, now = Date.now(), parent?: string): number {
+export function mergeUpdate(items: ChatItem[], update: SessionUpdate, origin: ChatOrigin, now = Date.now(), parent?: string, keep?: KeepImage): number {
   const parentId = parent ?? (update._meta as ToolMeta | null | undefined)?.claudeCode?.parentToolUseId;
   if (update.sessionUpdate === "agent_message_chunk" || update.sessionUpdate === "agent_thought_chunk") {
     const type = update.sessionUpdate === "agent_message_chunk" ? "assistant" : "thought";
-    if (parentId) return type === "assistant" ? appendReport(items, laneOwner(items, parentId, origin), blockText(update.content), update.messageId ?? undefined) : -1;
-    return appendText(items, type, blockText(update.content), update.messageId ?? undefined, origin, now);
+    if (parentId) return type === "assistant" ? appendReport(items, laneOwner(items, parentId, origin), replyText(update.content, keep), update.messageId ?? undefined) : -1;
+    return appendText(items, type, type === "assistant" ? replyText(update.content, keep) : blockText(update.content), update.messageId ?? undefined, origin, now);
   }
   if (update.sessionUpdate === "tool_call" || update.sessionUpdate === "tool_call_update") {
     let index = -1;
@@ -363,7 +394,7 @@ export function mergeUpdate(items: ChatItem[], update: SessionUpdate, origin: Ch
       ...(update.title ? { title: update.title } : {}),
       ...(update.kind ? { kind: update.kind } : {}),
       ...(update.status ? { status: update.status } : {}),
-      content: update.content ? toolContent(update.content) : [...previous.content],
+      content: update.content ? toolContent(update.content, keep) : [...previous.content],
       locations: update.locations ? update.locations.map((item) => item.path) : [...previous.locations],
     };
     if (next.type !== "tool") return -1;
@@ -464,6 +495,27 @@ export function saveChatItems(chainId: string, entries: ChatEntry[], file = path
   }, file);
 }
 
+/** 删掉第 from 条及之后的历史。 */
+export function truncateChatItems(chainId: string, from: number, file = paths.database): void {
+  database(file).prepare("DELETE FROM chat_items WHERE chain_id = ? AND seq >= ?").run(chainId, from);
+}
+
 export function deleteChatItems(chainId: string, file = paths.database): void {
-  database(file).prepare("DELETE FROM chat_items WHERE chain_id = ?").run(chainId);
+  transaction((db) => {
+    db.prepare("DELETE FROM chat_items WHERE chain_id = ?").run(chainId);
+    db.prepare("DELETE FROM chat_texts WHERE chain_id = ?").run(chainId);
+  }, file);
+}
+
+/** 条目里只留引用的长文本，按内容编号，展开时才读。 */
+export function saveChatTexts(chainId: string, texts: Record<string, string>, file = paths.database): void {
+  transaction((db) => {
+    const statement = db.prepare("INSERT OR IGNORE INTO chat_texts (chain_id, id, data) VALUES (?, ?, ?)");
+    for (const [id, text] of Object.entries(texts)) if (typeof text === "string") statement.run(chainId, id, text);
+  }, file);
+}
+
+export function loadChatText(chainId: string, id: string, file = paths.database): string | undefined {
+  const row = database(file).prepare("SELECT data FROM chat_texts WHERE chain_id = ? AND id = ?").get(chainId, id) as { data: string } | undefined;
+  return row?.data;
 }

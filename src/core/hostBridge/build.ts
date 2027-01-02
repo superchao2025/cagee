@@ -17,12 +17,14 @@ export const SHIM_TOOLS = [
   "adb", "emulator", "avdmanager", "sdkmanager", "aapt", "aapt2", "apksigner", "zipalign", "bundletool",
   "xcodebuild", "xcrun", "swift", "pod", "fastlane", "ios-deploy", "xcodegen", "tuist",
   "flutter", "dart",
+  "open",
 ] as const;
 
 /** 虚拟机里可能另有用途，只能用 `mac <命令>` 明确转发。 */
 export const EXPLICIT_TOOLS = [
   "node", "npm", "npx", "pnpm", "yarn", "bun", "go", "cargo", "rustc", "rustup", "make", "cmake", "ninja", "clang",
   "python3", "pip3", "uv", "poetry", "ruby", "bundle", "dotnet", "git",
+  "pgrep", "ps", "pkill", "kill", "killall",
 ] as const;
 
 const ALLOWED = new Set<string>([...SHIM_TOOLS.filter((name) => name !== "mac"), ...EXPLICIT_TOOLS]);
@@ -117,10 +119,28 @@ export function adbCommand(args: readonly string[]): string | undefined {
   return undefined;
 }
 
+const GUEST_HOME = "/home/cage/";
+/** 启动应用、查看和结束进程的命令，参数里常写 ~/… 形式的应用路径。 */
+const APP_TOOLS = new Set(["open", "pgrep", "pkill"]);
+
+/** 虚拟机 shell 会把 ~ 展开成 /home/cage；对应到本机家目录下已共享的路径时换过去。 */
+function appArgs(args: string[], shared: readonly string[], home: string): string[] {
+  const end = args.indexOf("--args");
+  return args.map((arg, index) => {
+    if ((end >= 0 && index > end) || !arg.startsWith(GUEST_HOME)) return arg;
+    try {
+      return resolveShared(path.join(home, arg.slice(GUEST_HOME.length)), shared);
+    } catch {
+      return arg;
+    }
+  });
+}
+
 /** 确定本机实际执行的程序。工作目录和项目脚本必须在已添加的项目内。extra 是登记表里清单外的工具。 */
 export function planBuild(request: BuildRequest, shared: readonly string[], env: NodeJS.ProcessEnv, extra: readonly string[] = []): BuildPlan {
   const cwd = resolveShared(request.cwd, shared);
-  const guestOnly = request.args.find((arg) => arg.startsWith("/home/cage/"));
+  const args = APP_TOOLS.has(request.tool) ? appArgs(request.args, shared, env.HOME || os.homedir()) : request.args;
+  const guestOnly = args.find((arg) => arg.startsWith(GUEST_HOME));
   if (guestOnly) throw new Error(`本机看不到虚拟机内的路径，请改用项目目录：${guestOnly}`);
 
   if (request.tool.includes("/")) {
@@ -140,7 +160,7 @@ export function planBuild(request: BuildRequest, shared: readonly string[], env:
   const file = which(request.tool, env.PATH ?? "");
   if (!file) throw new Error(`本机没有找到 ${request.tool}。执行 mac env need ${request.tool}，由 Cagemate 查找或经用户确认后安装`);
   const filtered = request.tool === "adb" && !ADB_SERVER_COMMANDS.has(adbCommand(request.args) ?? "");
-  return { file, args: request.args, cwd, env: filtered ? { ...env, ADB_SERVER_SOCKET: `localfilesystem:${paths.adbSocket}` } : env };
+  return { file, args, cwd, env: filtered ? { ...env, ADB_SERVER_SOCKET: `localfilesystem:${paths.adbSocket}` } : env };
 }
 
 /** 从登录 shell 的输出里取环境变量；rc 文件自己打印的内容在标记之外。 */

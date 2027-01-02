@@ -1,5 +1,5 @@
 // 测试用的假 ACP agent：按提示词内容模拟回复、权限请求和长时间运行。
-import { writeFileSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { Readable, Writable } from "node:stream";
 import { agent, methods, ndJsonStream } from "@agentclientprotocol/sdk";
 
@@ -17,7 +17,7 @@ let sessionMeta;
 let endWorkflow;
 
 /** 后台工作流：回合先结束，下一条消息时才收尾。 */
-async function workflow(sessionId, client) {
+async function workflow(sessionId, client, early) {
   const send = (update) => client.notify(methods.client.session.update, { sessionId, update: { toolCallId: "wf", ...update } });
   const meta = (extra = {}) => ({ claudeCode: { toolName: "Workflow", ...extra } });
   const task = (subtype, fields) =>
@@ -34,6 +34,7 @@ async function workflow(sessionId, client) {
   await send({ sessionUpdate: "tool_call_update", _meta: meta({ toolResponse: { status: "async_launched", taskId: "w1", runId: "wf_1" } }) });
   await send({ sessionUpdate: "tool_call_update", status: "completed", rawOutput: "Workflow launched in background. Task ID: w1", _meta: meta() });
   await task("task_progress", { description: "一: a", usage: { total_tokens: 10, tool_uses: 1, duration_ms: 100 }, workflow_progress: [{ type: "workflow_agent", index: 1, label: "a", phaseIndex: 1, state: "progress" }] });
+  if (early) await task("task_progress", { workflow_progress: [{ type: "workflow_agent", index: 2, agentId: "g2", label: "b", phaseIndex: 1, state: "done", resultPreview: "{\"sum…" }] });
   endWorkflow = () => task("task_notification", { status: "completed", summary: "done", workflow_progress: [{ type: "workflow_agent", index: 1, label: "a", phaseIndex: 1, state: "done" }] });
 }
 const chunk = (sessionId, client, text) =>
@@ -82,14 +83,53 @@ async function subagent(kind, sessionId, client) {
   await chunk(sessionId, client, "好了");
 }
 
+/** --history=文件：像真的工具那样保存会话，重放时给出可回退的位置。 */
+const store = process.argv.find((arg) => arg.startsWith("--history="))?.slice("--history=".length);
+const sessions = () => (existsSync(store) ? JSON.parse(readFileSync(store, "utf8")) : {});
+const keep = (id, turns) => writeFileSync(store, JSON.stringify({ ...sessions(), [id]: turns }));
+const remember = (id, prompt) => store && keep(id, [...(sessions()[id] ?? []), prompt.filter((block) => block.type === "text").map((block) => block.text)]);
+const newId = () => (store ? `native-${Object.keys(sessions()).length + 1}` : `native-${process.pid}`);
+const grok = process.argv.includes("--grok");
+
+async function replay(sessionId, client) {
+  const send = (update) => client.notify(methods.client.session.update, { sessionId, update });
+  for (const [index, blocks] of (sessions()[sessionId] ?? []).entries()) {
+    const id = `${sessionId}-${index}`;
+    if (grok) await send({ sessionUpdate: "user_message_chunk", content: { type: "text", text: blocks.join(" ") }, _meta: { messageId: id, promptIndex: index } });
+    else {
+      for (const text of blocks) await send({ sessionUpdate: "user_message_chunk", messageId: id, content: { type: "text", text } });
+      if (index) {
+        await send({ sessionUpdate: "cursor_update", cursorId: `before:${index}`, capabilities: { fork: {} }, anchor: { type: "user_message", messageId: id, position: "before" } });
+      }
+    }
+    await send({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "重放" } });
+  }
+}
+const any = (params) => params;
+
 agent({ name: "fake" })
+  .onRequest("session/fork", any, ({ params }) => {
+    if (process.argv.includes("--no-fork")) throw new Error("fork refused");
+    const id = newId();
+    keep(id, sessions()[params.sessionId].slice(0, Number(params.cursorId.split(":")[1])));
+    return { sessionId: id, configOptions: configOptions() };
+  })
+  .onRequest(methods.agent.session.close, () => ({}))
+  .onRequest("_x.ai/rewind/points", any, ({ params }) => ({
+    rewind_points: (sessions()[params.sessionId] ?? []).map((blocks, index) => ({ prompt_index: index, prompt_preview: blocks.join(" ").split("\n")[0], messageId: `${params.sessionId}-${index}` })),
+  }))
+  .onRequest("_x.ai/rewind/execute", any, ({ params }) => {
+    if (params.mode !== "conversation_only" || !params.force) return { success: false, error: "bad request" };
+    keep(params.sessionId, sessions()[params.sessionId].slice(0, params.targetPromptIndex));
+    return { success: true, error: null };
+  })
   .onRequest(methods.agent.initialize, ({ params }) => {
     capabilities = params.clientCapabilities;
     const image = !process.argv.includes("--no-image");
-    return { protocolVersion: 1, agentCapabilities: { loadSession: true, promptCapabilities: { image } }, authMethods: [] };
+    return { protocolVersion: 1, agentCapabilities: { loadSession: true, promptCapabilities: { image }, ...(store ? { sessionCapabilities: { close: {}, ...(grok ? {} : { fork: {} }) } } : {}) }, authMethods: [] };
   })
   .onRequest(methods.agent.session.new, ({ params }) => ((sessionMeta = params._meta), {
-    sessionId: `native-${process.pid}`,
+    sessionId: store ? ((id) => (keep(id, []), id))(newId()) : newId(),
     modes: { currentModeId: "agent", availableModes: [{ id: "agent", name: "Agent" }, { id: "plan", name: "Plan" }] },
     configOptions: configOptions(),
   }))
@@ -103,7 +143,8 @@ agent({ name: "fake" })
   })
   .onRequest(methods.agent.session.load, async ({ params, client }) => {
     if (params.sessionId === "missing") throw new Error("not found");
-    await chunk(params.sessionId, client, "重放的旧内容");
+    if (store) await replay(params.sessionId, client);
+    else await chunk(params.sessionId, client, "重放的旧内容");
     if (configOptions()) return { configOptions: configOptions() };
     if (process.argv.includes("--compress")) {
       setTimeout(() => client.notify(methods.client.session.update, { sessionId: params.sessionId, update: { sessionUpdate: "available_commands_update", availableCommands: [{ name: "compress", description: "" }] } }), 100);
@@ -114,6 +155,7 @@ agent({ name: "fake" })
     const { sessionId } = params;
     const text = params.prompt.map((block) => (block.type === "text" ? block.text : `[${block.type}]`)).join("\n");
     const send = (update) => client.notify(methods.client.session.update, { sessionId, update });
+    remember(sessionId, params.prompt);
     if (text === "/compact" || text === "/compress") {
       await send({ sessionUpdate: "tool_call", toolCallId: "c1", title: "Compact conversation", kind: "think", status: "in_progress" });
       if (process.argv.includes("--compact-fails")) {
@@ -128,7 +170,7 @@ agent({ name: "fake" })
       await send({ sessionUpdate: "usage_update", used: 80, size: 100 });
       await chunk(sessionId, client, "好");
     } else if (text.includes("能力")) await chunk(sessionId, client, JSON.stringify(capabilities));
-    else if (text.includes("跑工作流")) await workflow(sessionId, client);
+    else if (text.includes("跑工作流")) await workflow(sessionId, client, text.includes("先完成一个"));
     else if (text.includes("收尾")) await endWorkflow();
     else if (text.includes("子代理 ")) await subagent(text.split("子代理 ")[1].split("\n")[0], sessionId, client);
     else if (text.includes("改文件")) {

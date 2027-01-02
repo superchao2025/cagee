@@ -3,6 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import type { Share } from "../checks/runner";
 import { paths } from "../paths";
+import { LIVE_SHARE_ENV } from "./liveShares";
 
 export const SSH_VSOCK_PORT = 2222;
 export const GATE_VSOCK_PORT = 1080;
@@ -85,8 +86,10 @@ export class VfkitProcess {
   constructor(binary: string, spec: VfkitSpec) {
     this.args = vfkitArgs(spec);
     fs.rmSync(paths.sshSocket, { force: true });
+    fs.rmSync(paths.shareSocket, { force: true });
     const log = fs.openSync(path.join(paths.logs, "vfkit.log"), "a", 0o600);
-    this.child = spawn(binary, this.args, { stdio: ["ignore", log, log] });
+    // 只有带相应补丁的 vfkit 认这个变量，其他版本忽略。
+    this.child = spawn(binary, this.args, { stdio: ["ignore", log, log], env: { ...process.env, [LIVE_SHARE_ENV]: paths.shareSocket } });
     fs.closeSync(log);
     fs.writeFileSync(pidFile(), String(this.child.pid ?? ""), { mode: 0o600 });
     this.exited = new Promise((resolve) => {

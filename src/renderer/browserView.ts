@@ -9,6 +9,19 @@ let remoteClipboard = "";
 let ensured = false;
 let wasVisible = false;
 let refreshTimer: number | undefined;
+let opening = false;
+
+/** 在虚拟机浏览器里打开链接；打开期间不另外拉起空白窗口。 */
+export async function openInBrowser(url: string, accountId: string): Promise<void> {
+  opening = true;
+  try {
+    await window.cagemate.openLink(url, accountId);
+  } finally {
+    opening = false;
+    renderBrowser();
+    scheduleFullFrame();
+  }
+}
 
 const visible = () => state.view === "browser" || (state.view === "workspace" && state.split) || state.view === "login";
 
@@ -72,7 +85,7 @@ export function renderBrowser(): void {
   wasVisible = nowVisible;
   // 每次进入浏览器页只尝试一次；登录时的浏览器由 CLI 自己打开。
   if (state.view !== "browser") ensured = false;
-  else if (running && !ensured && state.status?.gate.mode === "open") {
+  else if (running && !ensured && !opening && state.status?.gate.mode === "open") {
     ensured = true;
     const account = state.status.accounts.find((a) => a.agent === "claude" && a.current);
     void window.cagemate.ensureBrowser(account?.id ?? "").catch((err: Error) => toast(err.message));

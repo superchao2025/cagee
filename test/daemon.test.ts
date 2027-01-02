@@ -1,3 +1,4 @@
+import type { ResetCredits } from "../src/core/accounts";
 import fs from "node:fs";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -26,13 +27,15 @@ afterEach(async () => {
   for (const daemon of daemons.splice(0)) await daemon.dispose();
 });
 
-const usage: Record<string, { loggedIn: boolean; identity: string; windows: { name: string; used: number }[] }> = {};
+const usage: Record<string, { loggedIn: boolean; identity: string; windows: { name: string; used: number }[]; resets?: ResetCredits }> = {};
 
-function createDaemon(): Daemon {
+function createDaemon(prepare?: (vm: FakeVm) => void): Daemon {
   const gate = new Gate();
+  const vm = new FakeVm(gate);
+  prepare?.(vm);
   const daemon = new Daemon({
     gate,
-    vm: new FakeVm(gate),
+    vm,
     probes: {
       sampleExit: async () => EXIT_IP,
       locate: async (_dialer, ip) => location(ip),
@@ -610,6 +613,39 @@ describe("依赖目录", () => {
     expect(daemon.status().vm.needsRestart).toBe(false);
   });
 
+  it("支持运行中增减目录时不重启，失败后退回重启", async () => {
+    let starts = 0;
+    let fail = false;
+    const daemon = createDaemon((vm) => {
+      const start = vm.start.bind(vm);
+      vm.start = async (config) => {
+        starts++;
+        await start(config);
+      };
+      Object.assign(vm, {
+        liveShares: true,
+        syncWorkspaces: async (dirs: string[]) => {
+          if (fail) throw new Error("挂不上");
+          vm.mountedWorkspaces = outermostDirs(dirs);
+        },
+      });
+    });
+    await daemon.up();
+    expect(daemon.status().vm.liveShares).toBe(true);
+    const extra = fs.realpathSync(tempDir("live-"));
+    await daemon.updateConfig({ workspaces: [workspace, extra] });
+    expect(daemon.status().vm.workspaces).toEqual(outermostDirs([workspace, extra]));
+    await daemon.updateConfig({ workspaces: [workspace] });
+    expect(daemon.status().vm.workspaces).toEqual([workspace]);
+    expect(starts).toBe(1);
+
+    fail = true;
+    await daemon.updateConfig({ workspaces: [workspace, extra] });
+    expect(starts).toBe(2);
+    expect(daemon.status().vm.workspaces).toEqual(outermostDirs([workspace, extra]));
+    expect(daemon.status().vm.needsRestart).toBe(false);
+  });
+
   it("调整项目分组不会重启虚拟机，新增项目会补进分组树", async () => {
     const daemon = createDaemon();
     await daemon.up();
@@ -771,6 +807,25 @@ describe("依赖目录", () => {
     expect(resumed.remoteCommand).toContain("'--resume'");
     expect(resumed.remoteCommand).toContain(`'--native' '${original}'`);
     expect(resumed.remoteCommand).not.toContain(restarted);
+  });
+
+  it("记下赠送的重置次数，没查到时沿用，换了身份或退出登录就清掉", async () => {
+    const daemon = createDaemon();
+    const account = addAccount(daemon, "A", "a");
+    await daemon.up();
+    await daemon.refreshUsage(account.id);
+    const resets = { available: 1, items: [{ kind: "full", count: 1, expiresAt: null }] };
+    const base = { loggedIn: true, identity: "a", windows: [{ name: "5h", used: 10 }] };
+    usage[account.id] = { ...base, resets };
+    expect((await daemon.refreshUsage(account.id, true)).resets).toEqual(resets);
+    usage[account.id] = base;
+    expect((await daemon.refreshUsage(account.id)).resets).toEqual(resets);
+    usage[account.id] = { ...base, identity: "b" };
+    expect((await daemon.refreshUsage(account.id)).resets).toBeUndefined();
+    usage[account.id] = { ...base, resets };
+    await daemon.refreshUsage(account.id);
+    usage[account.id] = { loggedIn: false, identity: "", windows: [] };
+    expect((await daemon.refreshUsage(account.id)).resets).toBeUndefined();
   });
 
   it("通过对应 CLI 列出模型，换环境工具时清空旧模型", async () => {

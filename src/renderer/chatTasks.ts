@@ -1,5 +1,5 @@
 // 子代理和动态工作流的卡片：标题行看状态和进度，展开看任务、经过和结论。
-import { Bot, Circle, CircleCheck, CircleDashed, CircleMinus, CirclePause, CircleStop, CircleX, Hourglass, TriangleAlert, Users, Workflow, type IconNode } from "lucide";
+import { Bot, ChevronUp, Circle, CircleCheck, CircleDashed, CircleMinus, CirclePause, CircleStop, CircleX, Hourglass, TriangleAlert, Users, Workflow, type IconNode } from "lucide";
 import {
   activitySummary,
   agentDetail,
@@ -21,15 +21,16 @@ import {
   type ChatView,
   type PhaseView,
   type ShownState,
+  type StripTask,
   type SubagentBlock,
   type TimelinePart,
   type WorkflowBlock,
 } from "../core/chatGroups";
-import { parseJson, plainText, taskActive, toolText, workflowName, workflowOf, type ChatWorkflow, type WorkflowAgent } from "../core/chatTasks";
+import { parseCutJson, parseJson, plainText, taskActive, toolText, workflowName, workflowOf, type ChatWorkflow, type WorkflowAgent } from "../core/chatTasks";
 import { activityView, counts, fold, present, step, type ActivityContext, type Part } from "./chatActivity";
-import { h } from "./dom";
+import { h, keyed } from "./dom";
 import { lucide } from "./lucideIcon";
-import { renderMarkdown } from "./markdown";
+import { linkify, renderMarkdown } from "./markdown";
 
 const span = (className: string, text: string, title = ""): HTMLElement => h("span", { class: className, textContent: text, title });
 
@@ -86,7 +87,7 @@ const scalar = (value: unknown): boolean => value === null || typeof value !== "
 const empty = (value: unknown): boolean => value === null || value === undefined || value === "" || (typeof value === "object" && !Object.keys(value).length);
 
 function valueView(value: unknown, cwd: string, depth: number): HTMLElement {
-  if (typeof value === "string") return value.length > 80 || /[\n`*]/.test(value) ? renderMarkdown(value, cwd) : span("task-value", value);
+  if (typeof value === "string") return value.length > 80 || /[\n`*]/.test(value) ? renderMarkdown(value, cwd) : h("span", { class: "task-value" }, ...linkify(value, cwd));
   if (scalar(value)) return span("task-value", typeof value === "boolean" ? (value ? "是" : "否") : String(value));
   if (depth > 5) return h("pre", { class: "chat-output", textContent: JSON.stringify(value, null, 2) });
   if (Array.isArray(value)) {
@@ -115,8 +116,49 @@ function valueView(value: unknown, cwd: string, depth: number): HTMLElement {
 function resultView(text: string, cwd: string): HTMLElement {
   const data = parseJson(text);
   if (data !== undefined) return h("div", { class: "task-result" }, valueView(data, cwd, 0));
+  const partial = parseCutJson(text);
+  if (partial !== undefined) return h("div", { class: "task-result" }, valueView(partial, cwd, 0), h("div", { class: "task-facts task-cut", textContent: "这里只是开头一段预览。" }));
   if (/^\s*[[{]\s*["{]/.test(text)) return h("pre", { class: "chat-output", textContent: text });
   return h("div", { class: "task-result" }, renderMarkdown(text, cwd));
+}
+
+const TEXT_CACHE = 8_000_000;
+const texts = new Map<string, string>();
+const loadingTexts = new Map<string, Promise<string | null>>();
+
+function loadText(chat: string, ref: string): Promise<string | null> {
+  let loading = loadingTexts.get(ref);
+  if (!loading) {
+    loading = window.cagemate
+      .api<{ text: string | null }>("POST", "/chats/texts", { chainId: chat, id: ref })
+      .then(({ text }) => {
+        if (text === null) return null;
+        texts.set(ref, text);
+        let size = [...texts.values()].reduce((sum, item) => sum + item.length, 0);
+        for (const [key, item] of texts) {
+          if (size <= TEXT_CACHE || key === ref) break;
+          texts.delete(key);
+          size -= item.length;
+        }
+        return text;
+      })
+      .finally(() => loadingTexts.delete(ref));
+    loadingTexts.set(ref, loading);
+  }
+  return loading;
+}
+
+/** 另存的全文展开时才读；读过的直接画，进度刷新时滚动位置不丢。 */
+function fullView(text: string, ref: string | undefined, context: ActivityContext, build: (text: string) => HTMLElement): HTMLElement {
+  if (!ref || !context.chat) return build(text);
+  const known = texts.get(ref);
+  if (known !== undefined) return build(known);
+  const holder = h("div", { class: "task-facts", textContent: "正在读取完整内容…" });
+  loadText(context.chat, ref).then(
+    (full) => holder.replaceWith(build(full ?? text)),
+    () => holder.replaceWith(build(text)),
+  );
+  return holder;
 }
 
 // ---- 子代理 ----
@@ -224,8 +266,9 @@ function agentRow(agent: WorkflowAgent, seq: number, context: ActivityContext): 
     return [
       h("div", { class: "task-facts", textContent: facts.filter(Boolean).join(" · ") }),
       !!agent.error && agent.state !== "done" && alert(agent.state === "failed" ? "danger" : "warning", agent.error),
-      !!agent.result && section("结果", resultView(agent.result, context.cwd)),
-      !!agent.prompt && aside(`wp:${seq}:${agent.index}`, "任务", excerpt(agent.prompt), context, () => [h("div", { class: "task-prompt" }, renderMarkdown(agent.prompt!, context.cwd))], !agent.result),
+      !!agent.result && section("结果", fullView(agent.result, agent.resultRef, context, (text) => resultView(text, context.cwd))),
+      !!agent.prompt &&
+        aside(`wp:${seq}:${agent.index}`, "任务", excerpt(agent.prompt), context, () => [fullView(agent.prompt!, agent.promptRef, context, (text) => h("div", { class: "task-prompt" }, renderMarkdown(text, context.cwd)))], !agent.result),
     ];
   });
 }
@@ -282,7 +325,8 @@ function workflowBody(block: WorkflowBlock, workflow: ChatWorkflow, state: Shown
     extra.length > 0 && h("div", { class: "task-timeline" }, ...present(timeline(extra, active, context))),
     logs.length > 0 &&
       aside(`l:${seq}`, `日志（${logs.length}）`, logs.at(-1)!.split("\n")[0]!, context, () => [h("pre", { class: "chat-output", textContent: logs.join("\n") })]),
-    !!workflow.result && aside(`r:${seq}`, "结果", excerpt(workflow.result), context, () => [resultView(workflow.result!, context.cwd)]),
+    !!workflow.result &&
+      aside(`r:${seq}`, "结果", workflow.resultBrief ?? excerpt(workflow.result), context, () => [fullView(workflow.result!, workflow.resultRef, context, (text) => resultView(text, context.cwd))]),
     (facts.length > 0 || !!workflow.script || !!workflow.args) &&
       aside(`i:${seq}`, "脚本与详情", "", context, () => [
         facts.length > 0 && h("div", { class: "task-fields" }, ...facts.map(([key, value]) => h("div", { class: "task-field inline" }, span("task-key", key), span("task-value", value)))),
@@ -323,19 +367,155 @@ export function workflowView(block: WorkflowBlock, context: ActivityContext): HT
   return h("div", { class: "task-card" }, card);
 }
 
-/** 输入框上方：还在运行的任务，点一下跳过去。 */
-export function taskStrip(tasks: { seq: number; workflow: boolean; name: string; detail: string }[], reveal: (seq: number) => void): HTMLElement[] {
-  const shown = tasks.length > 3 ? tasks.slice(0, 2) : tasks;
-  const chip = (seq: number, icon: IconNode, name: string, detail: string) =>
-    h(
+// ---- 输入框上方的任务条 ----
+
+type TaskBlock = SubagentBlock | WorkflowBlock;
+
+interface StripSource {
+  chat: string;
+  tasks: StripTask[];
+  find: (seq: number) => { block: TaskBlock; context: ActivityContext } | undefined;
+  /** 面板要让开的区域（等待确认的请求）。 */
+  above: HTMLElement;
+}
+
+let strip: { host: HTMLElement; source: StripSource } | undefined;
+/** 展开着的面板；more 表示“另有几个”那一个。 */
+let opened: { chat: string; more: boolean; seqs: number[]; node: HTMLElement; toggles: Map<string, boolean>; parts: unknown[] } | undefined;
+
+/** 面板里正显示的任务。 */
+export const openedTasks = (chat: string): number[] => (opened?.chat === chat ? opened.seqs : []);
+
+export function closeTaskPanel(): void {
+  if (!opened) return;
+  opened.node.remove();
+  opened = undefined;
+  removeEventListener("mousedown", outsidePanel, true);
+  removeEventListener("keydown", escapePanel, true);
+  if (!strip) return;
+  strip.source = { ...strip.source, tasks: strip.source.tasks.filter((task) => !task.ended) };
+  drawStrip();
+}
+
+function outsidePanel(event: MouseEvent): void {
+  const target = event.target as Element;
+  // 任务条上的按钮自己负责开关；处理确认请求、看放大的图片时面板留着。
+  if (!opened || opened.node.contains(target) || target.closest?.(".task-chip, .chat-permissions, .chat-zoom, .dialog-mask, .menu")) return;
+  closeTaskPanel();
+}
+
+function escapePanel(event: KeyboardEvent): void {
+  if (event.key !== "Escape" || !opened || document.querySelector(".menu, .dialog-mask, .chat-zoom, .chat-slash:not([hidden])")) return;
+  if (!opened.node.checkVisibility({ visibilityProperty: true })) return;
+  event.preventDefault();
+  event.stopPropagation();
+  closeTaskPanel();
+}
+
+function togglePanel(seqs: number[], more: boolean): void {
+  const same = isOpened(seqs, more);
+  closeTaskPanel();
+  const composer = strip?.host.parentElement;
+  if (same || !strip || !composer) return;
+  const node = h("div", { class: "task-panel chat-item" });
+  composer.append(node);
+  opened = { chat: strip.source.chat, more, seqs, node, toggles: new Map(), parts: [] };
+  addEventListener("mousedown", outsidePanel, true);
+  addEventListener("keydown", escapePanel, true);
+  drawStrip();
+}
+
+const isOpened = (seqs: number[], more: boolean): boolean => !!opened && opened.more === more && (more || opened.seqs[0] === seqs[0]);
+
+function drawPanel(): void {
+  if (!opened || !strip) return;
+  const panel = opened;
+  const found = panel.seqs.flatMap((seq) => strip!.source.find(seq) ?? []);
+  if (!found.length) return closeTaskPanel();
+  const parts = found.flatMap(({ block, context }) => [context.cwd, context.turnLive, context.tasks?.join(), block.item, block.type === "workflow" && !!block.continued, ...block.entries.map((entry) => entry.item)]);
+  if (parts.length !== panel.parts.length || parts.some((part, index) => part !== panel.parts[index])) {
+    const scrollers = () => [panel.node, ...panel.node.querySelectorAll<HTMLElement>(".task-result, .task-prompt, pre")];
+    const scrolled = scrollers().map((node) => node.scrollTop);
+    panel.node.replaceChildren(
+      ...found.map(({ block, context }) => {
+        const root = `g:${block.seq}`;
+        const inner: ActivityContext = {
+          ...context,
+          // 单个任务在面板里始终展开。
+          isOpen: (key, fallback = false) => (!panel.more && key === root) || (panel.toggles.get(key) ?? fallback),
+          toggled: (key, open) => void panel.toggles.set(key, open),
+        };
+        const view = block.type === "workflow" ? workflowView(block, inner) : subagentView(block, inner);
+        if (!panel.more) {
+          const summary = view.querySelector("summary");
+          summary?.addEventListener("click", (event) => event.preventDefault());
+        }
+        return view;
+      }),
+    );
+    panel.node.classList.toggle("single", !panel.more);
+    scrollers().forEach((node, index) => (node.scrollTop = scrolled[index] ?? 0));
+    panel.parts = parts;
+  }
+  placeTaskPanel();
+}
+
+/** 紧贴任务条上方；有等待确认的请求时挪到请求上方。 */
+export function placeTaskPanel(): void {
+  if (!opened || !strip) return;
+  const { host, source } = strip;
+  const top = (source.above.hasChildNodes() ? source.above : host).getBoundingClientRect().top;
+  const box = opened.node.parentElement!.getBoundingClientRect();
+  opened.node.style.bottom = `${box.bottom - top + 6}px`;
+  opened.node.style.maxHeight = `min(65vh, ${Math.max(160, top - 60)}px)`;
+}
+
+/** 最多三个按钮；再多就只列两个，其余合在一起。正在看的那个始终单独列出。 */
+function splitTasks(tasks: StripTask[]): [StripTask[], StripTask[]] {
+  if (opened?.more) {
+    const { seqs } = opened;
+    return [tasks.filter((task) => !seqs.includes(task.seq)), tasks.filter((task) => seqs.includes(task.seq))];
+  }
+  if (tasks.length <= 3) return [tasks, []];
+  const pinned = tasks.find((task) => task.seq === opened?.seqs[0]);
+  const shown = pinned && tasks.indexOf(pinned) > 1 ? [tasks[0]!, pinned] : tasks.slice(0, 2);
+  return [shown, tasks.filter((task) => !shown.includes(task))];
+}
+
+function drawStrip(): void {
+  if (!strip) return;
+  const { host, source } = strip;
+  const [shown, others] = splitTasks(source.tasks);
+  const busy = others.some((task) => !task.ended);
+  host.hidden = !source.tasks.length;
+  const chip = (seqs: number[], more: boolean, icon: IconNode, name: string, detail: string, state: string) => {
+    const open = isOpened(seqs, more);
+    const node = h(
       "button",
-      { type: "button", class: "task-chip", title: `${name}\n${detail}`, onclick: () => reveal(seq) },
-      h("span", { class: "spinner" }),
+      { type: "button", class: open ? "task-chip open" : "task-chip", title: `${name}\n${detail}\n${open ? "点击收起" : "点击展开"}`, onclick: () => togglePanel(seqs, more) },
+      state === "running" ? h("span", { class: "spinner" }) : stateIcon(state),
       lucide(icon),
       span("task-name", name),
       span("chat-label", detail),
+      lucide(ChevronUp),
     );
-  const chips = shown.map((task) => chip(task.seq, task.workflow ? Workflow : Bot, task.name, task.detail));
-  if (tasks.length > shown.length) chips.push(chip(tasks[shown.length]!.seq, Users, `另有 ${tasks.length - shown.length} 个`, "正在运行"));
-  return chips;
+    node.setAttribute("aria-expanded", String(open));
+    return node;
+  };
+  keyed(host, [source.chat, source.tasks, opened && [opened.more, opened.seqs]], () => [
+    ...shown.map((task) => chip([task.seq], false, task.workflow ? Workflow : Bot, task.name, task.detail, task.ended ?? "running")),
+    others.length > 0 && chip(others.map((task) => task.seq), true, Users, `另有 ${others.length} 个`, busy ? "正在运行" : "已结束", busy ? "running" : others[0]!.ended!),
+  ]);
+  drawPanel();
+}
+
+/** 输入框上方：还在运行的任务，点一下在上方展开详情，再点一下收起。 */
+export function renderTaskStrip(host: HTMLElement, source: StripSource): void {
+  strip = { host, source };
+  if (opened && opened.chat !== source.chat) return closeTaskPanel();
+  drawStrip();
+}
+
+export function tickTaskPanel(): void {
+  if (opened) tickTasks(opened.node);
 }

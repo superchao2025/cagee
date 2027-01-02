@@ -146,7 +146,7 @@ function settingsPanel(settings: Setting[]): HTMLElement[] {
 function quotaPanel(account: Account): HTMLElement[] {
   const refreshing = usageRefreshing.has(account.id);
   const windows = account.windows ?? [];
-  const reload = lucideButton(RotateCw, "刷新额度", () => refreshAccountUsage(account.id));
+  const reload = lucideButton(RotateCw, "刷新额度", () => refreshAccountUsage(account.id, true));
   reload.disabled = refreshing || !isOpen();
   return [
     h("div", { class: "chat-popover-head" }, h("strong", { textContent: `账号额度 · ${account.name}` }), reload),

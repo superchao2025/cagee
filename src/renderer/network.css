@@ -694,12 +694,34 @@ button.net-log-toggle:hover:not(:disabled) {
     grid-template-columns: minmax(0, 3fr) minmax(0, 2fr);
     gap: 20px;
   }
-  .net-logs {
+  /* 日志和左侧检查列表一样高；左侧内容很少时留出基本高度，两边一起撑开。 */
+  .net-lower:has(.net-log-body:not([hidden]) .net-log-list:not(.tall)) {
+    align-items: stretch;
+  }
+  .net-checks > :last-child {
+    display: flex;
+    flex: 1;
+    flex-direction: column;
+  }
+  .net-checks > :last-child > .set-card {
+    flex: 1;
+  }
+  .net-checks > :last-child > .set-card:not(.net-list) {
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
+  }
+  .net-log-body:has(.net-log-list:not(.tall)) {
+    flex: 1 0 200px;
+  }
+  .net-log-list:not(.tall) {
+    position: absolute;
+    inset: 0;
+    max-height: none;
+  }
+  .net-logs:has(.net-log-list.tall) {
     position: sticky;
     top: 16px;
-  }
-  .net-log-list {
-    max-height: 560px;
   }
   .net-log-list.tall {
     max-height: calc(100vh - 140px);

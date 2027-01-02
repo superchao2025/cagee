@@ -334,6 +334,10 @@ function ensure(): Ui {
     follow = logList.scrollHeight - logList.scrollTop - logList.clientHeight < 24;
     logJump.hidden = follow;
   });
+  // 并排时日志跟着左侧检查列表变高变矮，停在底部的继续停在底部。
+  new ResizeObserver(() => {
+    if (follow && logList.clientHeight) logList.scrollTop = logList.scrollHeight;
+  }).observe(logList);
   const logBody = h("div", { class: "set-card net-log-body" }, logList, logJump);
   const logs = h("section", { class: "set-section net-logs" }, h("div", { class: "set-section-head net-head" }, logToggle, h("span", { class: "spacer" }), logTools), logBody);
 

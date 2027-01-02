@@ -29,7 +29,7 @@ function blocked(scope: string, where: ShellWhere): { reason: string; canStart?:
     return { reason: busy ? "虚拟机启动中，稍后可以打开命令行" : "虚拟机未启动", canStart: !busy };
   }
   if (scope !== GENERAL_AGENT_DIR && !status.vm.workspaces.some((root) => inside(scope, root))) {
-    return { reason: "这个项目还没有挂载到虚拟机，重启环境后可用" };
+    return { reason: status.vm.liveShares ? "这个项目正在挂载到虚拟机，稍后可用" : "这个项目还没有挂载到虚拟机，重启环境后可用" };
   }
   return undefined;
 }

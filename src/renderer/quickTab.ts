@@ -1,5 +1,5 @@
 // 设置页“快捷任务”：共用的工具和模型，以及每个操作的提示词。
-import { Bot, GitCommitHorizontal, GitMerge, Laptop, MonitorSmartphone, Play, RotateCcw, Server, Smartphone, TabletSmartphone, Upload, type IconNode } from "lucide";
+import { Bot, BrainCircuit, GitCommitHorizontal, GitMerge, Laptop, MonitorSmartphone, Play, RotateCcw, Server, Smartphone, TabletSmartphone, Upload, type IconNode } from "lucide";
 import type { Status } from "../core/daemon";
 import { AGENTS, type Agent } from "../core/gateway/agents";
 import { ACTION_TITLE, defaultPrompt, isDeployAction, LOW_MODEL, PROMPT_MAX, promptError, type QuickAction } from "../core/quickActions";
@@ -52,7 +52,7 @@ function toolCard(status: Status): HTMLElement {
     { info },
     card(
       row({ icon: glyph(Bot), title: "工具", desc: "执行 Git 操作、启动、部署和 MCP 安装", controls: [agent.node], wide: true }),
-      row({ title: "模型", desc: model.desc || "对新开的任务会话生效", controls: [model.node], wide: true, sub: true }),
+      row({ icon: glyph(BrainCircuit), title: "模型", desc: model.desc || "对新开的任务会话生效", controls: [model.node], wide: true }),
     ),
   );
 }

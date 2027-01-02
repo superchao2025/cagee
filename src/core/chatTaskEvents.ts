@@ -326,6 +326,29 @@ export interface SavedRunQuery {
   complete?: boolean;
 }
 
+/** 读过运行记录、还没补全文的工作流。 */
+export function unfilledRuns(items: ChatItem[], tracker: TaskTracker): { key: number; query: JournalQuery }[] {
+  const active = new Set(tracker.active(items));
+  const found: { key: number; query: JournalQuery }[] = [];
+  items.forEach((item, key) => {
+    if (item.type !== "tool" || !item.workflow?.saved || item.workflow.full || !item.workflow.runId || active.has(item.toolCallId)) return;
+    const { workflow, task } = item;
+    const ids = workflow.agents.flatMap((agent) => (agent.id ? [agent.id] : []));
+    found.push({
+      key,
+      query: {
+        runId: workflow.runId!,
+        ...defined({ dir: workflow.transcriptDir }),
+        offset: 0,
+        prompts: ids,
+        // 总结果只认这一次运行的。
+        ...(task?.id && workflow.result ? { total: task.id } : {}),
+      },
+    });
+  });
+  return found.slice(-10);
+}
+
 /** 还没读过运行记录、也不在运行的工作流。 */
 export function pendingRuns(items: ChatItem[], tracker: TaskTracker, only?: number, complete = false): SavedRunQuery[] {
   const active = new Set(tracker.active(items));
@@ -365,14 +388,12 @@ export function applySavedRun(items: ChatItem[], key: number, saved: unknown): b
   return true;
 }
 
-/** 在虚拟机里用 node 执行：读出这些工作流保存的运行记录，没有完整记录的从 journal 还原。 */
-export function savedRunsScript(sessionId: string, queries: SavedRunQuery[]): string {
-  return `
+/** 虚拟机里读工作流记录共用的函数。 */
+const RUN_HELPERS = String.raw`
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
-const [session, queries] = ${JSON.stringify([sessionId, queries])};
-const safe = (id) => typeof id === "string" && /^[\\w-]+$/.test(id);
+const safe = (id) => typeof id === "string" && /^[\w-]+$/.test(id);
 const read = (file) => { try { return fs.readFileSync(file, "utf8"); } catch { return ""; } };
 const json = (text) => { try { return JSON.parse(text); } catch { return undefined; } };
 const list = (dir) => { try { return fs.readdirSync(dir); } catch { return []; } };
@@ -393,8 +414,16 @@ const fit = (value, limit) => {
   }
   return JSON.stringify(out).length <= limit ? out : cut(JSON.stringify(out), limit, 0);
 };
+// 全文照原样带回；只有大到离谱时才截短。
+let budget = 20000000;
+const whole = (value, limit) => {
+  if (value === undefined || value === null) return undefined;
+  const size = (typeof value === "string" ? value : JSON.stringify(value)).length;
+  if (size <= 4000000 && size <= budget) { budget -= size; return value; }
+  return fit(value, limit);
+};
 function sessionDir(dir) {
-  const match = typeof dir === "string" && /^(\\/.+\\/projects\\/[^/]+\\/[\\w-]+)\\/subagents\\/workflows\\/[\\w-]+\\/?$/.exec(dir);
+  const match = typeof dir === "string" && /^(\/.+\/projects\/[^/]+\/[\w-]+)\/subagents\/workflows\/[\w-]+\/?$/.exec(dir);
   if (match && !match[1].includes("/../") && fs.existsSync(match[1])) return match[1];
   if (!safe(session)) return "";
   const root = path.join(os.homedir(), ".cage", "shared", "claude", "projects");
@@ -404,17 +433,72 @@ function sessionDir(dir) {
   }
   return "";
 }
+// 代理收到的任务在它自己记录的开头，外面可能包着一层说明。
+function promptOf(base, id) {
+  if (!safe(id)) return undefined;
+  let fd;
+  try { fd = fs.openSync(path.join(base, "agent-" + id + ".jsonl"), "r"); } catch { return undefined; }
+  let plain;
+  const take = (line) => {
+    if (!line.includes('"user"') && !line.includes('"assistant"')) return false;
+    const row = json(line);
+    if (!row) return false;
+    if (row.type === "assistant") return true;
+    if (row.type !== "user" || !row.message) return false;
+    const content = row.message.content;
+    const text = typeof content === "string" ? content : Array.isArray(content) ? content.map((part) => (part && part.type === "text" && part.text) || "").filter(Boolean).join("\n") : "";
+    if (!text.trim()) return false;
+    if (text.startsWith("[Workflow harness")) {
+      const head = /^\[Workflow harness[^\]]*computed task\][^\n]*\n/.exec(text);
+      if (!head) return false;
+      found = text.slice(head[0].length).replace(/^  /gm, "").trim();
+      return true;
+    }
+    if (plain === undefined && !row.isMeta && !text.startsWith("<system-reminder>")) plain = text.trim();
+    return false;
+  };
+  let found;
+  try {
+    const chunk = Buffer.alloc(65536);
+    let rest = Buffer.alloc(0);
+    let seen = 0;
+    scan: while (seen < 4000000) {
+      const size = fs.readSync(fd, chunk, 0, chunk.length, seen);
+      if (!size) { take(rest.toString("utf8")); break; }
+      seen += size;
+      rest = Buffer.concat([rest, chunk.subarray(0, size)]);
+      for (let end = rest.indexOf(10); end >= 0; end = rest.indexOf(10)) {
+        const line = rest.subarray(0, end).toString("utf8");
+        rest = rest.subarray(end + 1);
+        if (take(line)) break scan;
+      }
+    }
+  } catch {} finally { fs.closeSync(fd); }
+  return whole(found || plain, 4000);
+}
+`;
+
+/** 在虚拟机里用 node 执行：读出这些工作流保存的运行记录，没有完整记录的从 journal 还原。 */
+export function savedRunsScript(sessionId: string, queries: SavedRunQuery[]): string {
+  return `
+const [session, queries] = ${JSON.stringify([sessionId, queries])};
+${RUN_HELPERS}
+` + String.raw`
 function journal(dir, runId) {
   const base = path.join(dir, "subagents", "workflows", runId);
   const file = path.join(base, "journal.jsonl");
   const agents = new Map();
-  for (const line of read(file).split("\\n")) {
+  const results = new Map();
+  for (const line of read(file).split("\n")) {
     const row = line && json(line);
     if (!row || !row.key) continue;
     if (row.type === "started") agents.set(row.key, { id: row.agentId, label: row.label, phase: row.phase });
-    else if (row.type === "result" && agents.has(row.key)) Object.assign(agents.get(row.key), { done: true, result: row.result });
+    else if (row.type === "result" && agents.has(row.key)) {
+      Object.assign(agents.get(row.key), { done: true, result: row.result });
+      results.set(row.agentId || agents.get(row.key).id, row.result);
+    }
   }
-  return { base, agents: [...agents.values()], ended: mtime(file) };
+  return { base, agents: [...agents.values()], results, ended: mtime(file) };
 }
 function fromJournal(dir, runId) {
   const { base, agents, ended } = journal(dir, runId);
@@ -443,7 +527,7 @@ function fromJournal(dir, runId) {
         model: safe(agent.id) ? (json(read(path.join(base, "agent-" + agent.id + ".meta.json"))) || {}).model : undefined,
         state: agent.done ? "done" : "error",
         endedWithRun: agent.done ? undefined : true,
-        result: fit(agent.result, 4000),
+        result: agent.result,
       })),
     ],
   };
@@ -451,11 +535,11 @@ function fromJournal(dir, runId) {
 function load(dir, runId, complete) {
   const saved = json(read(path.join(dir, "workflows", runId + ".json")));
   if (!saved) return complete ? undefined : fromJournal(dir, runId);
-  const full = new Map(journal(dir, runId).agents.filter((agent) => agent.done).map((agent) => [agent.id, agent.result]));
+  const full = journal(dir, runId).results;
   const rows = (Array.isArray(saved.workflowProgress) ? saved.workflowProgress : []).slice(0, 400).map((row) => {
-    if (!row || !full.has(row.agentId)) return row;
+    if (!row || full.get(row.agentId) === undefined || full.get(row.agentId) === null) return row;
     const { resultPreview, ...rest } = row;
-    return { ...rest, result: fit(full.get(row.agentId), 4000) ?? resultPreview };
+    return { ...rest, result: full.get(row.agentId) };
   });
   return {
     runId: saved.runId || runId, taskId: saved.taskId, status: saved.status, error: typeof saved.error === "string" ? saved.error : undefined,
@@ -463,8 +547,19 @@ function load(dir, runId, complete) {
     script: typeof saved.script === "string" ? saved.script.slice(0, 40000) : undefined,
     startTime: saved.startTime, durationMs: saved.durationMs, totalTokens: saved.totalTokens, totalToolCalls: saved.totalToolCalls,
     phases: saved.phases, logs: Array.isArray(saved.logs) ? cut(saved.logs.slice(-100), 1000, 100) : [],
-    workflowProgress: rows, result: fit(saved.result, 50000),
+    workflowProgress: rows, result: saved.result,
   };
+}
+// 选定之后再补全文，按名字找时不用把每个候选都读一遍。
+function complete(dir, run) {
+  if (!safe(run.runId)) return run;
+  const base = path.join(dir, "subagents", "workflows", run.runId);
+  const rows = run.workflowProgress.map((row) => {
+    if (!row || row.type !== "workflow_agent") return row;
+    return { ...row, result: whole(row.result, 4000), prompt: promptOf(base, row.agentId) };
+  });
+  const result = whole(run.result, 50000);
+  return { ...run, workflowProgress: rows, result, full: true };
 }
 const out = {};
 const used = new Set();
@@ -482,7 +577,7 @@ for (const query of queries) {
       else if (run.startTime < query.at) Object.assign(run, { startTime: query.at, durationMs: Math.max(0, Math.round(end - query.at)) });
     }
   } else {
-    const ids = new Set([...list(path.join(dir, "workflows")).filter((name) => /^wf_[\\w-]+\\.json$/.test(name)).map((name) => name.slice(0, -5)), ...list(path.join(dir, "subagents", "workflows"))]);
+    const ids = new Set([...list(path.join(dir, "workflows")).filter((name) => /^wf_[\w-]+\.json$/.test(name)).map((name) => name.slice(0, -5)), ...list(path.join(dir, "subagents", "workflows"))]);
     let best = Infinity;
     for (const id of ids) {
       if (!safe(id) || used.has(id)) continue;
@@ -495,7 +590,63 @@ for (const query of queries) {
   }
   if (!run) continue;
   used.add(run.runId);
-  out[query.key] = run;
+  out[query.key] = complete(dir, run);
+}
+process.stdout.write(JSON.stringify(out));
+`;
+}
+
+export interface JournalQuery {
+  runId: string;
+  dir?: string;
+  /** 上次读到的字节位置。 */
+  offset: number;
+  /** 要读任务全文的代理。 */
+  prompts: string[];
+  /** 顺便读这个任务 ID 那次运行的总结果。 */
+  total?: string;
+}
+
+/** 在虚拟机里用 node 执行：读 journal 里新增的结果和指定代理的任务全文。 */
+export function journalScript(sessionId: string, query: JournalQuery): string {
+  return `
+const [session, query] = ${JSON.stringify([sessionId, query])};
+${RUN_HELPERS}
+` + String.raw`
+const out = { offset: query.offset || 0, results: {}, prompts: {} };
+const dir = safe(query.runId) ? sessionDir(query.dir) : "";
+if (dir) {
+  const base = path.join(dir, "subagents", "workflows", query.runId);
+  let data;
+  try { data = fs.readFileSync(path.join(base, "journal.jsonl")); } catch {}
+  if (data) {
+    out.found = true;
+    if (out.offset > data.length) out.offset = 0;
+    // 最后一行可能还没写完，留到下次。
+    let end = data.lastIndexOf(10) + 1;
+    if (end < data.length && json(data.subarray(end).toString("utf8"))) end = data.length;
+    const owners = new Map();
+    if (end > out.offset) {
+      for (const line of data.subarray(out.offset, end).toString("utf8").split("\n")) {
+        const row = line && json(line);
+        if (!row) continue;
+        if (row.type === "started") owners.set(row.key, row.agentId);
+        if (row.type !== "result") continue;
+        const id = row.agentId || owners.get(row.key);
+        const result = whole(row.result, 4000);
+        if (safe(id) && result !== undefined) out.results[id] = result;
+      }
+      out.offset = end;
+    }
+  }
+  for (const id of (query.prompts || []).slice(0, 300)) {
+    const prompt = promptOf(base, id);
+    if (prompt) out.prompts[id] = prompt;
+  }
+  if (query.total) {
+    const saved = json(read(path.join(dir, "workflows", query.runId + ".json")));
+    if (saved && saved.taskId === query.total) out.total = whole(saved.result, 50000);
+  }
 }
 process.stdout.write(JSON.stringify(out));
 `;

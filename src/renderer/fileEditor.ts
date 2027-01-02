@@ -85,6 +85,7 @@ async function refreshContent(file: string): Promise<void> {
   try {
     const content = await window.cagemate.files.read(file);
     if (isDirty(file)) return;
+    if (jumped?.path === file && files.contents.get(file)?.mtime !== content.mtime) jumps.set(file, jumped.line);
     files.contents.set(file, content);
     files.contentError.delete(file);
   } catch (err) {
@@ -94,8 +95,34 @@ async function refreshContent(file: string): Promise<void> {
   changed();
 }
 
+/** 打开文件后要跳到的行。 */
+const jumps = new Map<string, number>();
+let jumped: { path: string; line: number } | undefined;
+
+export function jumpToLine(path: string, line: number): void {
+  jumps.set(path, line);
+  files.source.add(path);
+}
+
+function applyJump(path: string): void {
+  const line = jumps.get(path);
+  const editor = line && viewerEditor();
+  if (!line || !editor) return;
+  jumps.delete(path);
+  jumped = { path, line };
+  requestAnimationFrame(() => {
+    const lines = editor.value.split("\n");
+    const index = Math.min(line, lines.length) - 1;
+    const start = lines.slice(0, index).reduce((sum, item) => sum + item.length + 1, 0);
+    editor.focus({ preventScroll: true });
+    revealSourceHit(editor, { start, end: start + lines[index]!.length });
+    editor.dispatchEvent(new Event("select"));
+  });
+}
+
 /** 丢掉一个文件的内容和草稿。 */
 export function discardFile(path: string): void {
+  jumps.delete(path);
   files.contents.delete(path);
   files.contentError.delete(path);
   files.drafts.delete(path);
@@ -494,7 +521,7 @@ function renderViewer(): void {
     }
     const kind = previewType(content);
     if (!source && !content.truncated && kind === "markdown" && content.text != null) {
-      return [renderMarkdown(editorText(content.path, content.text), content.path.slice(0, content.path.lastIndexOf("/")))];
+      return [renderMarkdown(editorText(content.path, content.text), content.path.slice(0, content.path.lastIndexOf("/")), false)];
     }
     if (!source && kind === "html") {
       return [previewFrame(previewHref(content.path), "allow-scripts")];
@@ -551,12 +578,14 @@ export function renderFileEditor(path: string): void {
   files.active = path;
   if (!path) return;
   if (switched) {
+    jumped = undefined;
     files.find.reveal = false;
     if (files.contents.has(path)) void refreshContent(path);
     else files.contentError.delete(path);
   }
   renderCrumb();
   renderViewer();
+  applyJump(path);
   renderFind();
   if (files.find.open) applyFind(false);
   void loadContent(path);

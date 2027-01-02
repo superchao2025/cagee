@@ -53,7 +53,8 @@ import { listenGateway } from "./gateway/socks";
 import { createDialer, gatewayDialer, type Dialer } from "./gateway/upstream";
 import { gitIdentityEnv } from "./gitIdentity";
 import type { ChatContext } from "./chatContext";
-import { deleteChatItems, loadChatItems, saveChatItems, type ChatEntry, type ChatOrigin } from "./chats";
+import { sameTool } from "./chatRewind";
+import { deleteChatItems, loadChatItems, loadChatText, saveChatItems, saveChatTexts, truncateChatItems, type ChatEntry, type ChatOrigin } from "./chats";
 import { convertible, exportScript, importTranscript, mergeChain, resumesNatively, type ChainMember, type ConvertResult, type Transcript } from "./chatImport";
 import { SESSION_ID } from "../guest/purge";
 import { KeyedLock } from "./keyedLock";
@@ -150,6 +151,9 @@ export interface VmLike {
   guest: Guest;
   running: boolean;
   mountedWorkspaces: string[];
+  /** 能否不重启就增减项目目录。 */
+  liveShares?: boolean;
+  syncWorkspaces?(workspaces: string[]): Promise<void>;
   mountedDependencies: string[];
   appliedHostBuild: boolean;
   appliedCpus: number;
@@ -264,6 +268,8 @@ export interface ChatStart {
   context?: ChatContext;
   /** 项目目录之外需要读取的目录。 */
   additionalDirectories: string[];
+  /** 守护进程支持修改已发出的消息。 */
+  rewind?: boolean;
 }
 
 export interface LimitReport extends SessionRequest {
@@ -411,6 +417,7 @@ export class Daemon extends EventEmitter {
   private channelFailures = 0;
   private channel: { state: "ok" | "lost"; reason: string; action: "restart" | "wait" | "manual" } = { state: "ok", reason: "", action: "manual" };
   private restarts: number[] = [];
+  private liveSharesFailed = false;
   private cliSessions = new Set<string>();
   /** 切换账号后、会话尚未用新账号续接前，记下原来的账号，供 Claude 带上引导状态。 */
   private accountSwitchFrom = new Map<string, string>();
@@ -853,6 +860,12 @@ export class Daemon extends EventEmitter {
     this.setIntent(true);
     // 已经放行且没有要做的事时不重复检查，避免切断正在进行的会话。
     this.reloadConfig();
+    if (this.liveShares() && this.workspacesChanged() && !this.needsRestart()) {
+      return this.serial(async () => {
+        await this.syncWorkspaces();
+        if (this.workspacesChanged()) this.liveSharesFailed = true;
+      }).then(() => this.up());
+    }
     const complete = components.every((name) => this.installed[name]);
     // 网络已经放行时，缺工具只继续安装，不重新检查、不断网。
     if (this.phase === "ready" && this.gate.mode === "open" && !this.needsRestart()) {
@@ -872,6 +885,7 @@ export class Daemon extends EventEmitter {
     try {
       this.reloadConfig();
       this.dialerCache = createDialer(this.config.upstream);
+      if (!this.needsRestart()) await this.syncWorkspaces();
       if (this.vm.running && this.needsRestart()) {
         this.setPhase("starting", "虚拟机配置已变化，正在重启");
         this.gate.close("虚拟机配置已变化，正在重启");
@@ -881,7 +895,10 @@ export class Daemon extends EventEmitter {
       if (!this.vm.running) {
         this.setPhase("starting", "正在启动虚拟机");
         await this.vm.start(this.config, (message) => this.setPhase("starting", message));
+        this.liveSharesFailed = false;
         this.vm.onExit(() => this.vmExited());
+        // 启动期间又改过项目列表。
+        await this.syncWorkspaces();
       }
       // 启动期间被停止或退出：不能把虚拟机留在后台。
       if (stale()) return;
@@ -1272,7 +1289,7 @@ export class Daemon extends EventEmitter {
     await this.serial(() => this.vm.stop());
   }
 
-  private needsRestart(): boolean {
+  private workspacesChanged(): boolean {
     if (!this.vm.running) return false;
     // 已删除的共享目录按原路径比较，不让状态查询因此报错。
     const resolve = (dirs: string[]) => dirs.map((dir) => (fs.existsSync(dir) ? fs.realpathSync(dir) : dir));
@@ -1280,9 +1297,29 @@ export class Daemon extends EventEmitter {
     const existingShares = wantedShares.flatMap((dir) => (fs.existsSync(dir) ? [fs.realpathSync(dir)] : []));
     const listedShares = new Set(resolve(wantedShares));
     const mountedShares = this.vm.mountedWorkspaces;
+    return existingShares.some((dir) => !coveredBy(dir, mountedShares)) || mountedShares.some((dir) => !listedShares.has(dir));
+  }
+
+  private liveShares(): boolean {
+    return !!this.vm.liveShares && !!this.vm.syncWorkspaces && !this.liveSharesFailed;
+  }
+
+  /** 把项目目录的增减直接应用到运行中的虚拟机。失败后改回重启。须在串行队列里调用。 */
+  private async syncWorkspaces(): Promise<void> {
+    if (!this.liveShares() || !this.workspacesChanged()) return;
+    try {
+      await this.vm.syncWorkspaces!(this.config.workspaces);
+    } catch (err) {
+      this.liveSharesFailed = true;
+      this.log(`运行中更新项目目录失败，改为重启虚拟机：${(err as Error).message}`);
+    }
+    this.emit("status");
+  }
+
+  private needsRestart(): boolean {
+    if (!this.vm.running) return false;
     return (
-      existingShares.some((dir) => !coveredBy(dir, mountedShares)) ||
-      mountedShares.some((dir) => !listedShares.has(dir)) ||
+      (!this.liveShares() && this.workspacesChanged()) ||
       this.dependenciesChanged() ||
       this.config.vm.cpus !== this.vm.appliedCpus ||
       this.config.vm.memoryMiB !== this.vm.appliedMemoryMiB ||
@@ -1335,6 +1372,8 @@ export class Daemon extends EventEmitter {
       this.revoke("网络设置已修改", 500);
     }
     if (before.forwardPorts !== next.forwardPorts) void this.syncPortForward();
+    // 正在启动时排在启动后面；和检查排在同一队列，检查看到的挂载前后一致。
+    if (this.vm.running && this.liveShares() && this.workspacesChanged() && !this.needsRestart()) await this.serial(() => this.syncWorkspaces());
     const context = (config: Config) =>
       JSON.stringify([config.workspaces, config.dependencies, config.sessionContext, config.forwardPorts]);
     if (JSON.stringify(before.hostBridge) !== JSON.stringify(next.hostBridge)) {
@@ -2148,8 +2187,9 @@ export class Daemon extends EventEmitter {
     // 对话页会话在虚拟机里用的是 ACP 返回的 ID，清理和回报都按这个 ID。
     const guestId = (item: SessionRecord) =>
       item.ui === "chat" && item.nativeId && SESSION_ID.test(item.nativeId) ? item.nativeId : item.id;
-    // 由终端会话转来、之后又换了原生会话的，原会话也要清理。
-    const leftover = (item: SessionRecord) => (item.terminalId && item.terminalId !== guestId(item) ? item.terminalId : undefined);
+    // 由终端会话转来、或修改消息之后换了原生会话的，原会话也要清理。
+    const leftover = (item: SessionRecord) =>
+      [...new Set([item.terminalId, ...(item.replacedIds ?? [])])].filter((id): id is string => !!id && id !== guestId(item));
     const recordIds = new Map(targets.map((item) => [guestId(item), item.id]));
     const leftovers = new Set<string>();
     const payload = {
@@ -2163,10 +2203,9 @@ export class Daemon extends EventEmitter {
           lastRunId: item.lastRunId,
           accountId: item.accountId,
         };
-        const old = leftover(item);
-        if (!old || recordIds.has(old)) return [target];
-        leftovers.add(old);
-        return [{ ...target, id: old, nativeId: old }, target];
+        const old = leftover(item).filter((id) => !recordIds.has(id) && !leftovers.has(id));
+        for (const id of old) leftovers.add(id);
+        return [...old.map((id) => ({ ...target, id, nativeId: id })), target];
       }),
       keep: keep.flatMap((item) => {
         const kept = {
@@ -2175,8 +2214,7 @@ export class Daemon extends EventEmitter {
           nativeId: item.nativeId,
           chainId: item.chainId,
         };
-        const old = leftover(item);
-        return old ? [kept, { ...kept, id: old, nativeId: old }] : [kept];
+        return [kept, ...leftover(item).map((id) => ({ ...kept, id, nativeId: id }))];
       }),
     };
     let raw: string;
@@ -2407,6 +2445,7 @@ export class Daemon extends EventEmitter {
       seenSeq: existing?.seenSeq ?? 0,
       context: existing?.context,
       additionalDirectories: this.vm.mountedDependencies,
+      rewind: true,
     };
   }
 
@@ -2481,6 +2520,37 @@ export class Daemon extends EventEmitter {
     this.emit("status");
   }
 
+  /**
+   * 修改第 seq 条消息：原生会话已经退回到它之前，这里删掉它和之后的历史，换上退回后的原生会话。
+   * 同一段对话里其他工具的会话要是见过被删的内容，就不再续接，下次用时带着保留的历史重开。
+   */
+  rewindChat(id: string, change: { seq: number; nativeId: string; seenSeq: number; title?: string }): void {
+    const record = this.sessions.get(id);
+    if (!record || record.ui !== "chat") throw new Error("找不到这个对话");
+    const { seq, nativeId, seenSeq } = change;
+    if (!Number.isInteger(seq) || seq < 0 || !Number.isInteger(seenSeq) || seenSeq < 0 || seenSeq > seq || !nativeId) throw new Error("修改消息的位置无效");
+    const chainId = record.chainId || record.id;
+    const replaced = (item: SessionRecord, next?: string) => {
+      const ids = [...(item.replacedIds ?? [])];
+      if (item.nativeId && item.nativeId !== next && SESSION_ID.test(item.nativeId) && !ids.includes(item.nativeId)) ids.push(item.nativeId);
+      return ids.length ? { replacedIds: ids } : {};
+    };
+    const context = (item: SessionRecord) => (item.context ? { context: item.context.compact ? { compact: item.context.compact } : {} } : {});
+    const title = change.title?.trim().slice(0, 80);
+    transaction(() => {
+      const removed = loadChatItems(chainId).filter((entry) => entry.seq >= seq);
+      truncateChatItems(chainId, seq);
+      for (const item of this.chatRecords(chainId)) {
+        const renamed = title && !item.titleLocked ? { title } : {};
+        if (item.id === id) this.sessions.update(id, { nativeId, seenSeq, ...replaced(item, nativeId), ...context(item), ...renamed });
+        else if ((item.seenSeq ?? 0) > seq || removed.some((entry) => sameTool(entry.item, item))) {
+          this.sessions.update(item.id, { nativeId: undefined, seenSeq: 0, ...replaced(item), ...context(item), ...renamed }, item.updatedAt);
+        } else if (title && !item.titleLocked) this.sessions.update(item.id, renamed, item.updatedAt);
+      }
+    });
+    this.emit("status");
+  }
+
   chatItems(chainId: string): ChatEntry[] {
     return loadChatItems(chainId);
   }
@@ -2488,6 +2558,15 @@ export class Daemon extends EventEmitter {
   saveChat(chainId: string, entries: ChatEntry[]): void {
     this.requireChat(chainId);
     saveChatItems(chainId, entries);
+  }
+
+  saveChatTexts(chainId: string, texts: Record<string, string>): void {
+    this.requireChat(chainId);
+    saveChatTexts(chainId, texts);
+  }
+
+  chatText(chainId: string, id: string): { text: string | null } {
+    return { text: loadChatText(chainId, id) ?? null };
   }
 
   setChatTitle(chainId: string, title: string): void {
@@ -2949,20 +3028,20 @@ export class Daemon extends EventEmitter {
     return { agent, models };
   }
 
-  async refreshUsage(id: string): Promise<Account> {
+  async refreshUsage(id: string, manual = false): Promise<Account> {
     const pending = this.usageJobs.get(id);
     if (pending) return pending;
-    const job = this.queryUsage(id).finally(() => this.usageJobs.delete(id));
+    const job = this.queryUsage(id, manual).finally(() => this.usageJobs.delete(id));
     this.usageJobs.set(id, job);
     return job;
   }
 
-  private async queryUsage(id: string): Promise<Account> {
+  private async queryUsage(id: string, manual: boolean): Promise<Account> {
     const account = this.accounts.get(id);
     this.requireOpen(account.agent);
     let result: Record<string, any>;
     try {
-      const out = await this.exec(`${LIB}/node ${LIB}/usage.js ${account.agent} ${account.id}`, { timeoutMs: 90_000 });
+      const out = await this.exec(`${LIB}/node ${LIB}/usage.js ${account.agent} ${account.id}${manual ? " manual" : ""}`, { timeoutMs: 90_000 });
       result = JSON.parse(out.trim().split("\n").pop() ?? "") as Record<string, any>;
     } catch (err) {
       return this.accounts.update(id, { usageError: (err as Error).message, usageAt: Date.now() });
@@ -2974,6 +3053,11 @@ export class Daemon extends EventEmitter {
       patch.identity = result.identity;
       patch.email = result.email;
       patch.windows = result.windows;
+      // 重置次数这次没查到时沿用上次的；换了登录身份就不能沿用。
+      if (result.resets) patch.resets = result.resets;
+      else if (result.identity !== account.identity) patch.resets = undefined;
+    } else if (!result.error) {
+      patch.resets = undefined;
     }
     const quota = exhausted((result.windows ?? []) as UsageWindow[]);
     const updated = transaction(() => {
@@ -3105,6 +3189,7 @@ export class Daemon extends EventEmitter {
         workspaces: this.vm.mountedWorkspaces,
         dependencies: this.vm.mountedDependencies,
         needsRestart: this.needsRestart(),
+        liveShares: this.liveShares(),
         appliedCpus: this.vm.appliedCpus,
         appliedMemoryMiB: this.vm.appliedMemoryMiB,
         appliedDiskGiB: this.vm.appliedDiskGiB,

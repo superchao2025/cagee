@@ -252,7 +252,7 @@ nav {
 }
 /* 侧栏的项目树 */
 .projects-title {
-  padding: 16px 8px 8px 10px;
+  padding: 16px 6px 8px 8px;
   font-size: 15px;
   color: var(--ink);
 }
@@ -267,27 +267,31 @@ nav {
 .folder-children {
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: 1px;
 }
 .project-tree > .folder-block + *,
 .project-tree > * + .folder-block {
-  margin-top: 8px;
+  margin-top: 10px;
 }
 .project-tree .row {
-  gap: 10px;
-  height: 32px;
-  padding: 0 10px;
-  border-radius: 8px;
-  font-size: 13.5px;
+  position: relative;
+  gap: 8px;
+  height: 30px;
+  padding: 0 8px;
+  border-radius: 7px;
+  font-size: 13px;
   font-weight: 400;
 }
 .project-tree .row.folder {
+  padding-left: 4px;
   font-weight: 600;
 }
 .project-tree .row.project.active {
   font-weight: 600;
 }
 .project-tree .row > .icon {
+  width: 15px;
+  height: 15px;
   color: var(--muted);
 }
 .project-tree .row:hover > .icon,
@@ -297,49 +301,99 @@ nav {
 /* 竖线对齐上一级文件夹图标的中线。 */
 .folder-children {
   position: relative;
-  padding-left: 22px;
+  margin: 1px 0 2px;
+  padding-left: 18px;
 }
 .folder-children::before {
   content: "";
   position: absolute;
-  top: 2px;
-  bottom: 6px;
-  left: 17.5px;
+  top: 1px;
+  bottom: 4px;
+  left: 20px;
   width: 1px;
-  background: var(--line-strong);
-  opacity: 0.7;
+  background: var(--line);
 }
 .folder-children .row {
-  padding-left: 8px;
+  padding-left: 10px;
+}
+.folder-children .folder-block > .row.folder {
+  padding-left: 6px;
+}
+.folder-children .folder-children {
+  padding-left: 16px;
 }
 .folder-children .folder-children::before {
-  left: 15.5px;
+  left: 18px;
 }
 .row.folder .tree-twist {
+  width: 14px;
+  height: 14px;
   align-items: center;
   justify-content: center;
   color: var(--faint);
 }
 .row.folder .tree-twist .icon {
+  width: 13px;
+  height: 13px;
   transition: transform 0.15s;
 }
+.row.folder:hover .tree-twist {
+  color: var(--muted);
+}
+.project-tree .row .project-status {
+  margin-left: auto;
+}
 .project-tree .row .actions {
-  flex: none;
-  margin-right: -4px;
+  position: absolute;
+  top: 50%;
+  right: 4px;
+  display: none;
+  align-items: center;
+  gap: 1px;
+  padding: 1px;
+  border-radius: 6px;
+  background: var(--hover);
+  transform: translateY(-50%);
+}
+.project-tree .row.active .actions {
+  background: var(--selected);
+}
+.project-tree .row:hover .actions {
+  display: inline-flex;
+}
+.project-tree .row:hover .label {
+  padding-right: 92px;
+}
+.project-tree .row.folder:hover .label {
+  padding-right: 52px;
 }
 .project-tree .row .icon-button {
-  padding: 4px;
+  width: 22px;
+  height: 22px;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  border-radius: 5px;
   color: var(--muted);
 }
 .project-tree .row .icon-button:hover {
   background: var(--selected);
   color: var(--ink);
 }
+.project-tree .row.active .icon-button:hover {
+  background: var(--chrome-dark);
+}
+.project-tree .row .icon-button[title="移除项目"]:hover,
+.project-tree .row .icon-button[title="解散分组"]:hover {
+  color: var(--danger);
+}
 .project-tree .row .actions .icon {
   width: 14px;
   height: 14px;
 }
-.row.folder:hover .tree-twist,
+.project-tree .row .run-action .icon svg {
+  fill: currentColor;
+}
 .row.folder:hover .project-status {
   display: none;
 }
@@ -976,6 +1030,34 @@ pre {
 .acct-quota.danger .acct-quota-head strong {
   color: var(--danger);
 }
+.acct-credits {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 12px 0 2px 46px;
+  padding: 8px 12px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  font-size: 12px;
+}
+.acct-credits-head,
+.acct-credit {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+}
+.acct-credits-head .icon {
+  width: 14px;
+  height: 14px;
+  color: var(--tool-ink);
+}
+.acct-credits-head strong {
+  font-weight: 600;
+}
+.acct-credit .soon {
+  color: var(--warning);
+}
 .acct-note {
   margin: 8px 0 0 46px;
   font-size: 12px;
@@ -1022,6 +1104,7 @@ pre {
     justify-content: flex-end;
   }
   .acct-quotas,
+  .acct-credits,
   .acct-note {
     margin-left: 0;
   }

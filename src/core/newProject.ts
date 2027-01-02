@@ -39,7 +39,7 @@ export interface NewProjectPlan {
 export interface ProjectHost {
   config: Pick<Config, "workspaces" | "projectTree">;
   configRevision: number;
-  vm: { running: boolean; workspaces: string[] };
+  vm: { running: boolean; workspaces: string[]; liveShares?: boolean };
 }
 
 export interface ProjectStore {
@@ -133,7 +133,7 @@ export function planProject(input: NewProjectInput, host: ProjectHost, env = def
   } catch (err) {
     error = (err as Error).message;
   }
-  return { path: target, error, restart: host.vm.running && !(target && coveredBy(target, host.vm.workspaces)) };
+  return { path: target, error, restart: host.vm.running && !host.vm.liveShares && !(target && coveredBy(target, host.vm.workspaces)) };
 }
 
 const commonParent = (dirs: string[]): string => {
@@ -155,7 +155,10 @@ export function suggestProjectParent(config: ProjectHost["config"], groupId = ""
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
-/** 配置一写进去就返回，不等虚拟机重启完。 */
+/** 运行中挂载通常不到一秒；前面排着耗时的检查时不一直等。 */
+const MOUNT_WAIT_MS = 10_000;
+
+/** 配置一写进去就返回，不等虚拟机重启完；能直接挂载时等挂好再返回。 */
 async function save(store: ProjectStore, target: string, alias: string, groupId: string): Promise<void> {
   for (let attempt = 1; ; attempt++) {
     const host = await store.read();
@@ -173,10 +176,15 @@ async function save(store: ProjectStore, target: string, alias: string, groupId:
       },
     );
     const saved = async () => (await store.read().catch(() => undefined))?.config.workspaces.includes(target) ?? false;
+    const deadline = Date.now() + MOUNT_WAIT_MS;
     const landed = (async () => {
       while (!settled) {
         await sleep(150);
-        if (!settled && (await saved())) return undefined;
+        if (settled) break;
+        const now = await store.read().catch(() => undefined);
+        if (!now?.config.workspaces.includes(target)) continue;
+        const mounting = now.vm.running && now.vm.liveShares && !coveredBy(target, now.vm.workspaces);
+        if (!mounting || Date.now() > deadline) return undefined;
       }
       return written;
     })();

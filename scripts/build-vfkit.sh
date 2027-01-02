@@ -1,7 +1,7 @@
 #!/bin/bash
-# 构建修补版 vfkit：官方 v0.6.4 源码 + vz 描述符补丁 + 接收循环补丁。
+# 构建修补版 vfkit：官方 v0.6.4 源码 + vz 描述符补丁 + 接收循环补丁 + 运行中增减共享目录的补丁。
 # 产物：~/.cagemate/bin/vfkit-patched 与 vfkit-patched.sha256（可用 CAGEMATE_HOME 改目录）。
-# 需要 Go 1.25 以上（brew install go）和 Xcode 命令行工具。上游发布含修复的版本后可删除本脚本。
+# 需要 Go 1.25 以上（brew install go）和 Xcode 命令行工具。
 set -euo pipefail
 
 VFKIT_VERSION=v0.6.4
@@ -41,9 +41,13 @@ mv "$WORK/vz-${VZ_VERSION#v}" "$WORK/vz"
 echo "应用补丁"
 (cd "$WORK" && patch -p0 -s < "$ROOT/patches/vz/0001-own-the-virtio-socket-descriptor.patch")
 (cd "$WORK" && patch -p0 -s < "$ROOT/patches/vz/0002-virtio-socket-half-close.patch")
+(cd "$WORK" && patch -p0 -s < "$ROOT/patches/vz/0003-replace-directory-share.patch")
 (cd "$WORK" && patch -p0 -s < "$ROOT/patches/vfkit/0001-keep-accepting-after-errors.patch")
+(cd "$WORK" && patch -p0 -s < "$ROOT/patches/vfkit/0002-dynamic-shares.patch")
 
 echo "编译"
+# 不用默认的 ~/go/pkg/mod：它会被当成本机编译的依赖目录，多占一个共享设备。
+export GOMODCACHE="${GOMODCACHE:-$HOME/Library/Caches/cagemate-go-mod}"
 cd "$WORK/vfkit"
 "$GO" mod edit -replace github.com/Code-Hex/vz/v3=../vz
 "$GO" mod tidy

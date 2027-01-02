@@ -5,6 +5,7 @@ import {
   activeTab,
   emptyTabs,
   mergeOrder,
+  moveTab,
   parseTabId,
   pruneOrder,
   renameFileTabs,
@@ -145,6 +146,16 @@ export function activateTab(scope: string, id: string): void {
   if (!tabs.order.includes(id)) tabs.order = [...tabs.order, id];
   tabs.active = id;
   workspace.hidden.delete(id);
+  persistWorkspace();
+}
+
+/** 调整标签顺序，当前项不变。 */
+export function reorderTab(scope: string, id: string, anchor: string, after: boolean): void {
+  const { active } = tabsOf(scope);
+  const tabs = tabsFor(scope);
+  tabs.order = moveTab(tabs.order, id, anchor, after);
+  // 没记下当前项时默认选最后一个，换了顺序要固定住原来那个。
+  if (!tabs.order.includes(tabs.active)) tabs.active = active;
   persistWorkspace();
 }
 

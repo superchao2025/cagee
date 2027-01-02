@@ -62,6 +62,13 @@ def run():
             entries.append({"name": name, "kind": kind, "size": size, "mtime": mtime})
         entries.sort(key=lambda item: (item["kind"] != "dir", item["name"].lower()))
         return {"entries": entries[: args["limit"]], "truncated": len(entries) > args["limit"]}
+    if op == "stat":
+        kinds = {}
+        for item in args["paths"]:
+            kind = kind_of(item)[0]
+            if kind != "other":
+                kinds[item] = kind
+        return kinds
     if op == "read":
         require_file(target)
         info = os.stat(target)
@@ -148,7 +155,7 @@ interface RawRead {
 export function vmFiles(run: VmRun, mountsFile?: string) {
   async function call<T>(args: Record<string, unknown>, input?: string): Promise<T> {
     const payload = Buffer.from(JSON.stringify({ ...args, mounts: mountsFile }), "utf8").toString("base64");
-    const timeoutMs = args.op === "list" ? 15_000 : 60_000;
+    const timeoutMs = args.op === "list" || args.op === "stat" ? 15_000 : 60_000;
     const output = await run(`PYTHONUTF8=1 python3 -c ${quote(SCRIPT)} ${quote(payload)}`, { input, timeoutMs });
     const result = JSON.parse(output) as T & { error?: string };
     if (result.error) throw new Error(result.error);
@@ -172,6 +179,17 @@ export function vmFiles(run: VmRun, mountsFile?: string) {
 
   return {
     read,
+
+    /** 这些绝对路径里确实存在的文件和目录。 */
+    async stat(files: string[]): Promise<Record<string, "file" | "dir">> {
+      return files.length ? call<Record<string, "file" | "dir">>({ op: "stat", path: "/", paths: files }) : {};
+    },
+
+    /** 文件开头的一段原始内容。 */
+    async bytes(file: string, limit: number): Promise<{ size: number; mtime: number; data: Buffer }> {
+      const raw = await call<RawRead>({ op: "read", path: vmPathOf(file), image: false, textLimit: limit, imageLimit: limit });
+      return { size: raw.size, mtime: raw.mtime, data: Buffer.from(raw.data ?? "", "base64") };
+    },
 
     async list(dir: string): Promise<FileListing> {
       const target = vmPathOf(dir);

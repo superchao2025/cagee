@@ -1,6 +1,6 @@
 import type { SessionUpdate } from "@agentclientprotocol/sdk";
 import { describe, expect, it } from "vitest";
-import { activitySummary, chatBlocks, liveLines, stepState, subagentDetail, type ChatBlock, type ChatTool } from "../src/core/chatGroups";
+import { activityParts, activitySummary, chatBlocks, liveActivity, liveLines, stepKind, stepState, subagentDetail, type ChatBlock, type ChatTool } from "../src/core/chatGroups";
 import { mergeUpdate, type ChatEntry, type ChatItem } from "../src/core/chats";
 
 const origin = { agent: "claude" } as const;
@@ -78,6 +78,21 @@ describe("对话活动分组", () => {
     const items = merge(running).slice(1);
     expect(liveLines(items)).toEqual({ lines: ["job 1", "job 2", "job 3"], more: 1 });
     expect(liveLines(merge([run("c1", "ls"), read("r1", "/p/a.ts", { status: "pending" })]).slice(1))).toEqual({ lines: ["浏览 a.ts"], more: 0 });
+  });
+
+  it("进行中的活动给出当前动作和各类操作", () => {
+    const done = [edit("e1", "/p/a.ts", "a\n", "b\n"), run("c1", "ls")];
+    const thinking = merge([...done, chunk("**先看看**\n\n再检查 `a.ts`", "agent_thought_chunk")]).slice(1);
+    expect(activityParts(thinking, true)).toEqual([
+      { kind: "edit", text: "修改 a.ts" },
+      { kind: "execute", text: "执行 1 条命令" },
+    ]);
+    expect(liveActivity(thinking)).toMatchObject({ kind: "think", title: "正在思考", detail: "再检查 a.ts" });
+    expect(liveActivity(merge([run("c1", "npm test", { status: "in_progress" })]).slice(1))).toMatchObject({ title: "正在执行", detail: "npm test", mono: true });
+    expect(liveActivity(merge([read("r1", "/p/a.ts", { status: "pending" })]).slice(1))).toMatchObject({ kind: "read", title: "正在浏览", detail: "a.ts" });
+    const many = merge([1, 2, 3, 4].map((index) => run(`c${index}`, `job ${index}`, { status: "in_progress" }))).slice(1);
+    expect(liveActivity(many)).toMatchObject({ title: "正在执行 4 条命令", commands: ["job 1", "job 2", "job 3"], more: 1 });
+    expect(stepKind(merge([edit("e1", "/p/new.ts", "", "1\n")])[1]!)).toBe("create");
   });
 
   it("回合结束后没跑完的标已中断", () => {

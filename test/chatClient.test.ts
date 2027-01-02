@@ -27,6 +27,7 @@ function fakeDaemon() {
   const titles: string[] = [];
   const adapters = { ready: true, installs: [] as string[], probes: 0 };
   const quota = { exhausted: false };
+  const stored: Record<string, string> = {};
   const api = (async (_method: string, route: string, body: any) => {
     if (route === "/chats/adapters") return { ready: adapters.ready };
     if (route === "/chats/adapters/install") {
@@ -51,6 +52,7 @@ function fakeDaemon() {
         seenSeq: record.seenSeq,
         context: record.context,
         additionalDirectories: [],
+        rewind: true,
       } satisfies ChatStart;
     }
     if (route === "/chats/probe") {
@@ -64,6 +66,10 @@ function fakeDaemon() {
       history.set(body.chainId, items);
       return {};
     }
+    if (route === "/chats/texts/save") {
+      Object.assign(stored, body.texts);
+      return {};
+    }
     if (route === "/chats/session") {
       const record = records.find((item) => item.sessionId === body.sessionId)!;
       if (body.nativeId) record.nativeId = body.nativeId;
@@ -72,10 +78,19 @@ function fakeDaemon() {
       if (body.title) titles.push(body.title);
       return {};
     }
+    if (route === "/chats/rewind") {
+      history.get(body.sessionId.startsWith("chat-") ? body.sessionId : "chat-1")!.length = body.seq;
+      for (const record of records) {
+        if (record.sessionId === body.sessionId) Object.assign(record, { nativeId: body.nativeId, seenSeq: body.seenSeq });
+        else if (record.seenSeq > body.seq) Object.assign(record, { nativeId: undefined, seenSeq: 0 });
+      }
+      if (body.title) titles.push(body.title);
+      return {};
+    }
     if (route === "/sessions/limited") return quota.exhausted;
     throw new Error(route);
   }) as unknown as typeof request;
-  return { api, records, history, titles, adapters, quota };
+  return { api, records, history, titles, adapters, quota, stored };
 }
 
 const instances: Chats[] = [];
@@ -481,6 +496,26 @@ describe("对话客户端", () => {
     expect(item).toMatchObject({ task: { state: "completed" }, workflow: { result: "全部完成", agents: [{ label: "a", state: "done" }] } });
   });
 
+  it("工作流运行中就补上已完成代理的全文", async () => {
+    const full = { summary: "查完了", detail: "细".repeat(2_000) };
+    const { chats, events, stored } = setup([], undefined, {
+      journal: async () => ({ offset: 100, results: { g2: full }, prompts: { g2: "去查" } }),
+      savedRuns: async (_session, queries) =>
+        Object.fromEntries(queries.map((query) => [query.key, { status: "completed", full: true, result: full, workflowProgress: [{ type: "workflow_agent", index: 2, agentId: "g2", label: "b", state: "done" }] }])),
+    });
+    const claude = { ...message, agent: "claude" as const };
+    const chainId = await chats.send({ ...claude, text: "跑工作流，先完成一个" });
+    const permission = await until(() => lives(events).flatMap((live) => live?.permissions ?? [])[0]);
+    chats.permission(chainId, permission.id, "yes");
+    const latest = () => events.flatMap((event) => (event.type === "items" ? event.entries : [])).flatMap(({ item }) => (item.type === "tool" && item.workflow ? [item.workflow] : [])).at(-1);
+    const agent = await until(() => latest()?.agents.find((item) => item.resultRef));
+    expect(agent).toMatchObject({ resultBrief: "查完了", prompt: "去查" });
+    expect(JSON.parse(stored[agent.resultRef!]!)).toEqual(full);
+    await chats.send({ ...claude, chainId, text: "收尾" });
+    const done = await until(() => (latest()?.saved ? latest() : undefined));
+    expect(done).toMatchObject({ full: true, resultRef: agent.resultRef, agents: [{ resultRef: agent.resultRef }] });
+  });
+
   it("工具不支持图片时只发送文字", async () => {
     const { chats, events } = setup(["--no-image"]);
     const chainId = await chats.send({ ...message, text: "看图", images: [{ mimeType: "image/png", data: "AAAA" }] });
@@ -488,5 +523,94 @@ describe("对话客户端", () => {
     const items = await textsOf(chats, chainId);
     expect(items).toContainEqual(expect.stringContaining("不支持图片"));
     expect(items.at(-1)).toBe("assistant:收到：看图");
+  });
+});
+
+describe("修改已发出的消息", () => {
+  const claude = { agent: "claude" as const, cwd: "/tmp" };
+
+  function editable(args: string[] = []) {
+    const store = `${tempDir()}/sessions.json`;
+    const context = setup([`--history=${store}`, ...args]);
+    const say = async (target: { agent: "claude" | "codex" | "cursor"; cli?: "grok"; cwd: string }, text: string, chainId?: string, files?: string[]) => {
+      const mark = context.events.length;
+      const id = await context.chats.send({ ...target, chainId, text, files });
+      await ready(context.events, mark);
+      return id;
+    };
+    const at = async (chainId: string, seq: number) => ({ seq, at: (await context.chats.open(chainId)).entries[seq]!.item.at });
+    const edit = async (target: Parameters<typeof say>[0], chainId: string, seq: number, text: string, files?: string[]) => {
+      const mark = context.events.length;
+      await context.chats.send({ ...target, chainId, text, files, edit: await at(chainId, seq) });
+      await ready(context.events, mark);
+    };
+    const native = (id: string) => (JSON.parse(fs.readFileSync(store, "utf8")) as Record<string, string[][]>)[id]!;
+    return { ...context, say, at, edit, native };
+  }
+
+  it("Claude 从这条消息之前分出新会话，之后的历史丢弃，配置沿用", async () => {
+    const { chats, events, records, history, titles, say, edit, native } = editable(["--config"]);
+    const chainId = await say(claude, "一");
+    await say(claude, "二", chainId);
+    await say(claude, "三", chainId);
+    await chats.setOption(chainId, "model", "b");
+    await edit(claude, chainId, 2, "看配置");
+    expect(await textsOf(chats, chainId)).toEqual(["user:一", "assistant:收到：一", "user:看配置", "assistant:b/low"]);
+    expect(history.get(chainId)).toHaveLength(4);
+    expect(events).toContainEqual({ type: "truncate", chainId, from: 2 });
+    expect(records[0]).toMatchObject({ nativeId: "native-2", seenSeq: 4 });
+    expect(native("native-2")).toEqual([["一"], ["看配置"]]);
+
+    // 第一条之前没有内容，另开会话并换标题。
+    await chats.release(chainId);
+    await edit(claude, chainId, 0, "重来");
+    expect(await textsOf(chats, chainId)).toEqual(["user:重来", "assistant:收到：重来"]);
+    expect(native(records[0]!.nativeId!)).toEqual([["重来"]]);
+    expect(titles.at(-1)).toBe("重来");
+  });
+
+  it("Grok 原地回退，原来的附件可以保留", async () => {
+    const grok = { agent: "cursor" as const, cli: "grok" as const, cwd: "/tmp" };
+    const { chats, records, say, edit, native } = editable(["--grok"]);
+    const file = (await chats.attachments.attachData("日志.txt", Buffer.from("boom"))) as Extract<ChatAttachment, { type: "file" }>;
+    const chainId = await say(grok, "一");
+    await say(grok, "二\n第二行", chainId, [file.id]);
+    await edit(grok, chainId, 2, "改过", [file.id]);
+    expect(records[0]!.nativeId).toBe("native-1");
+    expect(native("native-1")[1]).toEqual(["改过", expect.stringContaining("日志.txt")]);
+    await edit(grok, chainId, 0, "再来");
+    expect(native("native-1")).toEqual([["再来"]]);
+  });
+
+  it("原消息带着交接内容时重新交接，其他工具见过的旧内容作废", async () => {
+    const codex = { agent: "codex" as const, cwd: "/tmp" };
+    const { chats, records, say, edit, native } = editable();
+    const chainId = await say(claude, "一");
+    await say(codex, "二", chainId);
+    await say(claude, "三", chainId);
+    await say(codex, "四", chainId);
+    await edit(claude, chainId, 4, "改三");
+    const last = native(records[0]!.nativeId!).at(-1)!;
+    expect(last[0]).toContain("[Cagemate 交接]");
+    expect(last[0]).toContain("二");
+    expect(last[1]).toBe("改三");
+    expect(records[1]).toMatchObject({ nativeId: undefined, seenSeq: 0 });
+    expect(await textsOf(chats, chainId)).toHaveLength(6);
+  });
+
+  it("回退失败、回复中或工具不支持时历史不动", async () => {
+    const { chats, events, records, say, at } = editable(["--no-fork"]);
+    const chainId = await say(claude, "一");
+    await say(claude, "二", chainId);
+    const before = await textsOf(chats, chainId);
+    const target = await at(chainId, 2);
+    await expect(chats.send({ ...claude, chainId, text: "改", edit: target })).rejects.toThrow();
+    await expect(chats.send({ ...claude, chainId, text: "改", edit: { ...target, at: 1 } })).rejects.toThrow(/已经变了/);
+    await expect(chats.send({ ...message, chainId, text: "改", edit: target })).rejects.toThrow(/不支持/);
+    expect(await textsOf(chats, chainId)).toEqual(before);
+    expect(records[0]!.nativeId).toBe("native-1");
+    expect(events.some((event) => event.type === "truncate")).toBe(false);
+    await chats.send({ ...claude, chainId, text: "等待一下" });
+    await expect(chats.send({ ...claude, chainId, text: "改", edit: target })).rejects.toThrow(/回复结束/);
   });
 });

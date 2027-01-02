@@ -1,0 +1,68 @@
+--- vz/dynamic_share.go
++++ vz/dynamic_share.go
+@@ -0,0 +1,31 @@
++package vz
++
++/*
++#cgo darwin CFLAGS: -mmacosx-version-min=11 -x objective-c -fno-objc-arc
++#cgo darwin LDFLAGS: -lobjc -framework Foundation -framework Virtualization
++#include <stdbool.h>
++bool setVZVirtioFileSystemDeviceShare(void *machine, void *queue, const char *tag, void *share);
++*/
++import "C"
++import (
++	"fmt"
++	"runtime"
++
++	"github.com/Code-Hex/vz/v3/internal/objc"
++)
++
++// ReplaceDirectoryShare swaps the directories exposed by a running virtio-fs device.
++func (v *VirtualMachine) ReplaceDirectoryShare(tag string, share DirectoryShare) error {
++	if err := macOSAvailable(12); err != nil {
++		return err
++	}
++	tagChar := charWithGoString(tag)
++	defer tagChar.Free()
++	ok := bool(C.setVZVirtioFileSystemDeviceShare(objc.Ptr(v), v.dispatchQueue, tagChar.CString(), objc.Ptr(share)))
++	runtime.KeepAlive(share)
++	runtime.KeepAlive(v)
++	if !ok {
++		return fmt.Errorf("cannot replace the share of virtio-fs device %q", tag)
++	}
++	return nil
++}
+--- vz/dynamic_share.m
++++ vz/dynamic_share.m
+@@ -0,0 +1,31 @@
++#import <Foundation/Foundation.h>
++#import <Virtualization/Virtualization.h>
++#include <stdbool.h>
++
++// Replaces the directories exposed by the virtio-fs device with the given tag
++// while the virtual machine is running.
++bool setVZVirtioFileSystemDeviceShare(void *machine, void *queue, const char *tag, void *share)
++{
++    if (@available(macOS 12, *)) {
++        __block BOOL done = NO;
++        NSString *wanted = [NSString stringWithUTF8String:tag];
++        dispatch_sync((dispatch_queue_t)queue, ^{
++            for (VZDirectorySharingDevice *device in [(VZVirtualMachine *)machine directorySharingDevices]) {
++                if (![device isKindOfClass:[VZVirtioFileSystemDevice class]])
++                    continue;
++                VZVirtioFileSystemDevice *fs = (VZVirtioFileSystemDevice *)device;
++                if (![fs.tag isEqualToString:wanted])
++                    continue;
++                @try {
++                    fs.share = (VZDirectoryShare *)share;
++                    done = YES;
++                } @catch (NSException *exception) {
++                    NSLog(@"cannot replace directory share: %@", exception);
++                }
++                break;
++            }
++        });
++        return (bool)done;
++    }
++    return false;
++}

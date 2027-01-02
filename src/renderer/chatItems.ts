@@ -1,15 +1,18 @@
 // 对话消息的绘制：回复、思考过程、改动对比和计划清单。
 import { structuredPatch } from "diff";
 import { Brain, Circle, CircleCheck, CircleDot, ExternalLink, FileText, Folder } from "lucide";
+import { isImagePath, parseHref, type LinkTarget } from "../core/chatLinks";
 import type { ChatChange, ChatFile, ChatImage, ChatItem, ChatToolContent } from "../core/chats";
+import { imageSource } from "./chatImages";
+import { chatImage, fileLinkNode } from "./chatLinks";
 import { h } from "./dom";
 import { lucide } from "./lucideIcon";
-import { renderMarkdown } from "./markdown";
+import { linkify, renderMarkdown } from "./markdown";
 import { toolName } from "./store";
 
 const DIFF_LINES = 400;
 
-export const imageSource = (image: ChatImage) => `data:${image.mimeType};base64,${image.data}`;
+export { imageSource };
 
 const relative = (file: string, cwd: string) => (file.startsWith(`${cwd}/`) ? file.slice(cwd.length + 1) : file);
 
@@ -35,7 +38,7 @@ export function diffBlock(part: Extract<ChatToolContent, { type: "diff" }>, cwd:
     h(
       "div",
       { class: "chat-diff-head" },
-      h("span", { class: "path", textContent: relative(part.path, cwd), title: part.path }),
+      fileLinkNode(part.path, cwd, [relative(part.path, cwd)], "path"),
       h("span", { class: "add", textContent: `+${added}` }),
       h("span", { class: "del", textContent: `−${removed}` }),
     ),
@@ -43,16 +46,36 @@ export function diffBlock(part: Extract<ChatToolContent, { type: "diff" }>, cwd:
   );
 }
 
-export function toolParts(content: ChatToolContent[], cwd: string): HTMLElement[] {
-  return content.map((part) => (part.type === "diff" ? diffBlock(part, cwd) : h("pre", { class: "chat-output", textContent: part.text })));
+/** 工具的输入输出，里面的网址和文件地址可以点。 */
+export const outputBlock = (className: string, text: string, cwd: string): HTMLElement => h("pre", { class: className }, ...linkify(text, cwd, 60));
+
+/** 工具结果里的图片：另存的数据，或结果本身就是一个图片地址。 */
+function partImage(part: Extract<ChatToolContent, { type: "text" }>, locations: string[]): LinkTarget | undefined {
+  if (part.image) return { kind: "stored", ref: part.image };
+  const text = part.text.trim();
+  if (text === "[图片]") {
+    const file = locations.find(isImagePath);
+    return file ? { kind: "file", path: file } : undefined;
+  }
+  if (text.includes("\n") || !/^(file:\/\/)?\//.test(text) || !isImagePath(text)) return undefined;
+  return parseHref(text);
 }
 
-export function thoughtCard(text: string): HTMLDetailsElement {
+export function toolParts(content: ChatToolContent[], cwd: string, locations: string[] = []): HTMLElement[] {
+  return content.map((part) => {
+    if (part.type === "diff") return diffBlock(part, cwd);
+    const image = partImage(part, locations);
+    const output = () => outputBlock("chat-output", part.text, cwd);
+    return image ? h("div", { class: "chat-gallery" }, chatImage(image, cwd, "图片", output)) : output();
+  });
+}
+
+export function thoughtCard(text: string, cwd = ""): HTMLDetailsElement {
   return h(
     "details",
     { class: "chat-thought" },
     h("summary", {}, lucide(Brain), h("span", { textContent: "思考过程" })),
-    h("div", { textContent: text }),
+    h("div", {}, ...linkify(text, cwd)),
   );
 }
 
@@ -131,15 +154,16 @@ function changesCard(item: Extract<ChatItem, { type: "changes" }>, cwd: string, 
   );
 }
 
-/** 点击由对话页统一处理：在访达中定位。 */
+/** 点击由对话页统一处理：弹出预览，右键有更多操作。 */
 function fileLink(file: ChatFile): HTMLElement {
   const link = h(
     "button",
-    { type: "button", class: "chat-file", title: `在访达中显示\n${file.path}` },
+    { type: "button", class: "chat-file", title: `点击预览\n${file.path}` },
     lucide(file.folder ? Folder : FileText),
     h("span", { class: "chat-file-name", textContent: file.name }),
   );
   link.dataset.file = file.id;
+  link.dataset.name = file.name;
   return link;
 }
 
@@ -148,19 +172,19 @@ export type ChatMessage = Exclude<ChatItem, { type: "tool" }>;
 
 function body(item: ChatMessage, cwd: string, diffs: ChatDiff[]): HTMLElement {
   if (item.type === "changes") return changesCard(item, cwd, diffs);
-  if (item.type === "notice") return h("div", { class: `chat-notice ${item.tone}`, textContent: item.text });
+  if (item.type === "notice") return h("div", { class: `chat-notice ${item.tone}` }, ...linkify(item.text, cwd));
   if (item.type === "user") {
     return h(
       "div",
       { class: "chat-user" },
       item.images?.length ? h("div", { class: "chat-images" }, ...item.images.map((image) => h("img", { src: imageSource(image), alt: "图片" }))) : undefined,
       item.files?.length ? h("div", { class: "chat-files" }, ...item.files.map(fileLink)) : undefined,
-      item.text && h("div", { class: "chat-bubble", textContent: item.text }),
+      item.text && h("div", { class: "chat-bubble" }, ...linkify(item.text, cwd)),
     );
   }
   if (item.type === "plan") return planCard(item);
   if (item.type === "assistant") return renderMarkdown(item.text, cwd);
-  return thoughtCard(item.text);
+  return thoughtCard(item.text, cwd);
 }
 
 /** 一条消息的外框；换了说话方时在前面标出是哪个工具。 */

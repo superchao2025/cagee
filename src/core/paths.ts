@@ -76,6 +76,10 @@ export const paths = {
   get buildSocket() {
     return path.join(homeDir(), "run", "build.sock");
   },
+  /** 修补版 vfkit 增减共享目录的控制口，只在本机。 */
+  get shareSocket() {
+    return path.join(homeDir(), "run", "share.sock");
+  },
   get mcpSocket() {
     return path.join(homeDir(), "run", "mcp.sock");
   },

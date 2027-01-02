@@ -173,17 +173,156 @@ div.chat-step {
   padding-bottom: 4px;
   color: var(--ink);
 }
+/* 活动行和步骤前的类别图标。图标包在 span 里，不跟着折叠箭头旋转。 */
+.chat-kind {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  color: var(--faint);
+}
+.chat-kind .icon {
+  width: 14px;
+  height: 14px;
+}
+.chat-kind.busy .spinner {
+  width: 12px;
+  height: 12px;
+  border-top-color: var(--link);
+  animation-delay: var(--spin-phase, 0ms);
+}
+.chat-activity > .chat-summary > summary {
+  width: fit-content;
+  max-width: calc(100% + 8px);
+  box-sizing: border-box;
+  margin-left: -8px;
+  padding: 3px 8px;
+  border-radius: 7px;
+  transition: background 0.12s, color 0.12s;
+}
+.chat-activity > .chat-summary > summary:hover {
+  background: var(--hover);
+}
+.chat-activity > .chat-summary > summary:hover .chat-kind {
+  color: var(--muted);
+}
+.chat-summary > summary > .icon {
+  opacity: 0.45;
+  transition: transform 0.15s, opacity 0.15s;
+}
+.chat-summary .add,
+.chat-summary .del {
+  flex: none;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+.chat-summary > .chat-fold-body:not(:empty) {
+  gap: 1px;
+  margin: 4px 0 4px 7px;
+  padding-left: 8px;
+  border-left: 1px solid var(--line);
+}
+.chat-summary > .chat-fold-body > .chat-thought-text {
+  margin: 0;
+  padding-left: 6px;
+  border-left: 0;
+}
+.chat-step > summary,
+div.chat-step {
+  min-height: 26px;
+  padding: 2px 8px;
+  border-radius: 6px;
+}
+.chat-step > summary:hover {
+  background: var(--hover);
+}
+.chat-step > summary > .icon {
+  margin-left: auto;
+  transition: transform 0.15s;
+}
+.chat-step > .chat-fold-body:not(:empty) {
+  margin: 2px 0 6px;
+  padding-left: 32px;
+}
+.chat-step .chat-thought-text {
+  margin: 0;
+  padding-left: 0;
+  border-left: 0;
+  color: var(--muted);
+}
+
+/* 进行中：第一行是当前动作，下面按类别列出已做的操作。 */
+.chat-activity.live > .chat-summary > summary {
+  display: grid;
+  grid-template-columns: 16px minmax(0, max-content) 14px minmax(0, 1fr);
+  gap: 4px 8px;
+}
+.chat-activity.live > .chat-summary > summary > .icon {
+  grid-area: 1 / 3;
+}
+.chat-now {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  min-width: 0;
+}
+.chat-now > .running {
+  flex: none;
+}
+.chat-now-detail {
+  color: var(--muted);
+}
+.chat-now-detail.mono {
+  font: 12px/1.6 ui-monospace, SFMono-Regular, Menlo, monospace;
+}
 .chat-live {
-  padding-left: 12px;
+  grid-column: 2 / 5;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
   font: 12px/1.7 ui-monospace, SFMono-Regular, Menlo, monospace;
 }
-.chat-live > div {
+.chat-live > span {
   overflow: hidden;
   white-space: nowrap;
   text-overflow: ellipsis;
 }
-/* 展开后步骤都在上面，不再重复当前动作。 */
-.chat-summary[open] + .chat-live {
+/* 展开后步骤都在下面，不再重复并行的命令。 */
+.chat-summary[open] > summary > .chat-live {
+  display: none;
+}
+.chat-chips {
+  grid-column: 2 / 5;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 14px;
+  min-width: 0;
+}
+.chat-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  max-width: 100%;
+  font-size: 12px;
+  line-height: 18px;
+}
+.chat-chip .chat-kind {
+  width: 13px;
+  height: 13px;
+}
+.chat-chip .chat-kind .icon {
+  width: 12px;
+  height: 12px;
+}
+.chat-waiting {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+/* 最后一块是进行中的活动时，由它表示正在工作。 */
+.chat-messages:has(> .chat-item:last-child > .chat-activity.live) + .chat-pending > .replying {
   display: none;
 }
 .chat-label.running {
@@ -192,6 +331,7 @@ div.chat-step {
   background-clip: text;
   color: transparent;
   animation: chat-shimmer 1.8s linear infinite;
+  animation-delay: var(--shimmer-phase, 0ms);
 }
 @keyframes chat-shimmer {
   from {
@@ -418,7 +558,55 @@ summary.chat-change-head:hover,
 .chat-box:focus-within {
   border-color: var(--line-strong);
 }
-.chat-composer textarea {
+.chat-user-row {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+  margin-left: 12%;
+}
+.chat-user-row .chat-bubble {
+  max-width: none;
+  min-width: 0;
+  cursor: text;
+}
+.chat-edit-open {
+  flex: none;
+  color: var(--muted);
+  opacity: 0;
+}
+.chat-user.editable:hover .chat-edit-open,
+.chat-edit-open:focus-visible {
+  opacity: 1;
+}
+.chat-edit-open .icon {
+  width: 14px;
+  height: 14px;
+}
+.chat-editor {
+  margin-top: 16px;
+  user-select: none;
+}
+.chat-edit-tool {
+  padding: 0 4px;
+  color: var(--muted);
+  white-space: nowrap;
+}
+.chat-toolbar .chat-edit-cancel {
+  padding: 0 12px;
+}
+.chat-edit-hint {
+  padding: 6px 14px 0;
+  font-size: 12px;
+  color: var(--muted);
+  text-align: right;
+}
+/* 重新发送后会被移除的内容。 */
+.chat-item.chat-dropped {
+  opacity: 0.45;
+}
+.chat-composer textarea,
+.chat-editor textarea {
   display: block;
   width: 100%;
   resize: none;
@@ -992,6 +1180,9 @@ summary.chat-change-head:hover,
   overflow: auto;
   color: var(--ink);
 }
+.task-cut {
+  margin-top: 8px;
+}
 .task-prompt {
   max-height: 280px;
   padding: 8px 12px;
@@ -1190,4 +1381,247 @@ summary.chat-change-head:hover,
 }
 .task-chip .chat-label {
   max-width: 260px;
+}
+.task-chip .task-icon {
+  width: 13px;
+  height: 13px;
+}
+.task-chip > .icon:last-child {
+  color: var(--faint);
+}
+.task-chip.open {
+  border-color: var(--line-strong);
+  background: var(--selected);
+}
+.task-chip.open > .icon:last-child {
+  transform: rotate(180deg);
+}
+.task-panel {
+  position: absolute;
+  left: var(--chat-gutter);
+  right: var(--chat-gutter);
+  z-index: 4;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  border-radius: 10px;
+  background: var(--raised);
+  box-shadow: 0 8px 28px rgba(0, 0, 0, 0.22);
+  user-select: text;
+}
+.task-panel > * {
+  flex: none;
+}
+.task-panel:not(.single) {
+  padding: 8px;
+  border: 1px solid var(--line);
+}
+.task-panel.single > .task-row > summary,
+.task-panel.single > .task-card > .task-workflow > summary {
+  cursor: default;
+  background: none;
+  color: var(--muted);
+}
+.task-panel.single > .task-row > summary > .icon,
+.task-panel.single > .task-card > .task-workflow > summary > .icon {
+  display: none;
+}
+
+/* 对话里的链接和预览 */
+.chat-link {
+  color: var(--link);
+  cursor: pointer;
+  text-decoration: none;
+}
+.chat-link:hover,
+.chat-link:focus-visible {
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+.chat-link > code {
+  color: inherit;
+}
+.chat-output .chat-link,
+.chat-input .chat-link,
+.files-markdown pre .chat-link {
+  text-decoration: underline dotted;
+  text-underline-offset: 2px;
+}
+.chat-picture {
+  display: block;
+  max-width: min(100%, 480px);
+  max-height: 320px;
+  margin: 6px 0;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  object-fit: contain;
+  cursor: zoom-in;
+}
+.chat-picture-missing {
+  color: var(--muted);
+}
+.chat-gallery {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.chat-gallery .chat-picture {
+  max-width: min(100%, 320px);
+  max-height: 220px;
+  margin: 0;
+}
+.chat-gallery > pre {
+  flex: 1;
+  min-width: 0;
+}
+.chat-step-files {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+.chat-step-files .chat-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.chat-step-files .icon {
+  flex: none;
+  width: 13px;
+  height: 13px;
+}
+.chat-attachment.previewable {
+  cursor: pointer;
+}
+.chat-attachment.previewable:hover {
+  background: var(--hover);
+}
+.chat-zoom.with-bar {
+  flex-direction: column;
+  gap: 12px;
+  padding-bottom: 20px;
+}
+.chat-zoom.with-bar img {
+  min-height: 0;
+  max-height: calc(100% - 48px);
+}
+.chat-zoom-bar {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 8px;
+  max-width: 100%;
+  padding: 6px 8px 6px 12px;
+  border-radius: 10px;
+  background: var(--raised);
+  color: var(--ink);
+  cursor: default;
+}
+.chat-zoom-bar span {
+  overflow: hidden;
+  margin-right: 4px;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.chat-zoom-bar button {
+  flex: none;
+}
+.dialog:has(> .chat-preview) {
+  width: min(1100px, calc(100vw - 64px));
+  height: min(800px, calc(100vh - 64px));
+  padding: 0;
+  overflow: hidden;
+}
+.dialog:has(> .chat-preview) > .dialog-title,
+.dialog:has(> .chat-preview) > .dialog-actions {
+  display: none;
+}
+.chat-preview {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+}
+.chat-preview-head {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 12px 10px 16px;
+  border-bottom: 1px solid var(--line);
+}
+.chat-preview-title {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+}
+.chat-preview-title strong,
+.chat-preview-path {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.chat-preview-path {
+  font-size: 12px;
+  color: var(--muted);
+  user-select: text;
+}
+.chat-preview-tools {
+  display: flex;
+  flex: none;
+  gap: 6px;
+}
+.chat-preview-tools button {
+  padding: 3px 10px;
+  font-size: 12px;
+}
+.chat-preview-body {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+}
+.chat-preview-body .files-csv {
+  overflow: visible;
+}
+.chat-preview-text {
+  max-height: none;
+  margin: 0;
+  border-radius: 0;
+  background: none;
+  padding: 14px 18px;
+  font: 12px/1.6 ui-monospace, SFMono-Regular, Menlo, monospace;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+.chat-preview-list {
+  display: flex;
+  flex-direction: column;
+  padding: 6px;
+}
+.chat-preview-list button {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 10px;
+  border: 0;
+  background: none;
+  text-align: left;
+}
+.chat-preview-list button:hover:not(:disabled) {
+  background: var(--hover);
+}
+.chat-preview-list .icon {
+  flex: none;
+  width: 15px;
+  height: 15px;
+  color: var(--muted);
+}
+.chat-preview-list .muted {
+  margin-left: auto;
+  font-size: 12px;
 }

@@ -35,11 +35,12 @@ export function resetLabel(raw?: string | number | null): string {
   return `${Math.floor(hours / 24)} 天后`;
 }
 
-export function refreshAccountUsage(id: string): void {
+/** manual 表示用户主动点了刷新，赠送的重置次数也会尽早重查。 */
+export function refreshAccountUsage(id: string, manual = false): void {
   if (usageRefreshing.has(id)) return;
   usageRefreshing.add(id);
   changed();
-  void post("/accounts/usage", { id })
+  void post("/accounts/usage", { id, manual })
     .catch((err: Error) => toast(err.message))
     .finally(() => {
       usageRefreshing.delete(id);

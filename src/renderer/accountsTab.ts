@@ -1,9 +1,9 @@
 // 设置里的账号页：Claude Code、Cursor、Codex 的账号按工具分组放在同一页。
-import { CodeXml, Ellipsis, MousePointer2, Plus, RotateCw, Sparkles, TriangleAlert, type IconNode } from "lucide";
-import type { UsageWindow } from "../core/accounts";
+import { CodeXml, Ellipsis, Gift, MousePointer2, Plus, RotateCw, Sparkles, TriangleAlert, type IconNode } from "lucide";
+import type { ResetCredit, UsageWindow } from "../core/accounts";
 import type { Status } from "../core/daemon";
 import { AGENTS, type Agent } from "../core/gateway/agents";
-import { quotaLeft, windowLeft } from "../core/quota";
+import { liveResets, quotaLeft, windowLeft } from "../core/quota";
 import { refreshAccountUsage, resetLabel, usageAgo, usageRefreshing } from "./accountUsage";
 import { askConfirm, dialog, h, heading, keyed, menu, toast, type MenuItem } from "./dom";
 import { lucide, lucideButton } from "./lucideIcon";
@@ -28,6 +28,21 @@ const proxyHosts: Record<Agent, string> = {
 };
 
 const quotaName: Record<string, string> = { "5h": "5 小时", "7d": "7 天", cycle: "本周期", auto: "自有模型", api: "其他模型" };
+
+const creditKind: Record<string, { name: string; note: string }> = {
+  full: { name: "全部重置", note: "同时重置 5 小时和每周额度" },
+  session: { name: "5 小时重置", note: "只重置 5 小时额度" },
+  weekly: { name: "每周重置", note: "只重置每周额度" },
+  fable: { name: "Fable 重置", note: "重置 Fable 额度，每周额度只退还 Fable 用掉的部分" },
+};
+
+const creditUse: Partial<Record<Agent, string>> = {
+  claude: "在 Claude Code 终端里输入 /limit-reset 使用",
+  codex: "在 Codex 终端里输入 /usage 使用",
+};
+
+/** 三天内到期的重置次数标黄提醒。 */
+const CREDIT_SOON_MS = 3 * 24 * 60 * 60_000;
 
 const INTRO =
   "每个工具可以添加多个账号，终端会话里当前账号的额度用完后，按页面底部“额度耗尽”的设置切换。额度显示剩余比例，每 30 分钟自动更新。登录页在虚拟机浏览器中打开。";
@@ -164,6 +179,54 @@ function quotaCell(window: UsageWindow, now: number): HTMLElement {
   );
 }
 
+function expiryLabel(expiresAt: number, now: number): string {
+  const date = new Date(expiresAt);
+  const year = date.getFullYear() === new Date(now).getFullYear() ? "" : `${date.getFullYear()}年`;
+  const time = `${String(date.getHours()).padStart(2, "0")}:${String(date.getMinutes()).padStart(2, "0")}`;
+  const left = resetLabel(expiresAt);
+  return `${year}${date.getMonth() + 1}月${date.getDate()}日 ${time} 到期（${left === "即将重置" ? "即将到期" : left}）`;
+}
+
+function creditRow(item: ResetCredit, now: number): HTMLElement {
+  const kind = creditKind[item.kind];
+  const name = kind?.name ?? item.title ?? "额度重置";
+  const soon = item.expiresAt != null && item.expiresAt - now <= CREDIT_SOON_MS;
+  return h(
+    "div",
+    { class: "acct-credit", title: [kind?.note, item.description].filter(Boolean).join("\n") },
+    h("span", { class: "acct-credit-name", textContent: item.count > 1 ? `${name} × ${item.count}` : name }),
+    item.requiresLimit && h("span", { class: "acct-meta", textContent: "额度用完后可用" }),
+    h("span", { class: "spacer" }),
+    h("span", {
+      class: soon ? "acct-meta soon" : "acct-meta",
+      textContent: item.expiresAt == null ? "长期有效" : expiryLabel(item.expiresAt, now),
+    }),
+  );
+}
+
+/** 服务商赠送的重置次数。没查到过就不显示，免得误以为没有。 */
+function creditBlock(account: Account, now: number): HTMLElement | undefined {
+  if (!account.loggedIn || !account.resets) return undefined;
+  const { available, items } = liveResets(account.resets, now);
+  if (!available) return h("div", { class: "acct-note acct-meta", textContent: "暂无赠送的重置次数" });
+  const unlisted = available - items.reduce((sum, item) => sum + item.count, 0);
+  return h(
+    "div",
+    { class: "acct-credits" },
+    h(
+      "div",
+      { class: "acct-credits-head" },
+      lucide(Gift),
+      h("strong", { textContent: `赠送重置 ${available} 次` }),
+      h("span", { class: "spacer" }),
+      h("span", { class: "acct-meta", textContent: creditUse[account.agent] ?? "" }),
+    ),
+    ...items.map((item) => creditRow(item, now)),
+    unlisted > 0 &&
+      h("div", { class: "acct-meta", textContent: `${items.length ? "另有" : "共"} ${unlisted} 次，暂未获取到到期时间` }),
+  );
+}
+
 function accountMenu(anchor: HTMLElement, account: Account, ready: boolean): void {
   const blockedTitle = ready ? "" : "现在不能登录，原因见上方提示";
   const items: MenuItem[] = [];
@@ -184,7 +247,7 @@ function accountRow(account: Account): HTMLElement {
   const updated = refreshing ? "正在刷新额度…" : account.usageAt != null ? usageAgo(account.usageAt) : "";
   const meta = [email, updated].filter(Boolean).join(" · ");
 
-  const reload = lucideButton(RotateCw, refreshing ? "正在刷新额度" : "刷新额度", () => refreshAccountUsage(account.id));
+  const reload = lucideButton(RotateCw, refreshing ? "正在刷新额度" : "刷新额度", () => refreshAccountUsage(account.id, true));
   reload.disabled = !ready || refreshing;
   reload.classList.toggle("spinning", refreshing);
   const more = lucideButton(Ellipsis, "更多操作", () => accountMenu(more, account, ready));
@@ -234,6 +297,7 @@ function accountRow(account: Account): HTMLElement {
       ),
     ),
     windows.length > 0 && h("div", { class: "acct-quotas" }, ...windows.map((window) => quotaCell(window, now))),
+    creditBlock(account, now),
     account.loggedIn && !windows.length && !account.usageError && h("div", { class: "acct-note acct-meta", textContent: "正在获取额度…" }),
     account.usageError && h("div", { class: "acct-note error", textContent: `额度查询失败：${account.usageError}` }),
   );

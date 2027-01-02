@@ -98,6 +98,8 @@ function buildLines(config: Config): string[] {
     "- 全部在用户的 Mac 上执行。不要在虚拟机里安装 JDK、Android SDK、NDK、Rust、Node 等工具链，也不要建 Linux 版的构建缓存目录。",
     "- 直接运行即自动转到 Mac：./gradlew、./mvnw、gradle、mvn、adb、emulator、xcodebuild、xcrun、flutter、dart、pod、fastlane、swift。",
     "- 其他构建命令加 mac 前缀：mac npm run build、mac cargo build、mac go build、mac make、mac ./scripts/build.sh。安装依赖也加 mac，避免把 Linux 版原生模块装进共享目录。",
+    "- 在 Mac 上启动构建好的应用或打开文件：直接运行 open dist/App.app，或 mac open <路径>，支持 -n、-R、-a、--args 等参数。直接用 open 打开网址时仍在虚拟机浏览器里打开。",
+    "- 查看和结束 Mac 上的进程要加 mac 前缀：mac pgrep -fl <名称>、mac ps、mac pkill -f <名称>、mac kill <进程号>、mac killall <名称>。只结束本项目启动的应用，按完整路径或进程号指定，不要误伤其他程序。",
     "- 必须在项目目录内执行；产物和待安装的文件放在项目目录内，Mac 和虚拟机的 /tmp 不是同一个目录。",
     "- 装到 Android 设备：先用 adb devices 查看，多台时用 -s 指定；再用 ./gradlew installDebug 或 adb install -r <apk>。",
     "- 装到 iOS 真机：xcrun devicectl list devices 查设备，xcodebuild -destination 'id=<设备>' 编译，xcrun devicectl device install app --device <设备> <App.app> 安装。",

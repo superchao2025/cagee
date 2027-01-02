@@ -3,6 +3,7 @@
 import { randomBytes } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import { database, transaction } from "./db";
+import type { ResetCredits } from "../guest/resets";
 import { isAgent, type Agent } from "./gateway/policy";
 import { paths } from "./paths";
 
@@ -11,6 +12,8 @@ export interface UsageWindow {
   used: number;
   resetsAt?: string | number | null;
 }
+
+export type { ResetCredit, ResetCredits } from "../guest/resets";
 
 export interface Account {
   id: string;
@@ -23,6 +26,8 @@ export interface Account {
   /** 额度耗尽后的冷却截止时间（毫秒）。 */
   cooldownUntil?: number;
   windows?: UsageWindow[];
+  /** 服务商赠送的额度重置次数；没有这项表示还没查到。 */
+  resets?: ResetCredits;
   usageAt?: number;
   usageError?: string;
 }

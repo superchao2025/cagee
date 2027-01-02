@@ -25,7 +25,7 @@ export function openNewProject({ groupId = "", mode = "create", stay = false, on
   }
   let parent = "";
   let plan: NewProjectPlan | undefined;
-  let restarts = !!state.status.vm.running;
+  let restarts = !!state.status.vm.running && !state.status.vm.liveShares;
   let busy = false;
   let asked = 0;
   let timer = 0;

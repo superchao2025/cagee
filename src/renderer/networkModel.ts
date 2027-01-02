@@ -276,7 +276,7 @@ export interface Evidence {
 }
 
 const shareTitle = (tag: string): string =>
-  /^ws\d+$/.test(tag) ? "项目目录" : /^dep\d+$/.test(tag) ? "依赖缓存" : tag === "cagetmp" ? "临时交换目录" : tag === "cageprobe" ? "检查探针目录" : tag;
+  /^ws\d+$/.test(tag) ? "项目目录" : /^dep\d+$/.test(tag) ? "依赖缓存" : tag === "cageshares" ? "项目目录总入口" : tag === "cagetmp" ? "临时交换目录" : tag === "cageprobe" ? "检查探针目录" : tag;
 
 export function evidenceOf(check: Check): Evidence {
   const { evidence } = check;

@@ -15,6 +15,7 @@ import {
 import { catchupAsset, ensureBaseImage, ensureCatchup, ensureHev, ensureNode, ensureVfkit, nodeAsset, run, type Progress } from "./assets";
 import { writeCloudInit } from "./cloudInit";
 import { SshGuest } from "./guest";
+import { LIVE_SHARE_ROOT, LIVE_SHARE_TAG, LiveShares, liveRootScript, planShares, shareRequest, supportsLiveShares } from "./liveShares";
 import { ensureKey, pushFiles, quote, sshExec, waitForSsh, writeSshConfig } from "./ssh";
 import { killOrphanProxies } from "./sshGroup";
 import { controlMaster } from "./sshMaster";
@@ -93,6 +94,8 @@ export class VmManager {
   private process: VfkitProcess | undefined;
   private readonly stopRequested = new WeakSet<VfkitProcess>();
   private shares: Share[] = [];
+  /** 有它时项目目录可以在运行中增减。 */
+  private live: LiveShares | undefined;
   /** 当前虚拟机实际挂载的工作区。 */
   mountedWorkspaces: string[] = [];
   /** 当前虚拟机实际挂载的依赖目录。 */
@@ -122,7 +125,22 @@ export class VmManager {
 
   async layout(): Promise<VmLayout> {
     if (!this.process?.running) throw new Error("虚拟机未运行");
-    return { nics: countNics(this.process.args), shares: this.shares };
+    const live = this.live ? [{ tag: LIVE_SHARE_TAG, path: LIVE_SHARE_ROOT }, ...this.live.shares] : [];
+    return { nics: countNics(this.process.args), shares: [...live, ...this.shares] };
+  }
+
+  get liveShares(): boolean {
+    return this.running && !!this.live;
+  }
+
+  /** 不重启，把项目目录调整成现在的列表。 */
+  async syncWorkspaces(workspaces: string[]): Promise<void> {
+    const live = this.live;
+    if (!live || !this.running) throw new Error("当前虚拟机不支持运行中增减目录");
+    const listed = workspaces.map((dir) => (fs.existsSync(dir) ? fs.realpathSync(dir) : dir));
+    const { add, remove } = planShares(this.mountedWorkspaces, listed, outermostDirs(workspaces));
+    await live.apply(add.map((dir) => checkWorkspace(dir)), remove);
+    if (this.live === live) this.mountedWorkspaces = live.shares.map((share) => share.path);
   }
 
   private async prepareDisk(config: Config, progress: Progress): Promise<string> {
@@ -160,8 +178,10 @@ export class VmManager {
     const workspaces = workspaceShares(outermostDirs(config.workspaces));
     const dependencies = dependencyShares(mountDependencies(config));
     fs.mkdirSync(paths.tmp, { recursive: true, mode: 0o700 });
+    const dynamic = await supportsLiveShares(vfkit);
+    this.live = undefined;
     this.shares = [
-      ...workspaces,
+      ...(dynamic ? [] : workspaces),
       ...dependencies,
       // ~/.cagemate 里只有这个子目录可见，按原路径挂载，两端用同一路径交换文件。
       { tag: TMP_SHARE_TAG, path: fs.realpathSync(paths.tmp) },
@@ -195,6 +215,16 @@ export class VmManager {
       await this.installTunnel(hev, config.vm.swapGiB);
       await this.installNode(node);
       await this.installCatchup(catchup);
+      if (dynamic) {
+        await shareRequest(paths.shareSocket);
+        await sshExec(liveRootScript(), { timeoutMs: 30_000 });
+        const live = new LiveShares({
+          replace: (table) => shareRequest(paths.shareSocket, table),
+          exec: (script) => sshExec(`bash -c ${quote(script)}`, { timeoutMs: 60_000 }),
+        });
+        await live.apply(workspaces.map((share) => share.path), []);
+        this.live = live;
+      }
       for (const share of this.shares) {
         const target = share.tag === PROBE_SHARE.tag ? PROBE_SHARE.guest : share.path;
         await sshExec(
@@ -316,6 +346,7 @@ export class VmManager {
 
   async stop(): Promise<void> {
     const current = this.process;
+    this.live = undefined;
     this.mountedWorkspaces = [];
     this.mountedDependencies = [];
     this.appliedCpus = 0;

@@ -169,6 +169,12 @@ function generalAgent(status: ScopeStatus): HTMLElement {
   return h("div", { class: "nav-general" }, item, lucideButton(Plus, "新建会话", (event) => newSessionMenu(event.currentTarget as HTMLElement, GENERAL_AGENT_DIR)));
 }
 
+function runButton(dir: string): HTMLButtonElement {
+  const button = lucideButton(Play, "启动与部署", (event) => void openRunMenu(event.currentTarget as HTMLElement, dir));
+  button.classList.add("run-action");
+  return button;
+}
+
 function project(dir: string): HTMLElement {
   const label = projectDisplayName(currentTree(), dir);
   const head = h(
@@ -185,7 +191,7 @@ function project(dir: string): HTMLElement {
       "span",
       { class: "actions" },
       lucideButton(GitBranch, "Git", () => openGitDialog(dir)),
-      lucideButton(Play, "启动与部署", (event) => void openRunMenu(event.currentTarget as HTMLElement, dir)),
+      runButton(dir),
       lucideButton(Pencil, "修改项目", () => editProject(dir)),
       lucideButton(Trash2, "移除项目", () => removeProject(dir)),
     ),
@@ -210,6 +216,7 @@ function folderGroup(group: ProjectGroupNode, depth: number): HTMLElement {
       },
       oncontextmenu: (event: MouseEvent) => folderMenu(event, group, depth),
     },
+    h("span", { class: open ? "tree-twist open" : "tree-twist" }, lucide(ChevronDown)),
     lucide(open ? FolderOpen : Folder),
     h("span", { class: "label", textContent: group.name }),
     !open && statusNode(mergeStatus(paths.map(scopeStatus))),
@@ -229,7 +236,6 @@ function folderGroup(group: ProjectGroupNode, depth: number): HTMLElement {
       }),
       lucideButton(Trash2, "解散分组", () => dissolveProjectGroup(group.id, group.name)),
     ),
-    h("span", { class: open ? "tree-twist open" : "tree-twist" }, lucide(ChevronDown)),
   );
   return h("div", { class: `folder-block depth-${depth}` }, head, nested.length > 0 && h("div", { class: "folder-children" }, ...nested));
 }

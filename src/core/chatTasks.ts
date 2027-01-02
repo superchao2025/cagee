@@ -50,8 +50,16 @@ export interface WorkflowAgent {
   blocked?: boolean;
   prompt?: string;
   result?: string;
+  /** 全文另存时的编号；这时 prompt、result 只留开头一小段。 */
+  promptRef?: string;
+  resultRef?: string;
+  /** 从全文取出的一句话摘要。 */
+  resultBrief?: string;
   error?: string;
 }
+
+/** 另存全文后留在条目里的部分。 */
+export type StoredText = { text: string; ref?: string; brief?: string };
 
 export interface ChatWorkflow {
   name?: string;
@@ -70,8 +78,12 @@ export interface ChatWorkflow {
   logs?: string[];
   /** 脚本的返回值，字符串或 JSON。 */
   result?: string;
+  resultRef?: string;
+  resultBrief?: string;
   /** 已经读过虚拟机里保存的运行记录。 */
   saved?: boolean;
+  /** 已经补过各代理和总结果的全文。 */
+  full?: boolean;
 }
 
 export type Fields = Record<string, unknown>;
@@ -125,6 +137,107 @@ export function parseJson(text: string | undefined): unknown {
   if (!body || (body[0] !== "{" && body[0] !== "[")) return undefined;
   try {
     return JSON.parse(body);
+  } catch {
+    return undefined;
+  }
+}
+
+const ESCAPES: Record<string, string> = { n: "\n", t: "\t", r: "\r", b: "\b", f: "\f" };
+
+/** 读出被截断的 JSON 里还在的部分；不像 JSON 时返回 undefined。 */
+export function parseCutJson(text: string | undefined): unknown {
+  const source = text?.trim().replace(/\s*…(（内容过长，已截断）)?$/, "");
+  if (!source || !/^(\{\s*"|\[\s*["{[])/.test(source)) return undefined;
+  let at = 0;
+  const END = Symbol();
+  const space = () => {
+    while (at < source.length && /\s/.test(source[at]!)) at++;
+  };
+  const fail = (): never => {
+    throw new Error("json");
+  };
+  const string = (): [string, boolean] => {
+    let out = "";
+    at++;
+    while (at < source.length) {
+      const char = source[at++]!;
+      if (char === '"') return [out, true];
+      if (char !== "\\") {
+        out += char;
+        continue;
+      }
+      const code = source[at++];
+      if (code === undefined) break;
+      if (code === "u") {
+        const hex = source.slice(at, at + 4);
+        if (hex.length < 4) {
+          at = source.length;
+          break;
+        }
+        if (!/^[0-9a-fA-F]{4}$/.test(hex)) fail();
+        out += String.fromCharCode(parseInt(hex, 16));
+        at += 4;
+      } else out += ESCAPES[code] ?? code;
+    }
+    return [out, false];
+  };
+  const value = (depth: number): unknown => {
+    space();
+    if (at >= source.length) return END;
+    if (depth > 50) fail();
+    const char = source[at]!;
+    if (char === '"') {
+      const [out, closed] = string();
+      return closed ? out : out ? `${out}…` : END;
+    }
+    if (char === "{" || char === "[") {
+      at++;
+      const close = char === "{" ? "}" : "]";
+      const list: unknown[] = [];
+      const fields: Fields = {};
+      const out = char === "{" ? fields : list;
+      space();
+      if (source[at] === close) {
+        at++;
+        return out;
+      }
+      for (;;) {
+        space();
+        if (at >= source.length) return out;
+        let key = "";
+        if (char === "{") {
+          if (source[at] !== '"') fail();
+          const [name, closed] = string();
+          if (!closed) return out;
+          key = name;
+          space();
+          if (at >= source.length) return out;
+          if (source[at++] !== ":") fail();
+        }
+        const item = value(depth + 1);
+        if (item === END) return out;
+        if (char === "{") Object.defineProperty(fields, key, { value: item, enumerable: true, configurable: true, writable: true });
+        else list.push(item);
+        space();
+        if (at >= source.length) return out;
+        const next = source[at++];
+        if (next === close) return out;
+        if (next !== ",") fail();
+      }
+    }
+    const word = /^[^,\]}\s]*/.exec(source.slice(at, at + 400))![0];
+    at += word.length;
+    if (at >= source.length) return END;
+    try {
+      return JSON.parse(word);
+    } catch {
+      return fail();
+    }
+  };
+  try {
+    const out = value(0);
+    space();
+    return at >= source.length && out !== END ? out : undefined;
   } catch {
     return undefined;
   }
@@ -257,6 +370,11 @@ const toolActivity = (name: unknown, summary: unknown): string | undefined => {
   return (detail ? `${tool} ${detail}` : tool).slice(0, 200);
 };
 
+function storedOf(ref: unknown, brief: unknown, text: unknown): StoredText | undefined {
+  const id = textOf(ref);
+  return id ? { text: textOf(text) ?? "", ref: id, ...defined({ brief: textOf(brief) }) } : undefined;
+}
+
 /** 合并 workflow_progress 里的阶段和代理，按编号覆盖。认不出的行忽略。 */
 export function mergeProgress(workflow: ChatWorkflow, rows: unknown): ChatWorkflow {
   if (!Array.isArray(rows) || !rows.length) return workflow;
@@ -287,14 +405,20 @@ export function mergeProgress(workflow: ChatWorkflow, rows: unknown): ChatWorkfl
       const attempt = numberOf(row.attempt);
       // 重试时清掉上一次的进度和错误。
       const kept = before && attempt !== undefined && attempt !== (before.attempt ?? 1) ? defined({ prompt: before.prompt, model: before.model }) : before;
-      const result = resultText(row.resultPreview ?? row.result, AGENT_TEXT_LIMIT);
+      const id = textOf(row.agentId);
+      // 已经拿到全文的，后续进度里的预览不再覆盖。
+      const same: Partial<WorkflowAgent> | undefined = kept && (!id || !before?.id || id === before.id) ? kept : kept && defined({ model: kept.model });
+      const stored = storedOf(row.resultRef, row.resultBrief, row.result) ?? (same?.resultRef && state === "done" ? storedOf(same.resultRef, same.resultBrief, same.result) : undefined);
+      const prompt = storedOf(row.promptRef, undefined, row.prompt) ?? storedOf(same?.promptRef, undefined, same?.prompt);
+      const result = stored ? stored.text : resultText(row.resultPreview ?? row.result, AGENT_TEXT_LIMIT);
+      const { resultRef: _ref, resultBrief: _brief, ...rest } = same ?? ({} as Partial<WorkflowAgent>);
       agents.set(index, {
-        ...kept,
+        ...rest,
         index,
         label: textOf(row.label)?.slice(0, 120) ?? before?.label ?? `代理 ${index}`,
         state,
         ...defined({
-          id: textOf(row.agentId),
+          id,
           phase,
           model: textOf(row.model),
           startedAt: numberOf(row.startedAt),
@@ -304,9 +428,12 @@ export function mergeProgress(workflow: ChatWorkflow, rows: unknown): ChatWorkfl
           activity: toolActivity(row.lastToolName, row.lastToolSummary),
           attempt,
           retryReason: textOf(row.lastAttemptReason),
-          prompt: short(row.promptPreview, AGENT_TEXT_LIMIT),
+          prompt: prompt?.text ?? short(row.prompt, AGENT_TEXT_LIMIT) ?? (same?.prompt && same.prompt.length > (textOf(row.promptPreview)?.length ?? 0) ? same.prompt : short(row.promptPreview, AGENT_TEXT_LIMIT)),
+          promptRef: prompt?.ref,
           // 运行记录里的完整结果不被预览盖掉。
-          result: before?.result && result && before.result.length > result.length && state === before.state ? before.result : result,
+          result: !stored && same?.result && result && same.result.length > result.length && state === same.state ? same.result : result,
+          resultRef: stored?.ref,
+          resultBrief: stored?.brief,
           error: short(row.error, 2_000),
         }),
         cached: row.cached === true || undefined,
@@ -360,6 +487,18 @@ export function mergeSavedRun(workflow: ChatWorkflow, task: ChatTask | undefined
     base.phases = phases;
   }
   const reported = rows.some((row) => fieldsOf(row).type === "workflow_phase");
+  // 运行中已经补上的全文接着用。
+  const earlier = new Map(base.agents.flatMap((agent) => (agent.id ? [[agent.id, agent] as const] : [])));
+  rows = rows.map((raw) => {
+    const row = fieldsOf(raw);
+    const old = row.type === "workflow_agent" ? earlier.get(textOf(row.agentId) ?? "") : undefined;
+    if (!old) return raw;
+    return {
+      ...row,
+      ...(old.promptRef && !row.promptRef ? { prompt: old.prompt, promptRef: old.promptRef } : {}),
+      ...(old.resultRef && !row.resultRef && row.state === "done" ? { result: old.result, resultRef: old.resultRef, resultBrief: old.resultBrief } : {}),
+    };
+  });
   let next = mergeProgress(
     { ...base, phases: reported ? (declared.length ? declared : base.phases) : base.phases.length ? base.phases : declared, agents: rows.length ? [] : base.agents },
     rows,
@@ -377,6 +516,9 @@ export function mergeSavedRun(workflow: ChatWorkflow, task: ChatTask | undefined
       runId: textOf(saved.runId),
       scriptPath: workflow.scriptPath ?? textOf(saved.scriptPath),
       result: resultText(saved.result),
+      resultRef: textOf(saved.resultRef),
+      resultBrief: textOf(saved.resultBrief),
+      full: saved.full === true || undefined,
       logs: logs.length ? logs : undefined,
     }),
     saved: true,
@@ -403,6 +545,35 @@ export function mergeSavedRun(workflow: ChatWorkflow, task: ChatTask | undefined
       }),
     },
   };
+}
+
+/** 一个代理的全文；没有的字段不动。 */
+export interface AgentTexts {
+  prompt?: StoredText;
+  result?: StoredText;
+}
+
+/** 把全文（或它的引用）填进工作流。返回值没变时还是原对象。 */
+export function fillTexts(workflow: ChatWorkflow, texts: Map<string, AgentTexts>, total?: StoredText): ChatWorkflow {
+  let changed = false;
+  const agents = workflow.agents.map((agent) => {
+    const found = agent.id ? texts.get(agent.id) : undefined;
+    if (!found) return agent;
+    const next = { ...agent };
+    if (found.prompt && !agent.promptRef && (found.prompt.ref || found.prompt.text !== agent.prompt)) {
+      next.prompt = found.prompt.text;
+      if (found.prompt.ref) next.promptRef = found.prompt.ref;
+      changed = true;
+    }
+    if (found.result && agent.state === "done" && !agent.resultRef && (found.result.ref || found.result.text !== agent.result)) {
+      next.result = found.result.text;
+      if (found.result.ref) Object.assign(next, defined({ resultRef: found.result.ref, resultBrief: found.result.brief }));
+      changed = true;
+    }
+    return next;
+  });
+  if (!changed && !total) return workflow;
+  return { ...workflow, agents, ...(total ? { result: total.text, ...defined({ resultRef: total.ref, resultBrief: total.brief }) } : {}) };
 }
 
 // ---- 文本 ----

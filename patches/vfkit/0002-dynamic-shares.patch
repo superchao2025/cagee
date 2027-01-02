@@ -1,0 +1,161 @@
+--- vfkit/pkg/vf/dynamic_share.go
++++ vfkit/pkg/vf/dynamic_share.go
+@@ -0,0 +1,133 @@
++package vf
++
++import (
++	"encoding/json"
++	"fmt"
++	"net"
++	"net/http"
++	"os"
++	"path/filepath"
++	"regexp"
++	"sync"
++	"time"
++
++	"github.com/Code-Hex/vz/v3"
++	log "github.com/sirupsen/logrus"
++)
++
++// DynamicShareTag names the virtio-fs device whose directories can change at runtime.
++const DynamicShareTag = "cageshares"
++
++// DynamicShareSocketEnv holds the path of the host-only control socket.
++const DynamicShareSocketEnv = "VFKIT_SHARE_SOCKET"
++
++var dynamicShareName = regexp.MustCompile(`^[A-Za-z0-9_-]{1,32}$`)
++
++func addDynamicShare(cfg *VirtualMachineConfiguration) error {
++	if os.Getenv(DynamicShareSocketEnv) == "" {
++		return nil
++	}
++	share, err := vz.NewMultipleDirectoryShare(map[string]*vz.SharedDirectory{})
++	if err != nil {
++		return err
++	}
++	device, err := vz.NewVirtioFileSystemDeviceConfiguration(DynamicShareTag)
++	if err != nil {
++		return err
++	}
++	device.SetDirectoryShare(share)
++	log.Infof("Adding dynamic virtio-fs device")
++	cfg.directorySharingDevicesConfiguration = append(cfg.directorySharingDevicesConfiguration, device)
++	return nil
++}
++
++type dynamicShares struct {
++	mu      sync.Mutex
++	current map[string]string
++	// Keep the same objects for unchanged entries so open files stay valid.
++	objects map[string]*vz.SharedDirectory
++}
++
++func (d *dynamicShares) replace(vm *VirtualMachine, next map[string]string) error {
++	d.mu.Lock()
++	defer d.mu.Unlock()
++	objects := make(map[string]*vz.SharedDirectory, len(next))
++	for name, dir := range next {
++		if !dynamicShareName.MatchString(name) {
++			return fmt.Errorf("invalid share name %q", name)
++		}
++		if !filepath.IsAbs(dir) {
++			return fmt.Errorf("share path must be absolute: %q", dir)
++		}
++		if old, ok := d.current[name]; ok {
++			if old != dir {
++				return fmt.Errorf("share %q is already in use", name)
++			}
++			objects[name] = d.objects[name]
++			continue
++		}
++		info, err := os.Stat(dir)
++		if err != nil {
++			return err
++		}
++		if !info.IsDir() {
++			return fmt.Errorf("not a directory: %q", dir)
++		}
++		object, err := vz.NewSharedDirectory(dir, false)
++		if err != nil {
++			return err
++		}
++		objects[name] = object
++	}
++	share, err := vz.NewMultipleDirectoryShare(objects)
++	if err != nil {
++		return err
++	}
++	if err := vm.ReplaceDirectoryShare(DynamicShareTag, share); err != nil {
++		return err
++	}
++	d.current, d.objects = next, objects
++	return nil
++}
++
++// ServeDynamicShares listens on a unix socket. PUT /shares replaces the whole set.
++func ServeDynamicShares(vm *VirtualMachine) error {
++	socket := os.Getenv(DynamicShareSocketEnv)
++	if socket == "" {
++		return nil
++	}
++	_ = os.Remove(socket)
++	listener, err := net.Listen("unix", socket)
++	if err != nil {
++		return err
++	}
++	if err := os.Chmod(socket, 0o600); err != nil {
++		listener.Close()
++		return err
++	}
++	state := &dynamicShares{current: map[string]string{}, objects: map[string]*vz.SharedDirectory{}}
++	mux := http.NewServeMux()
++	mux.HandleFunc("/shares", func(w http.ResponseWriter, r *http.Request) {
++		if r.Method == http.MethodPut {
++			next := map[string]string{}
++			if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&next); err != nil {
++				http.Error(w, err.Error(), http.StatusBadRequest)
++				return
++			}
++			if err := state.replace(vm, next); err != nil {
++				http.Error(w, err.Error(), http.StatusBadRequest)
++				return
++			}
++		} else if r.Method != http.MethodGet {
++			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
++			return
++		}
++		state.mu.Lock()
++		defer state.mu.Unlock()
++		w.Header().Set("Content-Type", "application/json")
++		_ = json.NewEncoder(w).Encode(state.current)
++	})
++	server := &http.Server{Handler: mux, ReadHeaderTimeout: 10 * time.Second}
++	go func() { _ = server.Serve(listener) }()
++	return nil
++}
+--- vfkit/pkg/vf/vm.go
++++ vfkit/pkg/vf/vm.go
+@@ -160,6 +160,9 @@
+ 	}
+ 
+ 	cfg.SetStorageDevicesVirtualMachineConfiguration(cfg.storageDevicesConfiguration)
++	if err := addDynamicShare(cfg); err != nil {
++		return nil, err
++	}
+ 	cfg.SetDirectorySharingDevicesVirtualMachineConfiguration(cfg.directorySharingDevicesConfiguration)
+ 	cfg.SetPointingDevicesVirtualMachineConfiguration(cfg.pointingDevicesConfiguration)
+ 	cfg.SetKeyboardsVirtualMachineConfiguration(cfg.keyboardConfiguration)
+--- vfkit/cmd/vfkit/main.go
++++ vfkit/cmd/vfkit/main.go
+@@ -237,6 +237,10 @@
+ 		return err
+ 	}
+ 	log.Infof("virtual machine is running")
++
++	if err := vf.ServeDynamicShares(vm); err != nil {
++		log.Warnf("error serving dynamic shares: %v", err)
++	}
+ 
+ 	vsockDevs := vmConfig.VirtioVsockDevices()
+ 	for _, vsock := range vsockDevs {

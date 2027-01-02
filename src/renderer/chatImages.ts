@@ -1,13 +1,19 @@
 // 对话里图片的放大查看，以及按文件发送的图片的预览。
 import type { ChatImage } from "../core/chats";
-import { imageSource } from "./chatItems";
 import { h } from "./dom";
 
 const IMAGE_NAME = /\.(png|jpe?g|gif|webp|heic|heif|avif|bmp|tiff?)$/i;
 const CACHE_LIMIT = 30;
 const previews = new Map<string, Promise<ChatImage | null>>();
 
-export function zoomImage(src: string): void {
+export const imageSource = (image: ChatImage) => `data:${image.mimeType};base64,${image.data}`;
+
+export interface ZoomAction {
+  label: string;
+  run: () => void;
+}
+
+export function zoomImage(src: string, actions: ZoomAction[] = [], caption = ""): void {
   const close = () => {
     mask.remove();
     removeEventListener("keydown", onKey, true);
@@ -18,7 +24,24 @@ export function zoomImage(src: string): void {
     event.stopPropagation();
     close();
   };
-  const mask = h("div", { class: "chat-zoom", title: "点击关闭", onclick: close }, h("img", { src, alt: "图片" }));
+  const bar =
+    (actions.length > 0 || !!caption) &&
+    h(
+      "div",
+      { class: "chat-zoom-bar", onclick: (event: MouseEvent) => event.stopPropagation() },
+      caption && h("span", { textContent: caption, title: caption }),
+      ...actions.map((action) =>
+        h("button", {
+          type: "button",
+          textContent: action.label,
+          onclick: () => {
+            close();
+            action.run();
+          },
+        }),
+      ),
+    );
+  const mask = h("div", { class: bar ? "chat-zoom with-bar" : "chat-zoom", title: "点击关闭", onclick: close }, h("img", { src, alt: caption || "图片" }), bar);
   addEventListener("keydown", onKey, true);
   document.body.append(mask);
 }

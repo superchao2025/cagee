@@ -123,6 +123,10 @@ export class ChatFiles {
     return this.add({ name: path.basename(copy), path: copy, agentPath: copy, size: data.length }, preview);
   }
 
+  find(id: string): ChatFile | undefined {
+    return this.files.get(id);
+  }
+
   take(ids: string[]): ChatFile[] {
     return ids.map((id) => {
       const file = this.files.get(id);

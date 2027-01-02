@@ -60,6 +60,7 @@ describe("新建项目", () => {
 
   it("已挂载目录里的新项目不用重启", () => {
     expect(planProject({ mode: "create", dir: at("code"), name: "x" }, host, env).restart).toBe(true);
+    expect(planProject({ mode: "create", dir: at("code"), name: "x" }, { ...host, vm: { ...host.vm, liveShares: true } }, env).restart).toBe(false);
     host.vm.workspaces = [at("code")];
     expect(planProject({ mode: "create", dir: at("code"), name: "x" }, host, env).restart).toBe(false);
   });
@@ -84,6 +85,24 @@ describe("新建项目", () => {
     };
     expect(await createProject({ mode: "create", dir: at("code"), name: "x" }, store, env)).toBe(at("code", "x"));
     expect(calls).toBe(2);
+  });
+
+  it("能直接挂载时等挂好再返回，改回重启就不等", async () => {
+    const write = store.write;
+    host.vm.liveShares = true;
+    store.write = async (patch) => {
+      await write(patch);
+      await new Promise((resolve) => setTimeout(resolve, 400));
+      host.vm.workspaces = patch.workspaces;
+    };
+    const created = await createProject({ mode: "create", dir: at("code"), name: "x" }, store, env);
+    expect(host.vm.workspaces).toEqual([created]);
+    store.write = async (patch) => {
+      await write(patch);
+      host.vm.liveShares = false;
+      return new Promise(() => undefined);
+    };
+    expect(await createProject({ mode: "create", dir: at("code"), name: "y" }, store, env)).toBe(at("code", "y"));
   });
 
   it("默认位置优先取分组和上次用过的目录", async () => {

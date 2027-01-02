@@ -52,7 +52,7 @@ export function createApi(daemon: Daemon, shutdown: () => Promise<void>): http.S
     "POST /accounts": (body) => daemon.addAccount(body.agent as Agent, String(body.name ?? "")),
     "POST /accounts/remove": (body) => daemon.removeAccount(String(body.id)),
     "POST /accounts/use": (body) => daemon.useAccount(String(body.id)),
-    "POST /accounts/usage": (body) => daemon.refreshUsage(String(body.id)),
+    "POST /accounts/usage": (body) => daemon.refreshUsage(String(body.id), body.manual === true),
     "POST /mcp/save": async (body) => {
       await daemon.saveMcp((body.server ?? {}) as Body, String(body.original ?? ""));
       return daemon.status();
@@ -138,8 +138,17 @@ export function createApi(daemon: Daemon, shutdown: () => Promise<void>): http.S
         title: typeof body.title === "string" ? body.title : undefined,
         context: parseChatContext(body.context),
       }),
+    "POST /chats/rewind": (body) =>
+      daemon.rewindChat(String(body.sessionId), {
+        seq: Number(body.seq),
+        nativeId: String(body.nativeId ?? ""),
+        seenSeq: Number(body.seenSeq),
+        title: typeof body.title === "string" ? body.title : undefined,
+      }),
     "POST /chats/items": (body) => daemon.chatItems(String(body.chainId)),
     "POST /chats/save": (body) => daemon.saveChat(String(body.chainId), Array.isArray(body.entries) ? body.entries : []),
+    "POST /chats/texts/save": (body) => daemon.saveChatTexts(String(body.chainId), body.texts && typeof body.texts === "object" ? body.texts : {}),
+    "POST /chats/texts": (body) => daemon.chatText(String(body.chainId), String(body.id)),
     "POST /chats/title": (body) => daemon.setChatTitle(String(body.chainId), String(body.title ?? "")),
     "POST /chats/close": (body) => daemon.setChatOpen(String(body.chainId), false),
     "POST /chats/restore": (body) => daemon.setChatOpen(String(body.chainId), true),
@@ -162,7 +171,7 @@ export function createApi(daemon: Daemon, shutdown: () => Promise<void>): http.S
     if (!handler) return reply(404, { error: "未知接口" });
     if (closing && req.method !== "GET") return reply(400, { error: "守护进程正在退出，请稍后重试" });
     // 对话历史里有图片和文件改动，单独放宽上限。
-    const limit = req.url === "/chats/save" ? CHAT_BODY_LIMIT : BODY_LIMIT;
+    const limit = req.url === "/chats/save" || req.url === "/chats/texts/save" ? CHAT_BODY_LIMIT : BODY_LIMIT;
     const chunks: Buffer[] = [];
     let size = 0;
     req.on("data", (chunk: Buffer) => {

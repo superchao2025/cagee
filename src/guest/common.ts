@@ -310,7 +310,7 @@ export function trustCodexDirs(dirs: string[]): void {
   });
 }
 
-function capture(file: string, args: string[], env: NodeJS.ProcessEnv, options: { input?: string; cwd?: string; timeoutMs: number }): Promise<string> {
+export function capture(file: string, args: string[], env: NodeJS.ProcessEnv, options: { input?: string; cwd?: string; timeoutMs: number }): Promise<string> {
   return new Promise((resolve, reject) => {
     const child = execFile(file, args, { env, cwd: options.cwd, timeout: options.timeoutMs, maxBuffer: 4 * 1024 * 1024 }, (err, stdout) => {
       // 部分子命令在未登录时返回非零退出码，但仍输出 JSON。
@@ -488,6 +488,11 @@ export function parseCodexUsage(data: Record<string, any>): UsageWindow[] {
 
 /** 通过官方 app-server 只读查询额度，不接触 token。 */
 export async function codexUsage(env: NodeJS.ProcessEnv): Promise<UsageWindow[]> {
+  return parseCodexUsage(await codexRateLimits(env));
+}
+
+/** account/rateLimits/read 的原始返回，含赠送的重置次数。 */
+export async function codexRateLimits(env: NodeJS.ProcessEnv): Promise<Record<string, any>> {
   const child = spawn("codex", ["-s", "read-only", "-a", "never", "app-server"], { env, stdio: ["pipe", "pipe", "ignore"] });
   const pending = new Map<number, { resolve: (value: Record<string, any>) => void; reject: (err: Error) => void }>();
   let buffer = "";
@@ -523,7 +528,7 @@ export async function codexUsage(env: NodeJS.ProcessEnv): Promise<UsageWindow[]>
     await wait(1);
     send({ method: "initialized", params: {} });
     send({ id: 2, method: "account/rateLimits/read", params: {} });
-    return parseCodexUsage(await wait(2));
+    return await wait(2);
   } finally {
     clearTimeout(timer);
     child.kill("SIGTERM");

@@ -28,7 +28,10 @@ import { sshExec } from "../core/vm/ssh";
 import { syncBrowserKeeper } from "./browserKeeper";
 import { vmFiles } from "../core/vm/files";
 import { isVmPath } from "../core/vmPath";
+import { locateFile, locateFiles, type LocateEnv } from "../core/chatLocate";
+import type { LocatedFile } from "../core/chatLinks";
 import { imagePreview } from "./chatFiles";
+import { guestSource, hostSource, PreviewStore } from "./chatPreview";
 import { ChatOptions } from "./chatOptions";
 import { Chats, parseChatSend } from "./chats";
 import { registerShellIpc } from "./shellIpc";
@@ -140,11 +143,27 @@ function showWindow(view = ""): void {
     titleBarStyle: "hiddenInset",
     backgroundColor: windowBackground(),
     icon: appIconPath(),
-    webPreferences: { preload: path.join(__dirname, "preload.js"), contextIsolation: true, sandbox: true, nodeIntegration: false },
+    webPreferences: {
+      preload: path.join(__dirname, "preload.js"),
+      contextIsolation: true,
+      sandbox: true,
+      nodeIntegration: false,
+      // 让预览脚本在网页预览的隔离环境里接管链接点击；nodeIntegration 仍是关的。
+      nodeIntegrationInSubFrames: true,
+    },
   });
   // 界面里不允许跳转或弹窗，避免任何页面在宿主网络上打开。
   window.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
   window.webContents.on("will-navigate", (event) => event.preventDefault());
+  window.webContents.ipc.on("preview-link", (event, url: unknown, host: unknown) => {
+    if (!event.senderFrame?.url.startsWith("cagemate-preview://") || typeof url !== "string") return;
+    try {
+      const parsed = new URL(url);
+      if (parsed.protocol === "http:" || parsed.protocol === "https:") window.webContents.send("preview-link", parsed.href, host === true);
+    } catch {
+      // 不是网址就忽略。
+    }
+  });
   // Cmd+W 默认会关掉整个窗口，改为交给界面关当前标签。
   window.webContents.on("before-input-event", (event, input) => {
     if (input.type !== "keyDown" || input.code !== "KeyW" || !input.meta || input.shift || input.alt || input.control) return;
@@ -157,6 +176,7 @@ function showWindow(view = ""): void {
 }
 
 const guestFiles = vmFiles(sshExec);
+const previews = new PreviewStore();
 
 /** 虚拟机没启动时不发起连接，避免被当成通道故障。 */
 async function runningGuest(): Promise<typeof guestFiles> {
@@ -292,6 +312,35 @@ function registerIpc(): void {
   ipcMain.handle("chat-reveal-file", async (_event, chainId: string, fileId: string) =>
     shell.showItemInFolder(await chats.filePath(String(chainId ?? ""), String(fileId ?? ""))),
   );
+  const locateEnv = async (): Promise<LocateEnv> => {
+    const status = await request<Status>("GET", "/status").catch(() => undefined);
+    return {
+      workspaces: status?.config.workspaces ?? loadConfig().workspaces,
+      guest: status?.vm.running ? (files) => guestFiles.stat(files) : undefined,
+      moved: [path.join(os.homedir(), ".cagee"), paths.home],
+    };
+  };
+  ipcMain.handle("chat-locate", async (_event, cwd: string, files: unknown) =>
+    locateFiles(String(cwd ?? ""), Array.isArray(files) ? files.slice(0, 500).map(String) : [], await locateEnv(), true),
+  );
+  ipcMain.handle("chat-locate-one", async (_event, cwd: string, file: string) => locateFile(String(cwd ?? ""), String(file ?? ""), await locateEnv()));
+  ipcMain.handle("chat-attachment", async (_event, chainId: string, fileId: string): Promise<LocatedFile> => {
+    const file = await chats.chatFile(String(chainId ?? ""), String(fileId ?? ""));
+    const inside = (await locateFiles("", [file.path], { workspaces: await workspaceRoots() }))[file.path];
+    return inside ?? { path: "", shown: file.path, kind: file.folder ? "dir" : "file" };
+  });
+  ipcMain.handle("chat-preview", async (_event, target: { path?: string; chainId?: string; fileId?: string }) => {
+    if (target?.fileId) {
+      const file = await chats.chatFile(String(target.chainId ?? ""), String(target.fileId));
+      return previews.build(await hostSource(file.path, file.name));
+    }
+    const file = String(target?.path ?? "");
+    if (isVmPath(file)) {
+      const guest = await runningGuest();
+      return previews.build(await guestSource(file, path.posix.basename(file), (limit) => guest.bytes(file, limit)));
+    }
+    return previews.build(await hostSource(resolveWorkspacePath(file, await workspaceRoots())));
+  });
   ipcMain.handle("chat-file-preview", async (_event, chainId: string, fileId: string) =>
     (await imagePreview(await chats.filePath(String(chainId ?? ""), String(fileId ?? "")))) ?? null,
   );
@@ -330,7 +379,16 @@ async function workspaceRoots(): Promise<string[]> {
 function registerPreviewProtocol(): void {
   protocol.handle("cagemate-preview", async (request) => {
     try {
-      const file = decodeURIComponent(new URL(request.url).pathname);
+      const url = new URL(request.url);
+      if (url.host === "chat") {
+        const found = await previews.serve(url.pathname);
+        if (!found) return new Response("预览已失效", { status: 404 });
+        const headers: Record<string, string> = { "content-type": found.mime };
+        // 项目外的网页不联网。
+        if (found.mime.startsWith("text/html")) headers["content-security-policy"] = "default-src cagemate-preview: data: blob: 'unsafe-inline' 'unsafe-eval'";
+        return new Response(new Uint8Array(found.data), { headers });
+      }
+      const file = decodeURIComponent(url.pathname);
       const real = resolveWorkspacePath(file, await workspaceRoots());
       if (!fs.statSync(real).isFile()) return new Response("不是文件", { status: 404 });
       return new Response(fs.readFileSync(real), { headers: { "content-type": mimeOf(real) } });

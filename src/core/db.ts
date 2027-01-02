@@ -4,7 +4,7 @@ import path from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import { paths } from "./paths";
 
-const SCHEMA_VERSION = 2;
+const SCHEMA_VERSION = 3;
 const BUSY_TIMEOUT_MS = 5_000;
 
 const SCHEMA = `
@@ -14,6 +14,7 @@ const SCHEMA = `
   CREATE TABLE IF NOT EXISTS sessions (id TEXT PRIMARY KEY, updated_at INTEGER NOT NULL, data TEXT NOT NULL) STRICT;
   CREATE TABLE IF NOT EXISTS ios_approved (digest TEXT PRIMARY KEY, created_at INTEGER NOT NULL) STRICT;
   CREATE TABLE IF NOT EXISTS chat_items (chain_id TEXT NOT NULL, seq INTEGER NOT NULL, data TEXT NOT NULL, PRIMARY KEY (chain_id, seq)) STRICT;
+  CREATE TABLE IF NOT EXISTS chat_texts (chain_id TEXT NOT NULL, id TEXT NOT NULL, data TEXT NOT NULL, PRIMARY KEY (chain_id, id)) STRICT;
 `;
 
 const connections = new Map<string, DatabaseSync>();

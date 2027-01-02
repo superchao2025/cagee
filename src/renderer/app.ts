@@ -10,6 +10,7 @@ import { renderStatusBar } from "./statusBar";
 import { onChange, refresh, show, showAccounts, state, type View } from "./store";
 import { renderTerminals, syncLimitDialogs, writeTerminal } from "./terminalView";
 import { renderVm } from "./vmPage";
+import { initChatLinks } from "./chatLinks";
 import { closeActiveTab, handleWorkspaceKey, initWorkspace, renderWorkspace } from "./workspaceView";
 
 function title(): string {
@@ -97,6 +98,7 @@ window.addEventListener(
 window.cagemate.onCloseTab(() => {
   if (state.view !== "workspace" || !closeActiveTab()) window.close();
 });
+initChatLinks();
 initWorkspace();
 
 const initial = new URLSearchParams(location.search).get("view");

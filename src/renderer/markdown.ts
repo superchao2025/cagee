@@ -1,36 +1,101 @@
 // 把 Markdown 转成安全的 DOM，不执行原文里的 HTML。
+import { findLinks, isImagePath, labelIsPath, parseHref, pathTarget, resolvePath, type LinkTarget } from "../core/chatLinks";
+import { isVmPath } from "../core/vmPath";
 import { h } from "./dom";
 
-function previewUrl(baseDir: string, href: string): string | undefined {
-  if (!href || href.startsWith("#") || /^[a-z][a-z0-9+.-]*:/i.test(href)) return undefined;
-  const joined = href.startsWith("/") ? href : `${baseDir}/${href}`;
-  const parts: string[] = [];
-  for (const part of joined.split("/")) {
-    if (!part || part === ".") continue;
-    if (part === "..") parts.pop();
-    else parts.push(part);
-  }
-  return `cagemate-preview://local/${parts.map(encodeURIComponent).join("/")}`;
+/** 链接和图片的交互由 chatLinks.ts 提供；没接上时只显示文字。 */
+export interface LinkHooks {
+  link(target: LinkTarget, baseDir: string, children: (Node | string)[], options: { title: string; mode: "open" | "preview"; check?: boolean }): HTMLElement;
+  image(target: LinkTarget, baseDir: string, alt: string): HTMLElement;
 }
 
-function inline(text: string, baseDir: string): (Node | string)[] {
+let hooks: LinkHooks | undefined;
+export const setLinkHooks = (next: LinkHooks): void => void (hooks = next);
+
+/** 当前这次渲染是否识别正文里直接写出的地址。 */
+let scan = false;
+
+/** 纯文本里的网址和文件地址变成链接。 */
+export function linkify(text: string, baseDir: string, limit?: number): (Node | string)[] {
+  if (!hooks || !text) return [text];
   const nodes: (Node | string)[] = [];
-  const pattern =
-    /(`+)([^`]+?)\1|!\[([^\]]*)\]\(([^)]+)\)|\[([^\]]+)\]\(([^)]+)\)|\*\*([^*]+)\*\*|__([^_]+)__|\*([^*]+)\*|_([^_]+)_/g;
   let last = 0;
-  for (const match of text.matchAll(pattern)) {
-    if (match.index > last) nodes.push(text.slice(last, match.index));
-    if (match[2] != null) nodes.push(h("code", { textContent: match[2] }));
-    else if (match[4] != null) {
-      const src = previewUrl(baseDir, match[4].trim());
-      nodes.push(src ? h("img", { src, alt: match[3] ?? "" }) : h("span", { textContent: match[3] || match[4] }));
-    } else if (match[6] != null) {
-      nodes.push(h("span", { class: "md-link", textContent: match[5] ?? match[6], title: match[6] }));
-    } else if (match[7] != null || match[8] != null) nodes.push(h("strong", { textContent: match[7] ?? match[8] }));
-    else nodes.push(h("em", { textContent: match[9] ?? match[10] }));
-    last = match.index + match[0].length;
+  for (const hit of findLinks(text, limit)) {
+    if (hit.start > last) nodes.push(text.slice(last, hit.start));
+    const shown = text.slice(hit.start, hit.end);
+    nodes.push(hooks.link(hit.target, baseDir, [shown], { title: shown, mode: "open", check: hit.target.kind === "file" }));
+    last = hit.end;
   }
   if (last < text.length) nodes.push(text.slice(last));
+  return nodes;
+}
+
+const plain = (text: string, baseDir: string): (Node | string)[] => (scan ? linkify(text, baseDir) : [text]);
+
+function previewUrl(baseDir: string, href: string): string | undefined {
+  const target = parseHref(href);
+  if (target?.kind !== "file" || target.path.startsWith("~") || isVmPath(baseDir)) return undefined;
+  return previewHref(resolvePath(baseDir, target.path));
+}
+
+function linkNode(label: string, href: string, baseDir: string): HTMLElement {
+  const target = hooks && parseHref(href);
+  const children = inline(label, baseDir, false);
+  if (!hooks || !target) return h("span", { class: "md-link", title: href }, ...children);
+  const mode = target.kind === "file" && (labelIsPath(label, target) || target.line) ? "open" : "preview";
+  return hooks.link(target, baseDir, children, { title: target.kind === "web" ? target.url : href, mode });
+}
+
+function imageNode(alt: string, href: string, baseDir: string): HTMLElement {
+  const target = hooks && parseHref(href);
+  if (hooks && target) {
+    // 网上的图片不在界面里加载，点开到浏览器里看。
+    if (target.kind === "web" || (target.kind === "file" && !isImagePath(target.path))) return linkNode(alt || href, href, baseDir);
+    return hooks.image(target, baseDir, alt);
+  }
+  const src = previewUrl(baseDir, href);
+  return src ? h("img", { src, alt }) : h("span", { textContent: alt || href });
+}
+
+function codeNode(text: string, baseDir: string, links: boolean): HTMLElement {
+  const code = h("code", { textContent: text });
+  const target = hooks && scan && links ? pathTarget(text, true) : undefined;
+  return hooks && target ? hooks.link(target, baseDir, [code], { title: text, mode: "open", check: target.kind === "file" }) : code;
+}
+
+const HREF = String.raw`(<[^>\n]+>|(?:[^()\s]|\([^()\s]*\))+(?:\s+"[^"]*")?)`;
+const INLINE = new RegExp(
+  [
+    String.raw`(?<ticks>\x60+)(?<code>[^\x60]+?)\k<ticks>`,
+    String.raw`!\[(?<alt>[^\]]*)\]\(${HREF.replace("(", "(?<src>")}\)`,
+    String.raw`\[(?<label>(?:[^\[\]]|\[[^\[\]]*\])+)\]\(${HREF.replace("(", "(?<href>")}\)`,
+    String.raw`<(?<auto>https?://[^>\s]+)>`,
+    String.raw`(?<bare>https?://[^\s<>"'*\x60，。；：！？、（）【】《》「」『』“”‘’\]]+)`,
+    String.raw`\*\*(?<bold>(?:[^*]|\*[^*]+\*)+?)\*\*`,
+    String.raw`(?<![\w])__(?<bold2>[^_]+)__(?![\w])`,
+    String.raw`\*(?<em>[^*\s](?:[^*]*[^*\s])?)\*`,
+    String.raw`(?<![\w/.])_(?<em2>[^_\s](?:[^_]*[^_\s])?)_(?![\w])`,
+  ].join("|"),
+  "g",
+);
+
+function inline(text: string, baseDir: string, links = true): (Node | string)[] {
+  const nodes: (Node | string)[] = [];
+  const push = (part: string) => part && nodes.push(...(links ? plain(part, baseDir) : [part]));
+  let last = 0;
+  for (const match of text.matchAll(INLINE)) {
+    const g = match.groups!;
+    push(text.slice(last, match.index));
+    if (g.code != null) nodes.push(codeNode(g.code, baseDir, links));
+    else if (g.src != null) nodes.push(imageNode(g.alt ?? "", g.src.trim(), baseDir));
+    else if (g.href != null) nodes.push(links ? linkNode(g.label ?? g.href, g.href.trim(), baseDir) : match[0]);
+    else if (g.auto != null) nodes.push(...(links && hooks ? [linkNode(g.auto, g.auto, baseDir)] : [match[0]]));
+    else if (g.bare != null) push(match[0]);
+    else if (g.bold != null || g.bold2 != null) nodes.push(h("strong", {}, ...inline(g.bold ?? g.bold2 ?? "", baseDir, links)));
+    else nodes.push(h("em", {}, ...inline(g.em ?? g.em2 ?? "", baseDir, links)));
+    last = match.index + match[0].length;
+  }
+  push(text.slice(last));
   return nodes;
 }
 
@@ -56,7 +121,18 @@ function table(rows: string[], baseDir: string): HTMLElement {
   );
 }
 
-export function renderMarkdown(source: string, baseDir: string): HTMLElement {
+/** scanPaths 为真时，正文和行内代码里直接写出的网址、文件地址也变成链接。 */
+export function renderMarkdown(source: string, baseDir: string, scanPaths = true): HTMLElement {
+  const before = scan;
+  scan = scanPaths;
+  try {
+    return blocks(source, baseDir);
+  } finally {
+    scan = before;
+  }
+}
+
+function blocks(source: string, baseDir: string): HTMLElement {
   const lines = source.replace(/\r\n/g, "\n").split("\n");
   const root = h("div", { class: "files-markdown" });
   let i = 0;
@@ -75,7 +151,8 @@ export function renderMarkdown(source: string, baseDir: string): HTMLElement {
         i += 1;
       }
       i += 1;
-      root.append(h("pre", {}, h("code", { textContent: body.join("\n") })));
+      const text = body.join("\n");
+      root.append(h("pre", {}, h("code", {}, ...(scan && text.length < 20_000 ? linkify(text, baseDir, 50) : [text]))));
       continue;
     }
     const heading = line.match(/^(#{1,6})\s+(.*)$/);

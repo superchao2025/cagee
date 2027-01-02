@@ -192,6 +192,24 @@ describe("守护进程的对话接口", () => {
     expect(daemon.chatItems(first.chainId)).toEqual([]);
   });
 
+  it("修改消息时截掉历史，见过旧内容的其他工具重开，换下的会话一并清理", async () => {
+    const { daemon, account } = await setup();
+    const first = await daemon.startChat({ agent: "claude", cwd: workspace });
+    const { chainId } = first;
+    daemon.sessions.add({ id: "peer", agent: "codex", ui: "chat", cwd: workspace, title: "", accountId: account.id, chainId, nativeId: "peer-1", seenSeq: 3 });
+    daemon.updateChatSession(first.sessionId, { nativeId: "native-1", seenSeq: 3 });
+    daemon.saveChat(chainId, [0, 1, 2].map((seq) => ({ seq, item: { agent: "claude", at: seq, type: "user", text: "hi" } as ChatItem })));
+    expect(() => daemon.rewindChat(first.sessionId, { seq: -1, nativeId: "x", seenSeq: 0 })).toThrow();
+    daemon.rewindChat(first.sessionId, { seq: 1, nativeId: "native-2", seenSeq: 1, title: "新" });
+    expect(daemon.chatItems(chainId).map((entry) => entry.seq)).toEqual([0]);
+    expect(daemon.sessions.get(first.sessionId)).toMatchObject({ nativeId: "native-2", seenSeq: 1, title: "新", replacedIds: ["native-1"] });
+    expect(daemon.sessions.get("peer")?.nativeId).toBeUndefined();
+    expect(daemon.sessions.get("peer")).toMatchObject({ seenSeq: 0, replacedIds: ["peer-1"] });
+    daemon.setChatOpen(chainId, false);
+    await daemon.purgeChat(chainId);
+    expect(purged.map((entry) => entry.id).sort()).toEqual(["native-1", "native-2", "peer", "peer-1"]);
+  });
+
   it("历史读写经由控制接口，超过普通请求上限也能保存", async () => {
     const { daemon } = await setup();
     const run = await daemon.startChat({ agent: "claude", cwd: workspace });

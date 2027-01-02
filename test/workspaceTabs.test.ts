@@ -2,7 +2,9 @@ import { describe, expect, it } from "vitest";
 import {
   activeAfterClose,
   activeTab,
+  dropIndex,
   mergeOrder,
+  moveTab,
   parseTabId,
   pruneOrder,
   renameFileTabs,
@@ -55,6 +57,27 @@ describe("工作区标签", () => {
     expect(activeAfterClose([a], a, a)).toBe("");
     expect(activeAfterClose([a, file], a, file)).toBe(file);
     expect(activeTab([a, b], "agent:gone")).toBe(b);
+  });
+
+  it("拖动后挪到邻居旁边，收起的标签留在原处", () => {
+    const order = [a, b, file];
+    expect(moveTab(order, a, file, true)).toEqual([b, file, a]);
+    expect(moveTab(order, file, a, false)).toEqual([file, a, b]);
+    expect(moveTab(order, file, a, true)).toEqual([a, file, b]);
+    expect(moveTab(order, "agent:gone", a, true)).toBe(order);
+    expect(moveTab(order, a, "agent:gone", true)).toBe(order);
+  });
+
+  it("拖过邻居的中线才换位，宽窄不同也能拖到两端", () => {
+    const widths = [200, 100, 150];
+    expect(dropIndex(widths, 0, 0)).toBe(0);
+    expect(dropIndex(widths, 0, 40)).toBe(0);
+    expect(dropIndex(widths, 0, 60)).toBe(1);
+    expect(dropIndex(widths, 0, 250)).toBe(2);
+    expect(dropIndex(widths, 2, 260)).toBe(2);
+    expect(dropIndex(widths, 2, 240)).toBe(1);
+    expect(dropIndex(widths, 2, 0)).toBe(0);
+    expect(dropIndex(widths, 1, 200)).toBe(1);
   });
 
   it("键里带冒号也能解析", () => {

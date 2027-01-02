@@ -2,67 +2,48 @@
 import {
   ArrowDownToLine,
   Bot,
-  CodeXml,
   FileText,
   History,
   List,
   MessageSquare,
-  MousePointer2,
   PanelBottom,
   PanelRight,
   Plus,
-  Sparkles,
   X,
-  Zap,
   type IconNode,
 } from "lucide";
-import type { Agent } from "../core/gateway/agents";
-import { projectDisplayName, syncProjectTree } from "../core/projectGroups";
-import { GENERAL_AGENT_DIR, GENERAL_AGENT_NAME } from "../core/quickActions";
+import { GENERAL_AGENT_DIR } from "../core/quickActions";
 import { isVmPath, vmPathOf } from "../core/vmPath";
-import type { SessionCli } from "../core/sessions";
 import { parseTabId, tabId } from "../core/workspaceTabs";
 import type { TerminalInfo } from "../main/terminals";
 import {
   askRenameConversation,
   chatStatus,
   conversations,
-  openChat,
   removeConversation,
   renameConversation,
   renderChat,
-  scopeConversations,
   type Conversation,
 } from "./chatView";
-import { $, h, keyed, menu, type MenuItem } from "./dom";
+import { $, h, keyed, menu, toast, type MenuItem } from "./dom";
 import { discardFile, handleEditorKey, isDirty, onDirtyChange, renameDrafts, renderFileEditor, discardUnder } from "./fileEditor";
 import { renderFileTree } from "./fileTree";
-import { closeHistory, hiddenTerminals, historyAttention, historyMode, renderHistory, toggleHistory, type HistoryMode } from "./historyPanel";
+import { closeHistory, historyAttention, historyMode, renderHistory, toggleHistory, type HistoryMode } from "./historyPanel";
 import { lucide, lucideButton, WheelieBin } from "./lucideIcon";
-import {
-  ago,
-  isBuiltin,
-  newSessionMenu,
-  pendingSessions,
-  recordTitle,
-  sessionItems,
-  showSessionInfo,
-  terminalTitle,
-} from "./sessionActions";
+import { renderProjectHome, toolGlyph } from "./projectHome";
+import { isBuiltin, newSessionMenu, sessionItems, showSessionInfo, terminalTitle } from "./sessionActions";
 import { fitShells, initShellPanel, renderShellPanel, toggleShellPanel } from "./shellPanel";
 import {
   act,
   changed,
   closeTerminal,
-  openSession,
-  terminalKinds,
   post,
   reconnectSession,
-  sessionKinds,
   state,
   toolClass,
   toolName,
 } from "./store";
+import { bindTabDrag, cancelTabDrag, holdTabRender } from "./tabDrag";
 import { onTerminalScroll, scrollTerminalToBottom, terminalAtBottom } from "./terminalView";
 import {
   activateTab,
@@ -71,6 +52,7 @@ import {
   persistWorkspace,
   removeFiles,
   renameFiles,
+  reorderTab,
   revealTerminal,
   tabsOf,
   terminalOfTab,
@@ -85,6 +67,8 @@ const TREE_MIN_WIDTH = 180;
 /** 正在改名的标签。 */
 let editing = "";
 let scrolledTo = "";
+/** 标签栏当前画的是哪个项目。 */
+let tabsScope = "";
 
 /** 切到项目；调用方负责切换到工作区视图。 */
 export function selectProject(scope: string): void {
@@ -95,13 +79,6 @@ export function selectProject(scope: string): void {
 /** 侧栏高亮用。 */
 export const currentProject = (): string => workspace.project;
 
-function scopeLabel(scope: string): string {
-  if (scope === GENERAL_AGENT_DIR) return GENERAL_AGENT_NAME;
-  const config = state.status?.config;
-  if (!config) return scope.split("/").filter(Boolean).pop() ?? scope;
-  return projectDisplayName(syncProjectTree(config.projectTree, config.workspaces), scope);
-}
-
 /** 项目被移除后退回第一个项目。 */
 function ensureProject(): string {
   const roots = state.status?.config.workspaces;
@@ -110,10 +87,6 @@ function ensureProject(): string {
   }
   return workspace.project;
 }
-
-const toolIcons: Record<Agent | "grok", IconNode> = { claude: Sparkles, cursor: MousePointer2, codex: CodeXml, grok: Zap };
-
-const toolGlyph = (agent: Agent, cli?: SessionCli): IconNode => toolIcons[cli === "grok" ? "grok" : agent];
 
 const baseName = (file: string): string => file.slice(file.lastIndexOf("/") + 1);
 
@@ -316,6 +289,7 @@ function tabNode(scope: string, view: TabView, active: string, visible: string[]
       lucideButton(X, view.kind === "file" ? "关闭" : "收起（会话继续运行）", () => requestClose(scope, view.id)),
     ),
   );
+  node.dataset.tab = view.id;
   return node;
 }
 
@@ -324,6 +298,10 @@ function renderTabs(scope: string, visible: string[], active: string): void {
   const box = $("ws-tabs");
   // 改名时不重绘，避免打断输入。
   if (editing && box.querySelector(".ws-tab-input")) return;
+  // 拖动标签时也不重绘，松手后补上。
+  if (scope !== tabsScope) cancelTabDrag();
+  if (holdTabRender()) return;
+  tabsScope = scope;
   const key = views.map((view) => [
     view.id,
     view.label,
@@ -339,15 +317,39 @@ function renderTabs(scope: string, visible: string[], active: string): void {
   const target = `${scope}\n${active}`;
   if (target !== scrolledTo) {
     scrolledTo = target;
-    box.querySelector(".ws-tab.active")?.scrollIntoView({ block: "nearest", inline: "nearest" });
+    revealActiveTab();
   }
 }
 
+function revealActiveTab(): void {
+  $("ws-tabs").querySelector(".ws-tab.active")?.scrollIntoView({ block: "nearest", inline: "nearest" });
+}
+
+/** 标签放不下时才出现。 */
+const tabList = lucideButton(List, "全部标签", () => {
+  const scope = workspace.project;
+  const { visible, active } = tabsOf(scope);
+  listMenu(tabList, scope, tabViews(scope, visible), active);
+});
+tabList.hidden = true;
+
+function fitTabList(): void {
+  const bar = $("ws-tabbar");
+  const actions = $("ws-actions");
+  const width = bar.getBoundingClientRect().width;
+  if (!width) return;
+  let needed = 0;
+  for (const tab of $("ws-tabs").children) needed += tab.getBoundingClientRect().width;
+  // 按没有这个按钮时的空间算，免得按钮一出现就把标签挤出去，来回闪动。
+  const own = tabList.hidden ? 0 : tabList.getBoundingClientRect().width + (parseFloat(getComputedStyle(actions).columnGap) || 0);
+  const room = width - $("ws-browser-tools").getBoundingClientRect().width - actions.getBoundingClientRect().width + own;
+  const overflow = needed > room + 0.5;
+  if (overflow === !tabList.hidden) return;
+  tabList.hidden = !overflow;
+  if (overflow) revealActiveTab();
+}
+
 function listMenu(anchor: HTMLElement, scope: string, views: TabView[], active: string): void {
-  if (!views.length) {
-    menu(anchor, [{ label: "没有打开的标签", action: () => undefined, disabled: true }]);
-    return;
-  }
   menu(
     anchor,
     views.map((view) => ({ label: view.label, title: view.title, checked: view.id === active, action: () => select(scope, view.id) })),
@@ -364,11 +366,10 @@ function listButton(scope: string, mode: HistoryMode, glyph: IconNode, title: st
   return button;
 }
 
-function renderActions(scope: string, visible: string[], active: string): void {
+function renderActions(scope: string): void {
   const attention = historyAttention(scope, "history");
   const builtinAttention = historyAttention(scope, "builtin");
-  keyed($("ws-actions"), [scope, visible, active, attention, builtinAttention, historyMode(), workspace.shellOpen], () => {
-    const list = lucideButton(List, "全部标签", () => listMenu(list, scope, tabViews(scope, visible), active));
+  keyed($("ws-actions"), [scope, attention, builtinAttention, historyMode(), workspace.shellOpen], () => {
     const plus = lucideButton(Plus, "新建会话", () => newSessionMenu(plus, scope));
     const shell = lucideButton(PanelBottom, "命令行（Cmd+J）", () => toggleShellPanel(scope));
     shell.classList.toggle("active", workspace.shellOpen);
@@ -377,8 +378,7 @@ function renderActions(scope: string, visible: string[], active: string): void {
       listButton(scope, "history", History, "历史会话", attention),
       listButton(scope, "builtin", Bot, "内置任务", builtinAttention),
       listButton(scope, "trash", WheelieBin, "回收站", false),
-      list,
-      h("span", { class: "ws-divider" }),
+      tabList,
       shell,
     ];
   });
@@ -420,72 +420,15 @@ function renderBottomButton(): void {
   button.hidden = !state.terminalId || terminalAtBottom(state.terminalId);
 }
 
-function startCard(icon: IconNode, tone: string, label: string, onclick: () => void): HTMLElement {
-  const glyph = lucide(icon);
-  if (tone) glyph.classList.add("ws-tool", tone);
-  return h("button", { type: "button", class: "ws-card", onclick }, glyph, h("span", { textContent: label }));
-}
-
-function recentRow(label: string, meta: string, onclick: () => void): HTMLElement {
-  return h(
-    "button",
-    { type: "button", class: "ws-recent", onclick },
-    h("span", { class: "label", textContent: label }),
-    h("span", { class: "meta", textContent: meta }),
-  );
+function showTree(): void {
+  if (!workspace.treeOpen) toggleTree();
+  if ($("ws-side").hidden) toast("窗口太窄，放不下文件列表");
 }
 
 function renderEmpty(scope: string, empty: boolean): void {
   const node = $("ws-empty");
   node.hidden = !empty;
-  if (!empty) return;
-  const accounts = sessionKinds();
-  const kinds = terminalKinds();
-  const hidden = hiddenTerminals(scope);
-  const saved = [
-    ...pendingSessions(scope).map((session) => ({
-      label: recordTitle(session),
-      updatedAt: session.updatedAt,
-      open: () => openSession(session.agent, session.cwd, session.id, undefined, session.cli),
-    })),
-    ...scopeConversations(scope)
-      .filter((item) => item.open)
-      .map((item) => ({ label: item.title || "新对话", updatedAt: item.updatedAt, open: () => openChat(scope, item.chainId) })),
-  ].sort((a, b) => b.updatedAt - a.updatedAt);
-  const key = [
-    scope,
-    scopeLabel(scope),
-    accounts,
-    kinds,
-    hidden.map((item) => [item.id, terminalTitle(item), item.busy, item.running]),
-    saved.map((item) => [item.label, item.updatedAt]),
-    !!state.status,
-  ];
-  keyed(node, key, () => {
-    const recent = [
-      ...hidden.map((info) =>
-        recentRow(terminalTitle(info), info.busy ? "正在执行" : info.running ? "运行中" : "已结束", () => {
-          revealTerminal(info);
-          changed();
-        }),
-      ),
-      ...saved.map((item) => recentRow(item.label, ago(item.updatedAt), item.open)),
-    ].slice(0, 6);
-    return [
-      h("h2", { textContent: scopeLabel(scope) }),
-      accounts.length
-        ? h(
-            "div",
-            { class: "ws-cards" },
-            startCard(MessageSquare, "", "新对话", () => openChat(scope, CHAT_DRAFT)),
-            ...kinds.map(({ agent, cli }) =>
-              startCard(toolGlyph(agent, cli), toolClass(agent, cli), `${toolName(agent, cli)} 终端`, () => openSession(agent, scope, undefined, undefined, cli)),
-            ),
-          )
-        : h("p", { class: "muted", textContent: state.status ? "还没有可用的工具，请先添加账号并完成安装" : "守护进程未连接" }),
-      recent.length > 0 && h("div", { class: "ws-recents" }, h("div", { class: "section-label" }, "最近会话"), ...recent),
-    ];
-  });
+  if (empty) renderProjectHome(node, scope, showTree);
 }
 
 const treeHandlers = {
@@ -521,6 +464,7 @@ function applySizes(): void {
 export function renderWorkspace(visible: boolean): void {
   const content = $("content");
   if (!visible) {
+    cancelTabDrag();
     closeHistory();
     content.dataset.wsSplit = "";
     return;
@@ -541,7 +485,7 @@ export function renderWorkspace(visible: boolean): void {
   if (chat) renderChat(chat, scope);
   applySizes();
   renderTabs(scope, ids, active);
-  renderActions(scope, ids, active);
+  renderActions(scope);
   renderResume(info);
   renderEmpty(scope, !info && !file && !chat);
   renderBottomButton();
@@ -549,6 +493,7 @@ export function renderWorkspace(visible: boolean): void {
   renderFileTree(scope, file, treeHandlers);
   // 上面两处重绘会把开关换下来。
   placeTreeToggle();
+  fitTabList();
   renderShellPanel(scope);
   renderHistory(scope);
   persistWorkspace();
@@ -613,6 +558,12 @@ export function initWorkspace(): void {
   bindResizer("ws-shell-resizer", "row-resize", (event, box) => {
     workspace.shellHeight = Math.round(Math.min(box.height - 200, Math.max(SHELL_MIN_HEIGHT, box.bottom - event.clientY)));
   });
+  bindTabDrag($("ws-tabs"), {
+    drop: (id, anchor, after) => reorderTab(tabsScope, id, anchor, after),
+    done: () => changed(),
+  });
+  const tabbar = new ResizeObserver(() => fitTabList());
+  for (const id of ["ws-tabbar", "ws-tabs", "ws-browser-tools", "ws-actions"]) tabbar.observe($(id));
   new ResizeObserver(() => {
     if ($("content").dataset.view === "workspace") applySizes();
   }).observe($("content"));

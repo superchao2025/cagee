@@ -17,6 +17,7 @@ import {
   type ContentBlock,
   type InitializeResponse,
   type NewSessionRequest,
+  type NewSessionResponse,
   type PermissionOptionKind,
   type RequestPermissionRequest,
   type RequestPermissionResponse,
@@ -32,6 +33,7 @@ import { compactCommand, compactedText, defaultCompact, type ChatContext, type C
 import {
   chatTitle,
   handoffText,
+  imageRef,
   mergeUpdate,
   provider,
   speaker,
@@ -39,14 +41,17 @@ import {
   type ChatBody,
   type ChatChange,
   type ChatEntry,
+  type ChatFile,
   type ChatImage,
   type ChatItem,
   type ChatToolContent,
 } from "../core/chats";
 import { subagentName } from "../core/chatGroups";
+import { FILES_MARK, grokHistory, HANDOFF_END, HANDOFF_MARK, planRewind, ReplayLog, rewindSupport, sameTool, type GrokPoint, type RewindPlan } from "../core/chatRewind";
 import { childSessions, markBackground, mergeSessionMessage, mergeSubagent, subagentEvent } from "../core/chatSubagents";
-import { applySavedRun, CLAUDE_TASK_META, CLAUDE_TASK_METHOD, pendingRuns, resumedBy, savedRunsScript, TaskTracker, type SavedRunQuery } from "../core/chatTaskEvents";
-import { fieldsOf, taskActive, workflowName } from "../core/chatTasks";
+import { applySavedRun, CLAUDE_TASK_META, CLAUDE_TASK_METHOD, journalScript, pendingRuns, resumedBy, savedRunsScript, TaskTracker, unfilledRuns, type JournalQuery, type SavedRunQuery } from "../core/chatTaskEvents";
+import { JournalFollower, stash, stashJournal, stashRun } from "../core/chatTexts";
+import { fieldsOf, fillTexts, taskActive, workflowName } from "../core/chatTasks";
 import type { ChatStart } from "../core/daemon";
 import type { Agent } from "../core/gateway/policy";
 import type { GitRepo } from "../core/git";
@@ -70,6 +75,8 @@ export interface ChatSend {
   takeover?: boolean;
   /** 让当前工具压缩上下文，忽略 text 和附件。 */
   compact?: boolean;
+  /** 用这条消息替换历史里的第 seq 条，之后的内容丢弃。at 是原消息的时间，用来确认位置没变。 */
+  edit?: { seq: number; at: number };
 }
 
 export interface ChatPermission {
@@ -139,6 +146,8 @@ export interface ChatActivity {
 
 export type ChatEvent =
   | { type: "items"; chainId: string; entries: ChatEntry[] }
+  /** 修改消息后，第 from 条及之后的历史已经丢弃。 */
+  | { type: "truncate"; chainId: string; from: number }
   | { type: "live"; chainId: string; live: ChatLive | null }
   | { type: "queue"; chainId: string; queue: ChatQueue }
   /** 这一轮失败且账号额度确实用完了。 */
@@ -157,6 +166,8 @@ export interface ChatDeps {
   gitRepos?: (cwd: string) => Promise<GitRepo[]>;
   /** 读虚拟机里保存的工作流运行记录，按条目下标返回。 */
   savedRuns?: (sessionId: string, queries: SavedRunQuery[]) => Promise<Record<string, unknown>>;
+  /** 读工作流各代理的任务和结果全文。 */
+  journal?: (sessionId: string, query: JournalQuery) => Promise<unknown>;
 }
 
 /** 队列跟着对话走，agent 进程重启后仍在。 */
@@ -209,6 +220,8 @@ export function parseChatSend(value: unknown): ChatSend {
   if (images.length > IMAGE_COUNT) throw new Error(`一次最多发送 ${IMAGE_COUNT} 张图片`);
   const files = Array.isArray(input.files) ? input.files.map(String) : [];
   if (files.length > FILE_COUNT) throw new Error(`一次最多发送 ${FILE_COUNT} 个文件`);
+  const edit = input.edit as { seq?: unknown; at?: unknown } | undefined;
+  if (edit && (!Number.isInteger(edit.seq) || typeof edit.at !== "number")) throw new Error("要修改的消息无效");
   return {
     agent,
     cli: input.cli === "grok" ? "grok" : undefined,
@@ -217,6 +230,7 @@ export function parseChatSend(value: unknown): ChatSend {
     text: String(input.text ?? ""),
     ...(input.takeover === true ? { takeover: true } : {}),
     ...(input.compact === true ? { compact: true } : {}),
+    ...(edit ? { edit: { seq: edit.seq as number, at: edit.at as number } } : {}),
     ...(files.length ? { files } : {}),
     images: images.map((image) => {
       const mimeType = String(image?.mimeType ?? "");
@@ -243,9 +257,11 @@ const STOP_NOTICE: Partial<Record<StopReason, string>> = {
   cancelled: "已停止。",
 };
 
-/** 怎样声明各家才肯上报子代理的过程；Claude 和 Grok 默认就报。 */
-function clientCapabilities(agent: Agent, cli?: SessionCli): ClientCapabilities {
-  if (agent === "codex") return { subagents: {} };
+/** 怎样声明各家才肯上报子代理的过程；Claude 和 Grok 默认就报。cursors 让适配器报告可以分叉的位置，修改消息时才要。 */
+function clientCapabilities(agent: Agent, cli?: SessionCli, cursors = false): ClientCapabilities {
+  const session = (cursors ? { session: { cursors: {} } } : {}) as ClientCapabilities;
+  if (agent === "codex") return { subagents: {}, ...session };
+  if (agent === "claude") return session;
   if (agent === "cursor" && cli !== "grok") return { _meta: { subagents: true } };
   return {};
 }
@@ -253,6 +269,7 @@ function clientCapabilities(agent: Agent, cli?: SessionCli): ClientCapabilities 
 /** Cursor 的子代理通知不在协议里，SDK 会拒收，换成扩展方法再交给它。 */
 const SUBAGENT_METHOD = "_cagemate/subagent";
 const CURSOR_UPDATES = ["subagent_spawned", "subagent_state_update"];
+const REWIND_TIMEOUT_MS = 120_000;
 
 function rewrite(message: AnyMessage): AnyMessage {
   const { method, params } = message as { method?: string; params?: { update?: { sessionUpdate?: string } } };
@@ -277,6 +294,8 @@ interface Conversation {
   taskSeen: number;
   /** 正在读取的工作流记录数。 */
   reading: number;
+  /** 运行中的工作流各自补全文，按条目下标。 */
+  followers: Map<number, JournalFollower>;
   sessionId: string;
   accountId: string;
   cwd: string;
@@ -302,6 +321,9 @@ interface Conversation {
   compactCall?: { id: string; failure?: string };
   /** 配置已经套用到这次启动的进程上。 */
   configured?: boolean;
+  /** 修改消息时正在回退：loading 阶段可以放弃，cutting 阶段要等它做完。 */
+  rewinding?: "loading" | "cutting";
+  replay?: ReplayLog;
   emitTimer?: NodeJS.Timeout;
   saveTimer?: NodeJS.Timeout;
   idleTimer?: NodeJS.Timeout;
@@ -322,6 +344,10 @@ async function defaultWriteHandoff(chainId: string, text: string): Promise<strin
 
 async function defaultSavedRuns(sessionId: string, queries: SavedRunQuery[]): Promise<Record<string, unknown>> {
   return fieldsOf(JSON.parse(await sshExec("/usr/local/lib/cage/node -", { input: savedRunsScript(sessionId, queries), timeoutMs: 30_000 })));
+}
+
+async function defaultJournal(sessionId: string, query: JournalQuery): Promise<unknown> {
+  return JSON.parse(await sshExec("/usr/local/lib/cage/node -", { input: journalScript(sessionId, query), timeoutMs: 30_000 }));
 }
 
 function flatten(options: SessionConfigOption[]): ChatOption[] {
@@ -366,6 +392,7 @@ function blank(start: ChatStart, items: ChatItem[]): Conversation {
     tasks: Object.assign(new TaskTracker(), { from: items.length }),
     taskSeen: 0,
     reading: 0,
+    followers: new Map(),
     dirty: new Set(),
     pending: new Set(),
     acpSessionId: "",
@@ -380,7 +407,7 @@ function blank(start: ChatStart, items: ChatItem[]): Conversation {
 
 const errorText = (err: unknown): string => {
   const data = err instanceof RequestError ? (err.data as { message?: unknown; details?: unknown } | undefined) : undefined;
-  const detail = data && (typeof data.details === "string" ? data.details : typeof data.message === "string" ? data.message : "");
+  const detail = typeof data === "string" ? data : data && (typeof data.details === "string" ? data.details : typeof data.message === "string" ? data.message : "");
   const message = (err as Error)?.message || String(err);
   return detail && !message.includes(detail) ? `${message}：${detail}` : message;
 };
@@ -550,11 +577,19 @@ export class Chats {
 
   /** 消息里的文件链接指向哪里；只认这段对话记录过的文件。 */
   async filePath(chainId: string, fileId: string): Promise<string> {
-    const items = (await this.open(chainId)).entries.map((entry) => entry.item);
-    const file = items.flatMap((item) => (item.type === "user" ? (item.files ?? []) : [])).find((item) => item.id === fileId);
+    return (await this.chatFile(chainId, fileId)).path;
+  }
+
+  /** 待发送的附件或这段对话记录过的文件。 */
+  async chatFile(chainId: string, fileId: string): Promise<ChatFile> {
+    let file = this.attachments.find(fileId);
+    if (!file && chainId) {
+      const items = (await this.open(chainId)).entries.map((entry) => entry.item);
+      file = items.flatMap((item) => (item.type === "user" ? (item.files ?? []) : [])).find((item) => item.id === fileId);
+    }
     const found = file && [file.path, file.agentPath].find((item) => fs.existsSync(item));
-    if (!found) throw new Error("文件已经不存在");
-    return found;
+    if (!file || !found) throw new Error("文件已经不存在");
+    return { ...file, path: found };
   }
 
   activity(): ChatActivity[] {
@@ -665,6 +700,7 @@ export class Chats {
   /** 发一条消息；返回对话 ID。上一条还没结束时排队。启动和回复都在后台进行，结果经事件送到界面。 */
   async send(message: ChatSend): Promise<string> {
     const key = message.chainId ?? "";
+    if (message.edit) return this.edit(message, message.edit);
     if (message.compact && !key) throw new Error("新对话还没有可压缩的上下文");
     if (key && !message.takeover && !message.compact && this.busy(key)) {
       const text = message.text.trim();
@@ -738,6 +774,151 @@ export class Chats {
     }
   }
 
+  /** 把对话退回到某条消息之前，再发出改过的内容。退回成功才返回，失败时历史原样保留。 */
+  private async edit(message: ChatSend, { seq, at }: NonNullable<ChatSend["edit"]>): Promise<string> {
+    const chainId = message.chainId;
+    if (!chainId) throw new Error("找不到这个对话");
+    const cli = cliOf(message);
+    const origin = { agent: message.agent, cli };
+    if (!rewindSupport(origin)) throw new Error(`${speaker(origin)} 不支持修改已发出的消息`);
+    if (this.busy(chainId)) throw new Error("回复结束后才能修改消息");
+    const running = this.conversations.get(chainId);
+    if (running?.live.tasks?.length) throw new Error("还有子代理或工作流在运行，结束后才能修改消息");
+    const text = message.text.trim();
+    const images = message.images ?? [];
+    this.starting.add(chainId);
+    let conversation: Conversation | undefined;
+    try {
+      if (running) {
+        if (running.configured) this.remember(running);
+        // 回退位置要从重放的历史里找，重新启动一次。
+        await this.release(chainId, true);
+      }
+      const items = (await this.deps.api<ChatEntry[]>("POST", "/chats/items", { chainId })).map((entry) => entry.item);
+      const target = items[seq];
+      if (target?.type !== "user" || target.at !== at || !sameTool(target, origin)) throw new Error("这条消息已经变了，请重新打开对话再试");
+      const files = (message.files ?? []).map((id): ChatFile => {
+        const kept = target.files?.find((file) => file.id === id);
+        if (!kept) return this.attachments.take([id])[0]!;
+        if (!fs.existsSync(kept.agentPath)) throw new Error(`附件 ${kept.name} 已经不存在，请移除或重新添加`);
+        return kept;
+      });
+      if (!text && !images.length && !files.length) throw new Error("请输入内容");
+      const start = await this.deps.api<ChatStart>("POST", "/chats/start", { agent: message.agent, cli, cwd: message.cwd, chainId });
+      if (!start.rewind) throw new Error("后台服务版本较旧，重启 Cagemate 后才能修改消息");
+      conversation = blank(start, items);
+      conversation.rewinding = "loading";
+      const known = start.context ? start.context.compact : defaultCompact(start.agent);
+      if (known) conversation.live.compact = known;
+      this.conversations.set(chainId, conversation);
+      this.emitLive(conversation);
+      const first = !items.slice(0, seq).some((item) => item.type === "user");
+      const title = first ? chatTitle(text || (files[0]?.name ?? "")) : "";
+      const { from, handoff, fresh } = await this.rewind(conversation, start, seq, title);
+      conversation.rewinding = undefined;
+      const item: ChatItem = { ...origin, at: Date.now(), type: "user", text, ...(images.length ? { images } : {}), ...(files.length ? { files } : {}) };
+      if (conversation.closed) {
+        // 回退途中对话被关掉，改过的内容仍然留下。
+        const stopped: ChatItem = { ...origin, at: Date.now(), type: "notice", tone: "info", text: "已停止。" };
+        await this.deps.api("POST", "/chats/save", { chainId, entries: [{ seq, item }, { seq: seq + 1, item: stopped }] }).catch(() => undefined);
+        return chainId;
+      }
+      void this.turn(conversation, item, { ...start, nativeId: conversation.acpSessionId, seenSeq: from }, { handoff, fresh });
+      return chainId;
+    } catch (err) {
+      if (conversation?.closed) throw new Error("已取消修改");
+      if (conversation) await this.release(chainId, true);
+      throw new Error(errorText(err));
+    } finally {
+      this.starting.delete(chainId);
+    }
+  }
+
+  /** 让原生会话退回到第 seq 条之前，再截掉本地历史。 */
+  private async rewind(conversation: Conversation, start: ChatStart, seq: number, title: string): Promise<{ from: number; handoff: string; fresh: boolean }> {
+    const { chainId, items } = conversation;
+    if (start.agent !== "cursor") {
+      const { ready } = await this.deps.api<{ ready: boolean }>("POST", "/chats/adapters");
+      if (!ready) await this.deps.api("POST", "/chats/adapters/install", { agent: start.agent });
+    }
+    if (conversation.closed) throw new Error("已取消修改");
+    const fork = rewindSupport(start) === "fork";
+    const { connection, init } = await this.launch(conversation, start, fork);
+    const agent = connection.agent;
+    const capabilities = (init.agentCapabilities?.sessionCapabilities ?? {}) as { fork?: unknown; close?: unknown };
+    if (fork && !capabilities.fork) throw new Error(`当前版本的 ${speaker(start)} 不支持修改已发出的消息`);
+    const request = this.sessionRequest(start, init, true);
+    const source = start.nativeId;
+    let plan: RewindPlan = { empty: true, from: 0 };
+    if (source) {
+      if (!init.agentCapabilities?.loadSession) throw new Error(`${speaker(start)} 不支持续接会话，无法修改消息`);
+      const replay = new ReplayLog(source);
+      conversation.acpSessionId = source;
+      let loaded;
+      try {
+        loaded = await this.withAuth(connection, init, () => {
+          conversation.replay = replay;
+          return agent.request(methods.agent.session.load, { ...request, sessionId: source });
+        });
+      } catch (err) {
+        if (conversation.closed) throw err;
+        throw new Error(`没能续接原来的会话，无法修改消息（${errorText(err)}）`);
+      }
+      conversation.replay = undefined;
+      this.applyState(conversation, loaded?.modes, loaded?.configOptions);
+      if (!this.options.chat(chainId, kindOf(start))) this.remember(conversation);
+      let history = replay.history();
+      if (!fork) {
+        const listed = await this.bounded(agent.request<{ rewind_points?: GrokPoint[] }>("_x.ai/rewind/points", { sessionId: source })).catch((err: unknown) => {
+          if (err instanceof RequestError && err.code === -32601) throw new Error(`当前版本的 ${speaker(start)} 不支持修改已发出的消息`);
+          throw err;
+        });
+        history = grokHistory(listed?.rewind_points ?? [], history);
+      }
+      plan = planRewind(items, seq, history);
+      if (fork && plan.cut && !plan.cut.cursor && !plan.empty) throw new Error(`${speaker(start)} 不支持从这条消息处修改`);
+    }
+    const handoff = await this.handoff(chainId, items.slice(plan.from, seq), HANDOFF_END);
+    if (conversation.closed) throw new Error("已取消修改");
+    conversation.rewinding = "cutting";
+
+    let fresh = false;
+    const adopt = async (created: NewSessionResponse) => {
+      conversation.acpSessionId = created.sessionId;
+      this.applyState(conversation, created.modes, created.configOptions);
+      if (source && capabilities.close) await this.bounded(agent.request(methods.agent.session.close, { sessionId: source })).catch(() => undefined);
+    };
+    if (!source || (fork && plan.empty)) {
+      await adopt(await this.withAuth(connection, init, () => agent.request(methods.agent.session.new, request)));
+      fresh = true;
+    } else if (plan.cut && fork) {
+      await adopt(await this.bounded(agent.request<NewSessionResponse>("session/fork", { ...request, sessionId: source, cursorId: plan.cut.cursor })));
+    } else if (plan.cut) {
+      const done = await this.bounded(
+        agent.request<{ success?: boolean; error?: string | null }>("_x.ai/rewind/execute", {
+          sessionId: source,
+          targetPromptIndex: plan.cut.promptIndex,
+          mode: "conversation_only",
+          force: true,
+        }),
+      );
+      if (!done?.success) throw new Error(`${speaker(start)} 没能退回到这条消息${done?.error ? `：${done.error}` : ""}`);
+    }
+    await this.deps.api("POST", "/chats/rewind", { sessionId: start.sessionId, seq, nativeId: conversation.acpSessionId, seenSeq: plan.from, ...(title ? { title } : {}) });
+    items.length = seq;
+    conversation.children = childSessions(items);
+    conversation.tasks.from = seq;
+    conversation.live.usage = undefined;
+    this.deps.emit({ type: "truncate", chainId, from: seq });
+    return { from: plan.from, handoff, fresh };
+  }
+
+  private bounded<T>(job: Promise<T>): Promise<T> {
+    let timer: NodeJS.Timeout | undefined;
+    const limit = new Promise<never>((_, reject) => (timer = setTimeout(() => reject(new Error("工具没有响应，修改消息超时")), REWIND_TIMEOUT_MS)));
+    return Promise.race([job, limit]).finally(() => clearTimeout(timer));
+  }
+
   /** 停止当前回复，排队的消息暂停。 */
   async cancel(chainId: string): Promise<void> {
     const conversation = this.conversations.get(chainId);
@@ -749,6 +930,14 @@ export class Chats {
 
   /** 还没启动好时直接放弃这次启动，返回 true 表示进程已经关掉。 */
   private async interrupt(conversation: Conversation): Promise<boolean> {
+    if (conversation.rewinding === "cutting") {
+      conversation.stopped = true;
+      return false;
+    }
+    if (conversation.rewinding) {
+      await this.release(conversation.chainId, true);
+      return true;
+    }
     if (conversation.live.status === "starting" || !conversation.connection) {
       this.push(conversation, { type: "notice", tone: "info", text: "已停止。" });
       await this.release(conversation.chainId, true);
@@ -828,8 +1017,10 @@ export class Chats {
     conversation.live.permissions = [];
   }
 
-  private async turn(conversation: Conversation, item: ChatItem, start?: ChatStart): Promise<void> {
+  /** rewound：修改消息时会话已经接好并退回到位。 */
+  private async turn(conversation: Conversation, item: ChatItem, start?: ChatStart, rewound?: { handoff: string; fresh: boolean }): Promise<void> {
     clearTimeout(conversation.idleTimer);
+    const abandoned = !!rewound && !!conversation.stopped;
     conversation.stopped = false;
     const userIndex = conversation.items.push(item) - 1;
     this.changed(conversation, userIndex);
@@ -842,12 +1033,12 @@ export class Chats {
     try {
       let handoff = "";
       // Cursor 和 Grok 自带 ACP，Claude 和 Codex 首次使用时要先装适配器。
-      if (start && start.agent !== "cursor") await this.prepareAdapters(conversation, start.agent);
+      if (start && !rewound && start.agent !== "cursor") await this.prepareAdapters(conversation, start.agent);
       if (conversation.closed) return;
       if (start) {
-        handoff = await this.connect(conversation, start, userIndex);
+        handoff = rewound ? rewound.handoff : await this.connect(conversation, start, userIndex);
         if (conversation.closed) return;
-        const configured = await this.restore(conversation, conversation.acpSessionId !== start.nativeId);
+        const configured = await this.restore(conversation, rewound ? rewound.fresh : conversation.acpSessionId !== start.nativeId);
         if (conversation.closed) return;
         if (!configured) {
           // 交接内容还没发出，留给下一条消息。
@@ -855,9 +1046,15 @@ export class Chats {
           conversation.stopped = true;
           return await this.settle(conversation);
         }
+        if (abandoned) {
+          if (handoff) conversation.unseenFrom = start.seenSeq;
+          this.push(conversation, { type: "notice", tone: "info", text: "已停止。" });
+          conversation.stopped = true;
+          return await this.settle(conversation);
+        }
       }
       else if (!compact && conversation.unseenFrom !== undefined) {
-        handoff = await this.handoff(conversation.chainId, conversation.items.slice(conversation.unseenFrom, userIndex), "接下来是用户的新消息。");
+        handoff = await this.handoff(conversation.chainId, conversation.items.slice(conversation.unseenFrom, userIndex), HANDOFF_END);
       }
       if (conversation.closed) return;
       const command = compact ? await this.compactCommand(conversation) : undefined;
@@ -875,7 +1072,7 @@ export class Chats {
       if (item.type === "user") {
         if (item.text) prompt.push({ type: "text", text: item.text });
         if (item.files?.length) {
-          prompt.push({ type: "text", text: `用户附带的文件，请按路径读取：\n${item.files.map((file) => `- ${file.agentPath}`).join("\n")}` });
+          prompt.push({ type: "text", text: `${FILES_MARK}\n${item.files.map((file) => `- ${file.agentPath}`).join("\n")}` });
         }
         const images = item.images ?? [];
         if (images.length && !conversation.live.images) {
@@ -1013,10 +1210,77 @@ export class Chats {
       this.changed(conversation, index);
       const item = conversation.items[index];
       if (item?.type === "tool" && item.workflow && !taskActive(item.task?.state) && fieldsOf(message).subtype === "task_notification") {
+        conversation.followers.get(index)?.stop();
+        conversation.followers.delete(index);
         void this.loadRuns(conversation, index);
-      }
+      } else this.follow(conversation, index);
     }
     this.syncTasks(conversation);
+  }
+
+  private journalReader(): ChatDeps["journal"] {
+    return this.deps.journal ?? (this.deps.spawn ? undefined : defaultJournal);
+  }
+
+  private textStore(conversation: Conversation) {
+    return {
+      save: (texts: Record<string, string>) => this.deps.api("POST", "/chats/texts/save", { chainId: conversation.chainId, texts }),
+      log: (err: unknown) => this.write(`[${conversation.chainId}] 保存工作流全文失败：${errorText(err)}`),
+    };
+  }
+
+  /** 运行中的工作流：代理开始或完成后，把预览换成全文。 */
+  private follow(conversation: Conversation, index: number): void {
+    const item = conversation.items[index];
+    if (item?.type !== "tool" || !item.workflow?.runId || !taskActive(item.task?.state)) return;
+    const read = this.journalReader();
+    if (!read) return;
+    let follower = conversation.followers.get(index);
+    if (!follower) {
+      const store = this.textStore(conversation);
+      const call = item.toolCallId;
+      follower = new JournalFollower({
+        read: (query) => read(conversation.acpSessionId, query),
+        save: store.save,
+        log: (err) => this.write(`[${conversation.chainId}] 读取工作流全文失败：${errorText(err)}`),
+        current: () => {
+          const now = conversation.items[index];
+          if (conversation.closed || now?.type !== "tool" || now.toolCallId !== call || now.workflow?.saved || !taskActive(now.task?.state)) return undefined;
+          return now.workflow;
+        },
+        update: (workflow) => {
+          const now = conversation.items[index];
+          if (now?.type !== "tool") return;
+          conversation.items[index] = { ...now, workflow };
+          this.changed(conversation, index);
+        },
+      });
+      conversation.followers.set(index, follower);
+    }
+    follower.poke();
+  }
+
+  /** 早先只存了截短内容的工作流，补上全文。 */
+  private async fillRuns(conversation: Conversation): Promise<void> {
+    const read = this.journalReader();
+    if (!read) return;
+    const { save, log } = this.textStore(conversation);
+    for (const { key, query } of unfilledRuns(conversation.items, conversation.tasks)) {
+      if (conversation.closed) return;
+      const before = conversation.items[key];
+      try {
+        const raw = await read(conversation.acpSessionId, query);
+        const { value, stored } = await stash((batch) => stashJournal(raw, batch), save, log);
+        if (!stored) return;
+        const item = conversation.items[key];
+        if (conversation.closed || item?.type !== "tool" || before?.type !== "tool" || item.toolCallId !== before.toolCallId || !item.workflow) continue;
+        conversation.items[key] = { ...item, workflow: { ...fillTexts(item.workflow, value.agents, value.total), full: true } };
+        this.changed(conversation, key);
+      } catch (err) {
+        this.write(`[${conversation.chainId}] 读取工作流全文失败：${errorText(err)}`);
+        return;
+      }
+    }
   }
 
   /** 补上工作流保存的结果和日志。only 是刚结束的那一个，记录可能稍晚才写好。 */
@@ -1026,6 +1290,7 @@ export class Chats {
     conversation.reading++;
     try {
       await this.readRuns(conversation, read, only);
+      if (only === undefined) await this.fillRuns(conversation);
     } finally {
       conversation.reading--;
     }
@@ -1039,7 +1304,10 @@ export class Chats {
       const queries = pendingRuns(conversation.items, conversation.tasks, only, attempt < waits.length - 1);
       if (!queries.length) return;
       try {
-        const runs = await read(conversation.acpSessionId, queries);
+        const raw = await read(conversation.acpSessionId, queries);
+        if (conversation.closed) return;
+        const { save, log } = this.textStore(conversation);
+        const { value: runs } = await stash((batch) => Object.fromEntries(Object.entries(raw).map(([key, run]) => [key, stashRun(run, batch)])), save, log);
         if (conversation.closed) return;
         const active = new Set(conversation.tasks.active(conversation.items));
         let found = false;
@@ -1077,7 +1345,7 @@ export class Chats {
     await this.deps.api("POST", "/chats/adapters/install", { agent });
   }
 
-  private async launch(conversation: Conversation, start: ChatStart): Promise<{ connection: ClientConnection; init: InitializeResponse }> {
+  private async launch(conversation: Conversation, start: ChatStart, cursors = false): Promise<{ connection: ClientConnection; init: InitializeResponse }> {
     const child = (this.deps.spawn ?? defaultSpawn)(start.remoteCommand);
     conversation.child = child;
     child.stderr?.on("data", (chunk: Buffer) => {
@@ -1096,7 +1364,7 @@ export class Chats {
       Writable.toWeb(child.stdin!) as WritableStream<Uint8Array>,
       Readable.toWeb(child.stdout!) as unknown as ReadableStream<Uint8Array>,
     );
-    const connection = app.connect(this.logged(conversation.chainId, stream));
+    const connection = app.connect(this.logged(conversation, stream));
     conversation.connection = connection;
     child.once("error", (err) => connection.close(err));
     child.once("close", () => {
@@ -1105,7 +1373,7 @@ export class Chats {
     });
     const init = await connection.agent.request(methods.agent.initialize, {
       protocolVersion: PROTOCOL_VERSION,
-      clientCapabilities: clientCapabilities(start.agent, start.cli),
+      clientCapabilities: clientCapabilities(start.agent, start.cli, cursors),
       clientInfo: { name: "Cagemate", version: "0.1.0" },
     });
     conversation.live.images = !!init.agentCapabilities?.promptCapabilities?.image;
@@ -1113,19 +1381,23 @@ export class Chats {
     return { connection, init };
   }
 
-  private async connect(conversation: Conversation, start: ChatStart, userIndex: number): Promise<string> {
-    const { connection, init } = await this.launch(conversation, start);
-    const agent = connection.agent;
-
-    const earlier = conversation.items.slice(0, userIndex);
+  private sessionRequest(start: ChatStart, init: InitializeResponse, earlier: boolean): NewSessionRequest {
     // 附件复制在共享临时目录里，读取时不应再逐个询问。
-    const directories = [...start.additionalDirectories, this.attachments.sharedDir(), ...(earlier.length ? [HANDOFF_DIR] : [])];
-    const request: NewSessionRequest = {
+    const directories = [...start.additionalDirectories, this.attachments.sharedDir(), ...(earlier ? [HANDOFF_DIR] : [])];
+    return {
       cwd: start.cwd,
       mcpServers: [],
       ...(start.agent === "claude" ? { _meta: CLAUDE_TASK_META } : {}),
       ...(directories.length && init.agentCapabilities?.sessionCapabilities?.additionalDirectories ? { additionalDirectories: directories } : {}),
     };
+  }
+
+  private async connect(conversation: Conversation, start: ChatStart, userIndex: number): Promise<string> {
+    const { connection, init } = await this.launch(conversation, start);
+    const agent = connection.agent;
+
+    const earlier = conversation.items.slice(0, userIndex);
+    const request = this.sessionRequest(start, init, earlier.length > 0);
     let resumed = false;
     if (start.nativeId && init.agentCapabilities?.loadSession) {
       try {
@@ -1159,7 +1431,7 @@ export class Chats {
       });
     }
     const takeover = first?.type === "notice" && !!first.takeover;
-    return this.handoff(conversation.chainId, earlier.slice(resumed ? start.seenSeq : 0), takeover ? TAKEOVER_PROMPT : "接下来是用户的新消息。");
+    return this.handoff(conversation.chainId, earlier.slice(resumed ? start.seenSeq : 0), takeover ? TAKEOVER_PROMPT : HANDOFF_END);
   }
 
   /** 命令列表可能在会话建好之后才到，不知道用哪条命令时稍等一下。 */
@@ -1197,10 +1469,10 @@ export class Chats {
   private async handoff(chainId: string, items: ChatItem[], next: string): Promise<string> {
     if (!items.some((item) => item.type === "user" || item.type === "assistant")) return "";
     const record = handoffText(items);
-    const intro = "[Cagemate 交接] 下面是这段对话里你还不知道的部分（可能由另一个工具处理）。请在此基础上继续，不要重复已经完成的工作。";
+    const intro = `${HANDOFF_MARK} 下面是这段对话里你还不知道的部分（可能由另一个工具处理）。请在此基础上继续，不要重复已经完成的工作。`;
     if (record.length <= HANDOFF_INLINE_LIMIT) return `${intro}\n<记录>\n${record}\n</记录>\n${next}`;
     const file = await (this.deps.writeHandoff ?? defaultWriteHandoff)(chainId, record);
-    return `[Cagemate 交接] 之前的对话记录写在虚拟机文件 ${file} 里，请先完整读取它，在此基础上继续，不要重复已经完成的工作。${next}`;
+    return `${HANDOFF_MARK} 之前的对话记录写在虚拟机文件 ${file} 里，请先完整读取它，在此基础上继续，不要重复已经完成的工作。${next}`;
   }
 
   private async withAuth<T>(connection: ClientConnection, init: InitializeResponse, run: () => Promise<T>): Promise<T> {
@@ -1268,7 +1540,13 @@ export class Chats {
     const parent = childId ? conversation.children.get(childId) : undefined;
     // 没公告过的子会话只留工具调用，它说的话不能混进主回复。
     if (childId && !parent && update.sessionUpdate !== "tool_call" && update.sessionUpdate !== "tool_call_update") return;
-    const index = mergeUpdate(conversation.items, update, { agent: conversation.live.agent, cli: conversation.live.cli }, Date.now(), parent);
+    const index = mergeUpdate(conversation.items, update, { agent: conversation.live.agent, cli: conversation.live.cli }, Date.now(), parent, (dataUrl) => {
+      const ref = imageRef(dataUrl);
+      void this.textStore(conversation)
+        .save({ [ref]: dataUrl })
+        .catch((err) => this.write(`[${conversation.chainId}] 保存图片失败：${errorText(err)}`));
+      return ref;
+    });
     if (index < 0) return;
     this.changed(conversation, index);
     if (conversation.live.agent !== "claude") return;
@@ -1278,6 +1556,7 @@ export class Chats {
     if (resumed) return this.claudeTask(conversation, { type: "system", subtype: "task_started", task_type: "local_agent", task_id: resumed, tool_use_id: item.toolCallId });
     if (!item.task) return;
     conversation.tasks.adopt(conversation.items, index);
+    this.follow(conversation, index);
     this.syncTasks(conversation);
   }
 
@@ -1383,11 +1662,20 @@ export class Chats {
     return conversation.saving;
   }
 
-  private logged(chainId: string, stream: Stream): Stream {
+  private logged(conversation: Conversation, stream: Stream): Stream {
+    const { chainId } = conversation;
     const tap = (direction: string) =>
       new TransformStream<AnyMessage, AnyMessage>({
         transform: (message, controller) => {
           this.write(`[${chainId}] ${direction} ${JSON.stringify(message)}`);
+          if (direction === "<") {
+            // 在这里直接收重放内容，session/load 返回时一定已经收全；分叉位置的通知不在稳定版协议里，不交给 SDK。
+            const { method, params } = message as { method?: string; params?: { sessionId?: string; update?: { sessionUpdate?: string } } };
+            if (method === methods.client.session.update && params?.update) {
+              conversation.replay?.add(params.sessionId ?? "", params.update);
+              if (params.update.sessionUpdate === "cursor_update") return;
+            }
+          }
           controller.enqueue(direction === "<" ? rewrite(message) : message);
         },
       });

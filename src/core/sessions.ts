@@ -54,6 +54,8 @@ export interface SessionRecord {
   context?: ChatContext;
   /** 由终端会话转来的对话：原会话在虚拟机里的 ID，彻底删除时一并清理。 */
   terminalId?: string;
+  /** 对话页：修改消息后换下来的原生会话，彻底删除时一并清理。 */
+  replacedIds?: string[];
   /** 进行中。缺省视为进行中；只有用户删除后才为 false，进入回收站。 */
   open: boolean;
   createdAt: number;
