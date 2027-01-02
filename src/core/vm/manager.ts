@@ -157,13 +157,13 @@ export class VmManager {
     const node = await ensureNode(config.upstream, progress);
     const catchup = await ensureCatchup(config.upstream, progress);
     const disk = await this.prepareDisk(config, progress);
-    const workspaces = workspaceShares(outermostDirs([...(config.shareRoots ?? []), ...config.workspaces]));
+    const workspaces = workspaceShares(outermostDirs(config.workspaces));
     const dependencies = dependencyShares(mountDependencies(config));
     fs.mkdirSync(paths.tmp, { recursive: true, mode: 0o700 });
     this.shares = [
       ...workspaces,
       ...dependencies,
-      // ~/.cagee 里只有这个子目录可见，按原路径挂载，两端用同一路径交换文件。
+      // ~/.cagemate 里只有这个子目录可见，按原路径挂载，两端用同一路径交换文件。
       { tag: TMP_SHARE_TAG, path: fs.realpathSync(paths.tmp) },
       { tag: PROBE_SHARE.tag, path: fs.realpathSync(paths.probe) },
     ];

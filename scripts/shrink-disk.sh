@@ -1,14 +1,14 @@
 #!/bin/bash
-# 缩小虚拟机硬盘。应用本身只支持扩大，需要先退出 cagee。
+# 缩小虚拟机硬盘。应用本身只支持扩大，需要先退出 Cagemate。
 # 依赖：brew install e2fsprogs gptfdisk
 # 用法：scripts/shrink-disk.sh <大小G> [磁盘副本]    给出副本时只处理副本，不改配置
 set -euo pipefail
 
 size_gb="${1:-}"
-home="${CAGEE_HOME:-$HOME/.cagee}"
+home="${CAGEMATE_HOME:-$HOME/.cagemate}"
 live="$home/vm/disk.raw"
 disk="${2:-$live}"
-database="$home/cagee.db"
+database="$home/cagemate.db"
 legacy_config="$home/config.json"
 backup="$disk.bak"
 dev=""
@@ -30,9 +30,9 @@ for tool in "$sgdisk" "$e2fsck" "$resize2fs"; do
   [ -x "$tool" ] || die "缺少工具，请先执行：brew install e2fsprogs gptfdisk"
 done
 
-! lsof "$disk" >/dev/null 2>&1 || die "硬盘正在使用，请先退出 cagee"
-if [ "$disk" -ef "$live" ] && pgrep -f 'cagee\.app/Contents/MacOS/cagee|cli/index\.js daemon' >/dev/null; then
-  die "请先退出 cagee；命令行守护进程用 cage shutdown 退出"
+! lsof "$disk" >/dev/null 2>&1 || die "硬盘正在使用，请先退出 Cagemate"
+if [ "$disk" -ef "$live" ] && pgrep -f 'Cagemate\.app/Contents/MacOS/Cagemate|cli/index\.js daemon' >/dev/null; then
+  die "请先退出 Cagemate；命令行守护进程用 cagemate shutdown 退出"
 fi
 
 new_bytes=$((size_gb * 1024 * 1024 * 1024))
@@ -110,4 +110,4 @@ if [ "$disk" -ef "$live" ]; then
   fi
 fi
 
-echo "硬盘已缩小到 ${size_gb}G。启动 cagee 确认正常后删除备份：rm '$backup'"
+echo "硬盘已缩小到 ${size_gb}G。启动 Cagemate 确认正常后删除备份：rm '$backup'"

@@ -81,7 +81,7 @@ export function bridgeScript({ bridge, hostHome, context }: BridgeGuestOptions):
   const sdkDirs = ["platform-tools", "emulator"].map((name) => quote(path.posix.join(hostHome, "Library", "Android", "sdk", name))).join(" ");
   if (bridge.hostBuild) {
     lines.push(
-      write("build", ["CAGEE_HOST_BUILD=1"]),
+      write("build", ["CAGEMATE_HOST_BUILD=1"]),
       `install -d -m 755 ${MAC_BIN}`,
       `for name in ${SHIM_TOOLS.join(" ")}; do`,
       `  ln -sfn ${LIB}/mac-shim "${MAC_BIN}/$name"`,

@@ -26,11 +26,11 @@ export function envPrompt(ticket: string, target: Target | null): string {
       ]
     : ["本次范围：完整扫描下面全部名称。每个名称都要登记，找不到的写 \"status\":\"missing\"。扫描时不安装任何东西。", catalogLines()];
   return [
-    "你是 cagee 的本机编译环境配置员。你在 Linux 虚拟机里，任务是找出用户 Mac 上可用的编译环境并登记。",
+    "你是 Cagemate 的本机编译环境配置员。你在 Linux 虚拟机里，任务是找出用户 Mac 上可用的编译环境并登记。",
     "",
     "只执行以 `mac env` 开头的命令，一次一条，不要用管道、&&、重定向或命令替换：",
     `  mac env probe --ticket ${ticket} -- <命令> [参数]    在 Mac 上只读查找`,
-    `  mac env save --ticket ${ticket} '<JSON>'             登记结果，cagee 会自己运行版本命令复核`,
+    `  mac env save --ticket ${ticket} '<JSON>'             登记结果，Cagemate 会自己运行版本命令复核`,
     ...(target ? [`  mac env install --ticket ${ticket} --reason "原因" -- <命令> [参数]    用户确认后在 Mac 上安装`] : []),
     "",
     "probe 支持：env、which -a、ls、/usr/libexec/java_home -V、xcode-select -p、xcrun --find、xcrun --show-sdk-version、",

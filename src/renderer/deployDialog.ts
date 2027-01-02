@@ -165,7 +165,7 @@ export function chooseDevices(cwd: string, apps: DeployApp[]): Promise<Confirmed
     const detect = () => {
       for (const action of real) {
         delete found[action];
-        void window.cage.realDevices(TARGETS[action].real!.platform).then(
+        void window.cagemate.realDevices(TARGETS[action].real!.platform).then(
           (devices) => {
             found[action] = devices;
             render();

@@ -28,8 +28,8 @@ function syncView(id: string, view: Pane, focus: boolean): void {
   view.fit.fit();
   const { cols, rows } = view.term;
   // 先改一行再改回来，确保 CLI 收到窗口变化并按当前尺寸重绘。
-  window.cage.terminals.resize(id, cols, Math.max(2, rows - 1));
-  window.cage.terminals.resize(id, cols, rows);
+  window.cagemate.terminals.resize(id, cols, Math.max(2, rows - 1));
+  window.cagemate.terminals.resize(id, cols, rows);
   refreshPane(view);
   if (focus) view.term.focus();
 }
@@ -63,7 +63,7 @@ function openLink(id: string, url: string, event?: MouseEvent): void {
     return;
   }
   const accountId = state.terminals.find((t) => t.id === id)?.accountId ?? "";
-  void window.cage.openLink(url, accountId).catch((err: Error) => toast(err.message));
+  void window.cagemate.openLink(url, accountId).catch((err: Error) => toast(err.message));
   show("browser");
 }
 
@@ -72,7 +72,7 @@ async function openHostLink(url: string): Promise<void> {
     await refresh();
     const status = state.status;
     const target = hostUrlForGuestLink(url, status?.ports ?? [], status?.config.forwardPorts ?? false);
-    await window.cage.openHostLink(target);
+    await window.cagemate.openHostLink(target);
   } catch (err) {
     toast((err as Error).message);
   }
@@ -81,7 +81,7 @@ async function openHostLink(url: string): Promise<void> {
 const IMAGE_DROP = /\.(png|jpe?g|gif|webp|bmp)$/i;
 
 async function pasteClipboardImage(term: Terminal): Promise<boolean> {
-  const guest = await window.cage.pasteImage();
+  const guest = await window.cagemate.pasteImage();
   if (!guest) return false;
   term.paste(`${guest} `);
   term.focus();
@@ -89,9 +89,9 @@ async function pasteClipboardImage(term: Terminal): Promise<boolean> {
 }
 
 async function droppedPath(file: File): Promise<string> {
-  if (!IMAGE_DROP.test(file.name)) return window.cage.dropFile(file);
+  if (!IMAGE_DROP.test(file.name)) return window.cagemate.dropFile(file);
   const ext = file.name.slice(file.name.lastIndexOf("."));
-  return window.cage.uploadImage(await file.arrayBuffer(), ext);
+  return window.cagemate.uploadImage(await file.arrayBuffer(), ext);
 }
 
 /** 按拖入顺序贴路径；单个文件失败不影响其他文件。 */
@@ -126,7 +126,7 @@ function bindAttachments(id: string, pane: Pane): void {
       event.stopPropagation();
       void (async () => {
         if (await pasteClipboardImage(term)) return;
-        const text = await window.cage.clipboardText();
+        const text = await window.cagemate.clipboardText();
         if (text) term.paste(text);
       })().catch((err: Error) => toast(err.message));
     },
@@ -152,7 +152,7 @@ function pasteImageKey(id: string, event: KeyboardEvent, term: Terminal): boolea
   event.preventDefault();
   void pasteClipboardImage(term)
     .then((pasted) => {
-      if (!pasted) window.cage.terminals.input(id, "\x16");
+      if (!pasted) window.cagemate.terminals.input(id, "\x16");
     })
     .catch((err: Error) => toast(err.message));
   return false;
@@ -161,8 +161,8 @@ function pasteImageKey(id: string, event: KeyboardEvent, term: Terminal): boolea
 function create(id: string): Pane {
   const view = createPane({
     host: $("terminals"),
-    onInput: (data) => window.cage.terminals.input(id, data),
-    onResize: (cols, rows) => window.cage.terminals.resize(id, cols, rows),
+    onInput: (data) => window.cagemate.terminals.input(id, data),
+    onResize: (cols, rows) => window.cagemate.terminals.resize(id, cols, rows),
     // 普通点击在虚拟机浏览器打开；按住 Ctrl / Command 在本机打开。
     openLink: (url, event) => openLink(id, url, event),
     onKey: (event, term) => pasteImageKey(id, event, term),
@@ -170,7 +170,7 @@ function create(id: string): Pane {
   });
   bindAttachments(id, view);
   views.set(id, view);
-  void window.cage.terminals.output(id).then((output) => {
+  void window.cagemate.terminals.output(id).then((output) => {
     loadPane(view, output);
     if (terminalVisible() && state.terminalId === id) scheduleSync(id, view, true);
   });
@@ -320,7 +320,7 @@ function choiceForm(
 function releaseTarget(choice: LimitChoice, exceptId = ""): void {
   if (choice.target === "current" || choice.target === "new") return;
   const live = state.terminals.find((item) => item.kind === "session" && item.sessionId === choice.target && item.id !== exceptId);
-  if (live) window.cage.terminals.release(live.id);
+  if (live) window.cagemate.terminals.release(live.id);
 }
 
 function openLimitDialog(info: TerminalInfo): void {
@@ -337,7 +337,7 @@ function openLimitDialog(info: TerminalInfo): void {
         textContent: "取消，等额度恢复",
         onclick: () => {
           close();
-          window.cage.terminals.decide(info.id, { action: "cancel" });
+          window.cagemate.terminals.decide(info.id, { action: "cancel" });
         },
       }),
       h("button", {
@@ -349,11 +349,11 @@ function openLimitDialog(info: TerminalInfo): void {
           if (!choice) return;
           releaseTarget(choice, info.id);
           close();
-          window.cage.terminals.decide(info.id, { action: "continue", choice });
+          window.cagemate.terminals.decide(info.id, { action: "continue", choice });
         },
       }),
     ],
-    () => window.cage.terminals.decide(info.id, { action: "cancel" }),
+    () => window.cagemate.terminals.decide(info.id, { action: "cancel" }),
   );
   document.querySelector(".dialog")?.classList.add("limit-dialog");
   limitDialogFor = info.id;
@@ -416,7 +416,7 @@ export function syncLimitDialogs(): void {
 
 $("question-reopen").onclick = () => {
   shownLimits.delete(state.terminalId);
-  window.cage.terminals.reopenLimit(state.terminalId);
+  window.cagemate.terminals.reopenLimit(state.terminalId);
 };
 new ResizeObserver(() => fitTerminal()).observe($("terminals"));
 addEventListener("resize", () => fitTerminal());

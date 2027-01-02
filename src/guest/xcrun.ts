@@ -23,7 +23,7 @@ function main(argv: string[]): void {
     if (frame.exit !== undefined) exit = frame.exit;
   };
   const failed = (message: string) => {
-    process.stderr.write(`cagee iOS 通道：${message}\n`);
+    process.stderr.write(`Cagemate iOS 通道：${message}\n`);
     process.exitCode = 1;
   };
   const req = http.request(

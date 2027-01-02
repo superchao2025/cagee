@@ -2,10 +2,16 @@
 import path from "node:path";
 import { resolveShared } from "./common";
 
-export const CONTAINER_LABEL = "dev.cagee.container";
-export const IMAGE_LABEL = "dev.cagee.image";
-export const VOLUME_LABEL = "dev.cagee.volume";
-export const NETWORK_LABEL = "dev.cagee.network";
+export const CONTAINER_LABEL = "dev.cagemate.container";
+export const IMAGE_LABEL = "dev.cagemate.image";
+export const VOLUME_LABEL = "dev.cagemate.volume";
+export const NETWORK_LABEL = "dev.cagemate.network";
+
+/** 改名前虚拟机创建的容器、镜像、卷和网络带的是旧标签，仍算虚拟机自己的。 */
+export const hasLabel = (labels: unknown, label: string): boolean => {
+  const map = (labels ?? {}) as Record<string, string>;
+  return map[label] === "1" || map[label.replace("dev.cagemate.", "dev.cagee.")] === "1";
+};
 
 export class Denied extends Error {
   constructor(
@@ -31,14 +37,14 @@ function isEmpty(value: unknown): boolean {
 const any: Rule = (value) => value;
 
 const empty: Rule = (value, name) => {
-  if (!isEmpty(value)) throw new Denied(`cagee 不允许设置 ${name}`);
+  if (!isEmpty(value)) throw new Denied(`Cagemate 不允许设置 ${name}`);
   return value;
 };
 
 const oneOf =
   (...allowed: unknown[]): Rule =>
   (value, name) => {
-    if (value !== undefined && value !== null && !allowed.includes(value)) throw new Denied(`cagee 不允许 ${name}=${JSON.stringify(value)}`);
+    if (value !== undefined && value !== null && !allowed.includes(value)) throw new Denied(`Cagemate 不允许 ${name}=${JSON.stringify(value)}`);
     return value;
   };
 
@@ -49,7 +55,7 @@ export function shape(value: unknown, rules: Record<string, Rule>, name: string)
   for (const [key, item] of Object.entries(value)) {
     if (!Object.hasOwn(rules, key)) {
       if (isEmpty(item)) continue;
-      throw new Denied(`cagee 不支持的字段：${name}.${key}`);
+      throw new Denied(`Cagemate 不支持的字段：${name}.${key}`);
     }
     out[key] = rules[key]!(item, `${name}.${key}`);
   }
@@ -242,7 +248,7 @@ async function checkNetwork(name: string, host: PolicyHost): Promise<void> {
   } else if (name !== "host" && (await host.ownsNetwork(name))) {
     return;
   }
-  throw new Denied(`cagee 不允许使用网络 ${name}，只能用默认网络或虚拟机里创建的网络`);
+  throw new Denied(`Cagemate 不允许使用网络 ${name}，只能用默认网络或虚拟机里创建的网络`);
 }
 
 interface BindSpec {
@@ -263,7 +269,7 @@ function parseBind(spec: string): BindSpec {
   const parts = spec.split(":");
   if (parts.length < 2 || parts.length > 3) throw new Denied(`挂载格式不支持：${spec}`, 400);
   const options = parts[2] ? parts[2].split(",") : [];
-  if (options.some((item) => !BIND_OPTIONS.has(item))) throw new Denied(`cagee 不允许的挂载选项：${parts[2]}`);
+  if (options.some((item) => !BIND_OPTIONS.has(item))) throw new Denied(`Cagemate 不允许的挂载选项：${parts[2]}`);
   return { source: parts[0]!, target: parts[1]!, options };
 }
 
@@ -332,7 +338,7 @@ const within = (target: string, dir: string) => {
   return !rel.startsWith("..") && !path.isAbsolute(rel);
 };
 
-const SECRET_DIRS = [".ssh", ".aws", ".kube", ".gnupg", ".docker", ".config", ".cagee"];
+const SECRET_DIRS = [".ssh", ".aws", ".kube", ".gnupg", ".docker", ".config", ".cagemate", ".cagee"];
 const DOCKER_SOCKETS = ["/var/run/docker.sock", "/run/docker.sock"];
 
 /** 进得去就等于拿到本机控制权或密钥的容器：特权、宿主进程空间、危险能力、挂载了 Docker 套接字、家目录或密钥目录。 */

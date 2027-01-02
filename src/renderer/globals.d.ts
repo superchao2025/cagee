@@ -2,7 +2,7 @@ type TerminalInfo = import("../main/terminals").TerminalInfo;
 type TerminalEvent = import("../main/terminals").TerminalEvent;
 type TerminalRequest = import("../main/terminals").TerminalRequest;
 
-interface CageBridge {
+interface CagemateBridge {
   api<T>(method: "GET" | "POST" | "PUT", route: string, body?: unknown): Promise<T>;
   vncUrl(): Promise<string>;
   pickDirectory(): Promise<string | null>;
@@ -50,10 +50,15 @@ interface CageBridge {
     permission(chainId: string, requestId: string, optionId: string): Promise<void>;
     setMode(chainId: string, modeId: string): Promise<void>;
     setOption(chainId: string, optionId: string, value: string): Promise<void>;
+    unqueue(chainId: string, id: string): Promise<{ text: string; attachments: import("../main/chatFiles").ChatAttachment[] } | null>;
+    resumeQueue(chainId: string, id: string, target: Pick<import("../main/chats").ChatSend, "agent" | "cli">): Promise<void>;
     release(chainId: string): Promise<void>;
+    /** 把终端会话转成对话；不传时转换全部进行中的会话。 */
+    convert(sessionId?: string): Promise<import("../core/chatImport").ConvertResult>;
     attach(file: File): Promise<import("../main/chatFiles").ChatAttachment | null>;
     attachData(name: string, data: ArrayBuffer): Promise<import("../main/chatFiles").ChatAttachment>;
     attachClipboard(): Promise<import("../main/chatFiles").ChatAttachment[]>;
+    filePreview(chainId: string, fileId: string): Promise<import("../core/chats").ChatImage | null>;
     revealFile(chainId: string, fileId: string): Promise<void>;
     subscribe(listener: (event: import("../main/chats").ChatEvent) => void): void;
   };
@@ -76,7 +81,7 @@ interface CageBridge {
 }
 
 interface Window {
-  cage: CageBridge;
+  cagemate: CagemateBridge;
 }
 
 declare module "@novnc/novnc" {

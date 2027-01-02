@@ -1,6 +1,6 @@
 #!/bin/bash
 # 构建修补版 vfkit：官方 v0.6.4 源码 + vz 描述符补丁 + 接收循环补丁。
-# 产物：~/.cagee/bin/vfkit-patched 与 vfkit-patched.sha256（可用 CAGEE_HOME 改目录）。
+# 产物：~/.cagemate/bin/vfkit-patched 与 vfkit-patched.sha256（可用 CAGEMATE_HOME 改目录）。
 # 需要 Go 1.25 以上（brew install go）和 Xcode 命令行工具。上游发布含修复的版本后可删除本脚本。
 set -euo pipefail
 
@@ -10,8 +10,8 @@ VZ_VERSION=v3.7.1
 VZ_SHA256=06c35cf3ebf82068c6c3cc601e21f90abb5ae33bbc3e34e3e09416e7434ff336
 
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
-DEST="${CAGEE_HOME:-$HOME/.cagee}/bin"
-WORK=$(mktemp -d "${TMPDIR:-/tmp}/cagee-vfkit.XXXXXX")
+DEST="${CAGEMATE_HOME:-$HOME/.cagemate}/bin"
+WORK=$(mktemp -d "${TMPDIR:-/tmp}/cagemate-vfkit.XXXXXX")
 trap 'rm -rf "$WORK"' EXIT
 
 GO=${GO:-$(command -v go || echo /opt/homebrew/bin/go)}
@@ -49,7 +49,7 @@ cd "$WORK/vfkit"
 "$GO" mod tidy
 # 与官方 Makefile 相同的编译与签名参数；本机是 Apple 芯片，只编译 arm64。
 CGO_ENABLED=1 CGO_CFLAGS=-mmacosx-version-min=13.0 GOOS=darwin GOARCH=arm64 \
-  "$GO" build -ldflags "-X github.com/crc-org/vfkit/pkg/cmdline.gitVersion=$VFKIT_VERSION-cagee" -o "$WORK/vfkit-patched" ./cmd/vfkit
+  "$GO" build -ldflags "-X github.com/crc-org/vfkit/pkg/cmdline.gitVersion=$VFKIT_VERSION-cagemate" -o "$WORK/vfkit-patched" ./cmd/vfkit
 codesign -f --entitlements vf.entitlements -s - "$WORK/vfkit-patched"
 "$WORK/vfkit-patched" --version
 

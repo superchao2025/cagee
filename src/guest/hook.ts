@@ -89,7 +89,7 @@ async function main(): Promise<void> {
     const windows = statuslineWindows(payload);
     if (file && windows.length) update(file, (state) => ({ ...state, windows, observedAt: Date.now() }));
     const usage = windows.map((w) => `${w.name} ${Math.round(w.used)}%`).join(" · ");
-    console.log(`cage ${process.env.CAGE_ACCOUNT_NAME ?? ""} ${usage}`.trim());
+    console.log(`cagemate ${process.env.CAGE_ACCOUNT_NAME ?? ""} ${usage}`.trim());
     return;
   }
   if (file) update(file, (state) => applyHook(state, payload));

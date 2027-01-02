@@ -1,5 +1,5 @@
 // 右侧文件列表：当前项目的目录树和右键操作。
-import { PanelRightClose, RotateCw } from "lucide";
+import { RotateCw } from "lucide";
 import type { FileEntry, FileListing } from "../core/files";
 import { projectDisplayName, syncProjectTree } from "../core/projectGroups";
 import { GENERAL_AGENT_DIR } from "../core/quickActions";
@@ -14,7 +14,6 @@ export interface TreeHandlers {
   open: (path: string) => void;
   renamed: (from: string, to: string) => void;
   removed: (path: string) => void;
-  collapse: () => void;
 }
 
 const saved = JSON.parse(localStorage.getItem("files") ?? "{}") as { expanded?: string[] };
@@ -57,7 +56,7 @@ function ancestors(root: string, file: string): string[] {
 
 async function loadDir(dir: string): Promise<void> {
   try {
-    const listing = await window.cage.files.list(dir);
+    const listing = await window.cagemate.files.list(dir);
     tree.listings.set(dir, listing);
     tree.errors.delete(dir);
   } catch (err) {
@@ -110,7 +109,7 @@ function openEntry(entry: FileEntry): void {
 async function renameEntry(root: string, entry: FileEntry): Promise<void> {
   const name = await askText("重命名", "新名称", entry.name, 255);
   if (!name || name === entry.name) return;
-  const next = await window.cage.files.rename(entry.path, name);
+  const next = await window.cagemate.files.rename(entry.path, name);
   handlers.renamed(entry.path, next);
   refresh(root);
 }
@@ -120,7 +119,7 @@ function fileMenu(event: MouseEvent, root: string, entry: FileEntry): void {
   event.stopPropagation();
   const fail = (err: unknown) => toast(errorText(err));
   const guest = isVmPath(entry.path);
-  const copy = (text: string, done: string) => void window.cage.files.copyText(text).then(() => toast(done)).catch(fail);
+  const copy = (text: string, done: string) => void window.cagemate.files.copyText(text).then(() => toast(done)).catch(fail);
   const items: MenuItem[] = [
     { label: "复制完整路径", action: () => copy(vmPathOf(entry.path), "已复制完整路径") },
   ];
@@ -128,7 +127,7 @@ function fileMenu(event: MouseEvent, root: string, entry: FileEntry): void {
     items.push({
       label: "复制相对路径",
       action: () =>
-        void window.cage.files
+        void window.cagemate.files
           .relative(entry.path)
           .then((value) => copy(value, "已复制相对路径"))
           .catch(fail),
@@ -138,7 +137,7 @@ function fileMenu(event: MouseEvent, root: string, entry: FileEntry): void {
     {
       label: entry.kind === "dir" ? "复制文件夹" : "复制文件",
       action: () =>
-        void window.cage.files
+        void window.cagemate.files
           .duplicate(entry.path)
           .then(() => {
             refresh(root);
@@ -148,12 +147,12 @@ function fileMenu(event: MouseEvent, root: string, entry: FileEntry): void {
     },
     { label: "重命名", action: () => void renameEntry(root, entry).catch(fail) },
   );
-  if (!guest) items.push({ label: "在访达中显示", action: () => void window.cage.files.reveal(entry.path).catch(fail) });
+  if (!guest) items.push({ label: "在访达中显示", action: () => void window.cagemate.files.reveal(entry.path).catch(fail) });
   items.push({
     label: "删除",
     action: () => {
       if (!confirm(guest ? `删除虚拟机里的 ${vmPathOf(entry.path)}？` : `删除 ${entry.name}？`)) return;
-      void window.cage.files
+      void window.cagemate.files
         .remove(entry.path)
         .then(() => {
           handlers.removed(entry.path);
@@ -222,12 +221,8 @@ export function renderFileTree(scope: string, activeFile: string, next: TreeHand
   tree.revealed = activeFile;
   keyed($("files-side-head"), [scope, state.status?.config.projectTree], () => [
     h("span", { class: "label", textContent: general ? "虚拟机 /" : scope ? projectName(scope) : "文件" }),
-    h(
-      "span",
-      { class: "ws-head-actions" },
-      root && lucideButton(RotateCw, "刷新", () => refresh(root)),
-      lucideButton(PanelRightClose, "收起文件列表（Cmd+Option+B）", () => handlers.collapse()),
-    ),
+    // 末尾的收起开关由工作区放进来。
+    h("span", { class: "ws-head-actions" }, root && lucideButton(RotateCw, "刷新", () => refresh(root))),
   ]);
   const list = $("files-list");
   const top = list.scrollTop;

@@ -10,7 +10,7 @@ const { request } = require("../dist/core/api");
 const { probeableHostAddresses } = require("../dist/core/gateway/hostnet");
 const { sshExec } = require("../dist/core/vm/ssh");
 
-const cli = path.join(__dirname, "..", "bin", "cage.js");
+const cli = path.join(__dirname, "..", "bin", "cagemate.js");
 const results = [];
 const restore = {
   claude: "",
@@ -258,7 +258,7 @@ async function main() {
   const added = await cage(["workspace", "add", workspace]);
   if (added.code) throw new Error(added.stderr);
   const up = await cage(["up"]);
-  check("cage up 通过全部关键检查", up.code === 0, up.code ? up.stdout : "");
+  check("cagemate up 通过全部关键检查", up.code === 0, up.code ? up.stdout : "");
   const original = (await request("GET", "/status")).config;
   restore.upstream = original.upstream;
   try {

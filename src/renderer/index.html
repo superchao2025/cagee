@@ -2,12 +2,13 @@
 <html lang="zh-CN">
   <head>
     <meta charset="utf-8" />
-    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: cage-preview:; media-src cage-preview:; frame-src cage-preview:; connect-src ws://127.0.0.1:*" />
-    <title>cagee</title>
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: cagemate-preview:; media-src cagemate-preview:; frame-src cagemate-preview:; connect-src ws://127.0.0.1:*" />
+    <title>Cagemate</title>
     <link rel="stylesheet" href="xterm.css" />
     <link rel="stylesheet" href="style.css" />
     <link rel="stylesheet" href="chat.css" />
     <link rel="stylesheet" href="workspace.css" />
+    <link rel="stylesheet" href="settings.css" />
   </head>
   <body>
     <aside class="sidebar">
@@ -15,6 +16,7 @@
       <nav id="nav"></nav>
       <div id="general" class="sidebar-general"></div>
       <div id="projects" class="sidebar-scroll"></div>
+      <div id="sidebar-status" class="sidebar-status"></div>
     </aside>
 
     <main>
@@ -106,14 +108,6 @@
         </section>
       </div>
 
-      <footer class="statusbar">
-        <div id="status-items"></div>
-        <div id="status-ports"></div>
-        <div id="status-traffic" class="status-item" title="连接延迟与实时网速"></div>
-        <span class="spacer"></span>
-        <div id="status-clock" class="status-item" title="虚拟机时区的当前时间"></div>
-        <div id="status-power"></div>
-      </footer>
     </main>
 
     <div id="toast" hidden></div>

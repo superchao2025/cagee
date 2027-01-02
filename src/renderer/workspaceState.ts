@@ -101,9 +101,32 @@ function syncTabKeys(): void {
   }
 }
 
+/** 批量转换期间：只有这些会话的标签保留下来。 */
+let keptTabs: ReadonlySet<string> | undefined;
+export const keepConvertedTabs = (ids?: ReadonlySet<string>): void => void (keptTabs = ids);
+
+/** 终端会话转成对话后，原来显示着的标签原位换成对话标签。 */
+export function adoptConvertedTabs(): void {
+  const chats = new Map((state.status?.chatSessions ?? []).filter((item) => item.open !== false).map((item) => [item.id, item.chainId || item.id]));
+  if (!chats.size) return;
+  for (const [scope, tabs] of Object.entries(workspace.tabs)) {
+    let next = tabs;
+    for (const id of tabs.order) {
+      const tab = parseTabId(id);
+      const chain = tab?.kind === "agent" ? chats.get(tab.key) : undefined;
+      if (!tab || !chain) continue;
+      const shown = !workspace.hidden.has(id) && (!keptTabs || keptTabs.has(tab.key));
+      workspace.hidden.delete(id);
+      next = shown ? renameTab(next, id, tabId("chat", chain)) : { ...next, order: next.order.filter((item) => item !== id) };
+    }
+    workspace.tabs[scope] = next;
+  }
+}
+
 /** 当前要显示的标签和激活项。暂时缺席的当前项不改写，恢复后仍回到它。 */
 export function tabsOf(scope: string): { visible: string[]; active: string } {
   syncTabKeys();
+  adoptConvertedTabs();
   const tabs = tabsFor(scope);
   const live = scopeTerminals(scope).map(terminalTabId);
   let order = mergeOrder(tabs.order, live);

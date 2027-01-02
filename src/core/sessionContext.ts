@@ -125,7 +125,7 @@ function toolchainLines(registry: Registry): string[] {
       : ["还没有登记过环境。"]),
     ...(missing.length ? [`Mac 上没有找到：${missing.join("、")}。`] : []),
     "",
-    "- 清单里没有需要的环境或版本不对时，执行 mac env need <名称> [版本] [用途]。cagee 会在 Mac 上查找，确实没有则经用户确认后安装。命令超时就原样重跑。",
+    "- 清单里没有需要的环境或版本不对时，执行 mac env need <名称> [版本] [用途]。Cagemate 会在 Mac 上查找，确实没有则经用户确认后安装。命令超时就原样重跑。",
     `- 临时文件放 ${tmp}，虚拟机和 Mac 上是同一个目录。`,
     ...(caches.length ? [`- Mac 上的缓存目录：${caches.map((item) => `${item.label} ${item.path}`).join("；")}。`] : []),
   ];
@@ -152,9 +152,9 @@ export function sessionContext(config: Config, registry: Registry = loadRegistry
   ];
   const custom = config.sessionContext.trim();
   return [
-    "# cagee 环境说明",
+    "# Cagemate 环境说明",
     "",
-    "当前终端在 cagee 的 Linux 虚拟机里。项目目录与用户的 Mac 实时共享：同一份文件、同样的路径，改动立即在 Mac 上生效。",
+    "当前终端在 Cagemate 的 Linux 虚拟机里。项目目录与用户的 Mac 实时共享：同一份文件、同样的路径，改动立即在 Mac 上生效。",
     "",
     "## 会话名称",
     "",
@@ -165,7 +165,6 @@ export function sessionContext(config: Config, registry: Registry = loadRegistry
     "下面是全部接入的目录和识别到的构建方式。具体做法以项目自己的说明（CLAUDE.md、AGENTS.md、README）为准；任务不需要时不要改其他项目。",
     "",
     ...projectLines(config),
-    ...((config.shareRoots ?? []).length ? ["", `共享根目录（其下的内容都可读写）：${config.shareRoots.join("、")}`] : []),
     ...(dependencies.length ? ["", "## 映射进来的依赖缓存目录", "", "来自 Mac，用于查阅依赖源码：", ...dependencies.map((dir) => `- ${dir}`)] : []),
     "",
     ...buildLines(config),
@@ -174,10 +173,10 @@ export function sessionContext(config: Config, registry: Registry = loadRegistry
     "",
     "## MCP 服务",
     "",
-    "- MCP 服务由 cagee 统一管理。要安装时执行 cage-mcp add <名称> --url <地址>，本地命令型用 cage-mcp add <名称> -- npx -y <包名>；不要直接改各工具的配置文件。",
-    "- 添加后处于“待启用”，请让用户到 cagee 设置的“MCP 服务”页启用。需要密钥时留空（环境变量写 --env 变量名），由用户在页面里填。",
-    "- cage-mcp list 查看现有服务。cage-mcp update <名称> 修改已有服务，未写出的字段保持原值。cage-mcp remove <名称> 直接删除。",
-    "- 公网远程服务经 cagee 代理，密钥和登录由 cagee 处理。不要在工具里自行授权（不要执行 mcp login 或 /mcp 授权）；提示未登录时，请用户到 cagee 设置的“MCP 服务”页点“登录”。",
+    "- MCP 服务由 Cagemate 统一管理。要安装时执行 cagemate-mcp add <名称> --url <地址>，本地命令型用 cagemate-mcp add <名称> -- npx -y <包名>；不要直接改各工具的配置文件。",
+    "- 添加后处于“待启用”，请让用户到 Cagemate 设置的“MCP 服务”页启用。需要密钥时留空（环境变量写 --env 变量名），由用户在页面里填。",
+    "- cagemate-mcp list 查看现有服务。cagemate-mcp update <名称> 修改已有服务，未写出的字段保持原值。cagemate-mcp remove <名称> 直接删除。",
+    "- 公网远程服务经 Cagemate 代理，密钥和登录由 Cagemate 处理。不要在工具里自行授权（不要执行 mcp login 或 /mcp 授权）；提示未登录时，请用户到 Cagemate 设置的“MCP 服务”页点“登录”。",
     ...(custom ? ["", "## 用户的补充说明", "", custom] : []),
   ].join("\n");
 }

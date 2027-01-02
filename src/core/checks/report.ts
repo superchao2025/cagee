@@ -16,7 +16,7 @@ export interface Report {
 }
 
 export const criticalChecks: readonly [id: string, title: string, remedy: string][] = [
-  ["egress_policy", "环境外出站约束", "确认虚拟机由 cagee 启动且没有虚拟网卡"],
+  ["egress_policy", "环境外出站约束", "确认虚拟机由 Cagemate 启动且没有虚拟网卡"],
   ["proxy_transport", "终端检测通道", "检查本机网络或代理是否可用"],
   ["dns_transport", "DNS 与解析约束", "重启虚拟机，确认隧道服务正常"],
   ["guest_settings", "系统时区与语言", "重新执行检查以应用时区设置"],

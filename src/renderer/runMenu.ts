@@ -11,7 +11,7 @@ export async function openRunMenu(anchor: HTMLElement, project: string): Promise
   const at = { x: rect.left, y: rect.bottom + 4 };
   let apps: DeployApp[];
   try {
-    apps = await window.cage.deployApps(project);
+    apps = await window.cagemate.deployApps(project);
   } catch (err) {
     toast((err as Error).message);
     return;

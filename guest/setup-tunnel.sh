@@ -21,9 +21,11 @@ install -m 755 "$src/xcrun-shim" "$lib/xcrun-shim"
 # 开启本机构建后才链接到 /usr/local/bin。
 install -m 755 "$src/mac-shim" "$lib/mac-shim"
 # 安装 MCP 服务的命令经同一条通道交给宿主，不受本机构建开关影响。
-install -m 755 "$src/mac-shim" /usr/local/bin/cage-mcp
-# 查看和修改 cagee 配置，修改前在本机弹框确认。
-install -m 755 "$src/mac-shim" /usr/local/bin/cage-config
+# 改名前装的命令留在磁盘上已无法使用。
+rm -f /usr/local/bin/cage-mcp /usr/local/bin/cage-config
+install -m 755 "$src/mac-shim" /usr/local/bin/cagemate-mcp
+# 查看和修改 Cagemate 配置，修改前在本机弹框确认。
+install -m 755 "$src/mac-shim" /usr/local/bin/cagemate-config
 bash "$lib/setup-swap.sh" "$swap_gb"
 ln -sf /usr/local/bin/cage-open /usr/local/bin/xdg-open
 install -d -m 755 /etc/chromium/policies/managed

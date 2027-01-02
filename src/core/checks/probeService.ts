@@ -49,7 +49,7 @@ export function createProbeService(options: ProbeOptions): http.Server {
     void (async () => {
       if (req.method !== "GET" || req.headers.host !== PROBE_HOST) return json(res, 404, { error: "not_found" });
       const url = req.url ?? "";
-      if (url === "/") return send(res, 200, "cagee probe\n", "text/plain");
+      if (url === "/") return send(res, 200, "Cagemate probe\n", "text/plain");
       if (url === "/browser-check") return send(res, 200, page(true), "text/html; charset=utf-8");
       if (url === "/browser-settings") return send(res, 200, page(false), "text/html; charset=utf-8");
       if (url !== "/egress" && url !== "/dns") return json(res, 404, { error: "not_found" });

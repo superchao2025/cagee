@@ -1,4 +1,4 @@
-// cage 命令行：守护进程的客户端。会话在当前终端里通过 ssh 进入虚拟机。
+// cagemate 命令行：守护进程的客户端。会话在当前终端里通过 ssh 进入虚拟机。
 import { spawn } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
@@ -6,6 +6,7 @@ import readline from "node:readline/promises";
 import { daemonAlive, request, startDaemonServer } from "../core/api";
 import { CONFIG_CONFLICT, CONFIG_RETRIES } from "../core/configRevision";
 import { transaction } from "../core/db";
+import { migrateLegacyHome } from "../core/legacyHome";
 import { importLegacy } from "../core/legacyImport";
 import {
   loadConfig,
@@ -43,21 +44,20 @@ import { loadRegistry } from "../core/toolchain/registry";
 import { formatEnv, type EnvInfo } from "../core/toolchain/service";
 import { sshArgs } from "../core/vm/ssh";
 
-const HELP = `用法：cage <命令>
+const HELP = `用法：cagemate <命令>
 
   up                       启动虚拟机并执行网络检查
   stop                     关闭虚拟机
   status [--json]          查看状态与检查结果
   check                    立即重新检查
   pause | resume           暂停 / 恢复出网
-  claude [参数...]          在虚拟机内运行 Claude Code（--cage-account 指定账号）
-  cursor [参数...]          在虚拟机内运行 Cursor CLI（--cage-account 指定账号）
-  grok [参数...]            在虚拟机内运行 Grok CLI（--cage-account 指定账号）
-  codex [参数...]           在虚拟机内运行 Codex CLI（--cage-account 指定账号）
+  claude [参数...]          在虚拟机内运行 Claude Code（--cagemate-account 指定账号）
+  cursor [参数...]          在虚拟机内运行 Cursor CLI（--cagemate-account 指定账号）
+  grok [参数...]            在虚拟机内运行 Grok CLI（--cagemate-account 指定账号）
+  codex [参数...]           在虚拟机内运行 Codex CLI（--cagemate-account 指定账号）
   login <claude|cursor|grok|codex> [--name 名称]
   accounts [list | usage | use <类型> <名称> | remove <类型> <名称>]
   workspace [list | add [目录] | remove <目录> | alias <目录> [别名|--clear]
-            | root [list | add [目录] | remove <目录>]
             | group [list | add <名称> [--in 分组] | rename <分组> <新名称> | remove <分组> | move <目录> [分组]]]
   dep [list | add [目录] | add-common | remove <目录>]
   config [show | upstream system [绑定IP] | upstream proxy <URL> | upstream system-proxy
@@ -76,7 +76,7 @@ const HELP = `用法：cage <命令>
 `;
 
 const out = (text = "") => process.stdout.write(`${text}\n`);
-const note = (text: string) => process.stderr.write(`[cage] ${text}\n`);
+const note = (text: string) => process.stderr.write(`[cagemate] ${text}\n`);
 
 function selfEnv(): NodeJS.ProcessEnv {
   return process.versions.electron ? { ...process.env, ELECTRON_RUN_AS_NODE: "1" } : process.env;
@@ -96,7 +96,7 @@ async function ensureDaemon(): Promise<void> {
 }
 
 async function requireDaemon(): Promise<void> {
-  if (!(await daemonAlive())) throw new Error("cagee 未运行，请先执行 cage up");
+  if (!(await daemonAlive())) throw new Error("Cagemate 未运行，请先执行 cagemate up");
 }
 
 /** 调用耗时接口，同时把阶段变化打印出来。 */
@@ -264,7 +264,7 @@ export function takeOption(args: string[], name: string): { value: string | unde
 
 async function session(agent: Agent, argv: string[], cli?: "cursor" | "grok"): Promise<number> {
   await requireDaemon();
-  const { value: account, rest: args } = takeOption(argv, "--cage-account");
+  const { value: account, rest: args } = takeOption(argv, "--cagemate-account");
   const tty = !!process.stdin.isTTY && !!process.stdout.isTTY;
   return runSessionLoop(
     request,
@@ -298,7 +298,7 @@ async function login(argv: string[]): Promise<number> {
   const kind = rest[0] ?? "";
   const grok = kind === "grok";
   const agent = (grok ? "cursor" : kind) as Agent;
-  if (!grok && !isAgent(agent)) throw new Error("用法：cage login <claude|cursor|grok|codex> [--name 名称]");
+  if (!grok && !isAgent(agent)) throw new Error("用法：cagemate login <claude|cursor|grok|codex> [--name 名称]");
   await requireDaemon();
   const status = await request("GET", "/status");
   const fallback = `账号${status.accounts.filter((item) => item.agent === agent).length + 1}`;
@@ -341,13 +341,13 @@ async function accounts(argv: string[]): Promise<number> {
     status = await request("GET", "/status");
   } else if (action === "use" || action === "remove") {
     const account = status.accounts.find((item) => item.agent === agent && item.name === name);
-    if (!account) throw new Error(`找不到账号：cage accounts ${action} <claude|cursor|codex> <名称>`);
+    if (!account) throw new Error(`找不到账号：cagemate accounts ${action} <claude|cursor|codex> <名称>`);
     await request("POST", `/accounts/${action}`, { id: account.id });
     status = await request("GET", "/status");
   } else if (action !== "list") {
-    throw new Error("用法：cage accounts [list | usage | use <类型> <名称> | remove <类型> <名称>]");
+    throw new Error("用法：cagemate accounts [list | usage | use <类型> <名称> | remove <类型> <名称>]");
   }
-  if (status.accounts.length === 0) out("还没有账号，使用 cage login claude、cage login cursor 或 cage login codex 添加。");
+  if (status.accounts.length === 0) out("还没有账号，使用 cagemate login claude、cagemate login cursor 或 cagemate login codex 添加。");
   for (const account of status.accounts) {
     const usage = (account.windows ?? [])
       .map((w) => `${({ "5h": "5小时", "7d": "7天", cycle: "本周期", auto: "自有模型", api: "其他模型" } as Record<string, string>)[w.name] ?? w.name} ${Math.round(w.used)}%`)
@@ -395,7 +395,6 @@ async function applyConfig(build: (current: Config) => Partial<Config>): Promise
     };
     if (patch.envAgent && patch.envAgent !== current.envAgent && patch.envModel === undefined) next.envModel = "";
     next.workspaces = resolveShareList(next.workspaces, current.workspaces, checkWorkspace);
-    next.shareRoots = resolveShareList(next.shareRoots ?? [], current.shareRoots ?? [], checkWorkspace);
     next.dependencies = resolveShareList(next.dependencies ?? [], current.dependencies ?? [], checkDependency);
     next.projectTree = normalizeProjectTree(next.projectTree, next.workspaces);
     saveConfig(next);
@@ -416,7 +415,6 @@ async function workspace(argv: string[]): Promise<number> {
   const [action = "list", dir] = argv;
   await prepareData();
   const config = loadConfig();
-  if (action === "root") return workspaceRoot(argv.slice(1), config);
   if (action === "group") return workspaceGroup(argv.slice(1), config);
   if (action === "alias") return workspaceAlias(argv.slice(1), config);
   if (action === "add") {
@@ -430,9 +428,9 @@ async function workspace(argv: string[]): Promise<number> {
     await shareChangeNote(`已移除 ${real}。`);
   } else if (action === "list") {
     for (const item of config.workspaces) out(item);
-    if (config.workspaces.length === 0) out("还没有共享目录，使用 cage workspace add <目录> 添加。");
+    if (config.workspaces.length === 0) out("还没有共享目录，使用 cagemate workspace add <目录> 添加。");
   } else {
-    throw new Error("用法：cage workspace [list | add [目录] | remove <目录> | alias <目录> [别名|--clear] | root [list | add [目录] | remove <目录>] | group ...]");
+    throw new Error("用法：cagemate workspace [list | add [目录] | remove <目录> | alias <目录> [别名|--clear] | group ...]");
   }
   return 0;
 }
@@ -451,7 +449,7 @@ async function workspaceGroup(argv: string[], config: Config): Promise<number> {
   const [action = "list", ...rest] = argv;
   if (action === "list") {
     const tree = projectsOf(config);
-    if (!tree.length) out("还没有项目。使用 cage workspace add <目录> 添加。");
+    if (!tree.length) out("还没有项目。使用 cagemate workspace add <目录> 添加。");
     else printProjectTree(tree);
     return 0;
   }
@@ -459,7 +457,7 @@ async function workspaceGroup(argv: string[], config: Config): Promise<number> {
     const inFlag = rest.indexOf("--in");
     const parentQuery = inFlag >= 0 ? rest[inFlag + 1] : undefined;
     const name = rest.filter((_, index) => inFlag < 0 || (index !== inFlag && index !== inFlag + 1)).join(" ").trim();
-    if (!name) throw new Error("用法：cage workspace group add <名称> [--in 分组]");
+    if (!name) throw new Error("用法：cagemate workspace group add <名称> [--in 分组]");
     await applyConfig((current) => {
       const tree = projectsOf(current);
       const parentId = parentQuery ? resolveProjectGroup(tree, parentQuery).id : undefined;
@@ -471,7 +469,7 @@ async function workspaceGroup(argv: string[], config: Config): Promise<number> {
   if (action === "rename") {
     const [query, ...nameParts] = rest;
     const name = nameParts.join(" ").trim();
-    if (!query || !name) throw new Error("用法：cage workspace group rename <分组> <新名称>");
+    if (!query || !name) throw new Error("用法：cagemate workspace group rename <分组> <新名称>");
     let label = "";
     await applyConfig((current) => {
       const tree = projectsOf(current);
@@ -484,7 +482,7 @@ async function workspaceGroup(argv: string[], config: Config): Promise<number> {
   }
   if (action === "remove") {
     const query = rest.join(" ").trim();
-    if (!query) throw new Error("用法：cage workspace group remove <分组>");
+    if (!query) throw new Error("用法：cagemate workspace group remove <分组>");
     let label = "";
     await applyConfig((current) => {
       const tree = projectsOf(current);
@@ -498,7 +496,7 @@ async function workspaceGroup(argv: string[], config: Config): Promise<number> {
   if (action === "move") {
     const dir = rest[0];
     const query = rest.slice(1).join(" ").trim();
-    if (!dir) throw new Error("用法：cage workspace group move <目录> [分组]");
+    if (!dir) throw new Error("用法：cagemate workspace group move <目录> [分组]");
     let project = "";
     await applyConfig((current) => {
       project = resolveWorkspacePath(dir, current);
@@ -509,7 +507,7 @@ async function workspaceGroup(argv: string[], config: Config): Promise<number> {
     out(query ? `已将 ${project} 移到 ${query}。` : `已将 ${project} 移出分组。`);
     return 0;
   }
-  throw new Error("用法：cage workspace group [list | add <名称> [--in 分组] | rename <分组> <新名称> | remove <分组> | move <目录> [分组]]");
+  throw new Error("用法：cagemate workspace group [list | add <名称> [--in 分组] | rename <分组> <新名称> | remove <分组> | move <目录> [分组]]");
 }
 
 function resolveWorkspacePath(dir: string, config: Config): string {
@@ -522,7 +520,7 @@ function resolveWorkspacePath(dir: string, config: Config): string {
 
 async function workspaceAlias(argv: string[], config: Config): Promise<number> {
   const [dir, ...rest] = argv;
-  if (!dir) throw new Error("用法：cage workspace alias <目录> [别名|--clear]");
+  if (!dir) throw new Error("用法：cagemate workspace alias <目录> [别名|--clear]");
   const project = resolveWorkspacePath(dir, config);
   if (!rest.length) {
     const tree = projectsOf(config);
@@ -532,30 +530,9 @@ async function workspaceAlias(argv: string[], config: Config): Promise<number> {
   }
   const clear = rest.length === 1 && rest[0] === "--clear";
   const alias = clear ? "" : rest.join(" ").trim();
-  if (!clear && !alias) throw new Error("用法：cage workspace alias <目录> [别名|--clear]");
+  if (!clear && !alias) throw new Error("用法：cagemate workspace alias <目录> [别名|--clear]");
   await applyConfig((current) => ({ projectTree: setProjectAlias(projectsOf(current), project, alias) }));
   out(alias ? `已将 ${project} 的别名设为 ${alias}。` : `已清除 ${project} 的别名。`);
-  return 0;
-}
-
-async function workspaceRoot(argv: string[], config: Config): Promise<number> {
-  const [action = "list", dir] = argv;
-  const roots = config.shareRoots ?? [];
-  if (action === "add") {
-    const real = checkWorkspace(dir ?? process.cwd());
-    await applyConfig((current) => ({ shareRoots: [...new Set([...(current.shareRoots ?? []), real])] }));
-    await shareChangeNote(`已添加共享根目录 ${real}。`);
-  } else if (action === "remove") {
-    const target = path.resolve(dir ?? process.cwd());
-    const real = fs.existsSync(target) ? fs.realpathSync(target) : target;
-    await applyConfig((current) => ({ shareRoots: (current.shareRoots ?? []).filter((item) => item !== real) }));
-    await shareChangeNote(`已移除共享根目录 ${real}。`);
-  } else if (action === "list") {
-    for (const item of roots) out(item);
-    if (roots.length === 0) out("还没有共享根目录，使用 cage workspace root add <目录> 添加。");
-  } else {
-    throw new Error("用法：cage workspace root [list | add [目录] | remove <目录>]");
-  }
   return 0;
 }
 
@@ -584,9 +561,9 @@ async function dependency(argv: string[]): Promise<number> {
     const auto = config.hostBridge.hostBuild ? suggestedDependencies() : [];
     const all = mountDependencies(config);
     for (const item of all) out(auto.includes(item) ? `${item}（自动）` : item);
-    if (all.length === 0) out("还没有依赖目录，使用 cage dep add <目录> 添加。");
+    if (all.length === 0) out("还没有依赖目录，使用 cagemate dep add <目录> 添加。");
   } else {
-    throw new Error("用法：cage dep [list | add [目录] | add-common | remove <目录>]");
+    throw new Error("用法：cagemate dep [list | add [目录] | add-common | remove <目录>]");
   }
   return 0;
 }
@@ -632,7 +609,7 @@ export function configPatch(argv: string[]): Partial<Config> {
     const scope = (extra ?? (value === "static" ? "any" : "country")) as Config["exitRule"]["scope"];
     return { exitRule: { mode: value as "static", scope, ip: "", countryCode: "", region: "", city: "" } };
   }
-  throw new Error("无法识别的配置项，执行 cage help 查看用法");
+  throw new Error("无法识别的配置项，执行 cagemate help 查看用法");
 }
 
 const BRIDGE_SWITCHES: Record<string, "adb" | "emulators" | "ios" | "docker" | "dockerManage" | "hostBuild"> = {
@@ -649,7 +626,7 @@ export function bridgePatch(argv: string[], current: HostBridgeConfig): Partial<
   const flag = Object.hasOwn(BRIDGE_SWITCHES, key) ? BRIDGE_SWITCHES[key] : undefined;
   if (flag && (value === "on" || value === "off")) return { hostBridge: { ...current, [flag]: value === "on" } };
   if (key === "docker-prefer" && (value === "host" || value === "vm")) return { hostBridge: { ...current, dockerPrefer: value } };
-  throw new Error("用法：cage config bridge adb|emulators|ios|docker|docker-manage|host-build on|off，或 docker-prefer host|vm");
+  throw new Error("用法：cagemate config bridge adb|emulators|ios|docker|docker-manage|host-build on|off，或 docker-prefer host|vm");
 }
 
 async function devices(): Promise<number> {
@@ -660,16 +637,16 @@ async function devices(): Promise<number> {
     `Android 设备：${flag(bridge.adb)}  iOS 模拟器：${flag(bridge.ios)}  Docker：${flag(bridge.docker)}  在 Mac 上编译和安装：${flag(bridge.hostBuild)}`,
   );
   if (!(await daemonAlive())) {
-    out("cagee 未运行，执行 cage up 后可查看设备和容器列表。");
+    out("Cagemate 未运行，执行 cagemate up 后可查看设备和容器列表。");
     return 0;
   }
   const info = await request<BridgeInfo>("GET", "/bridge/info");
   out("\nAndroid 设备：");
-  if (!bridge.adb && !bridge.hostBuild) out("  未开启（cage config bridge adb on）");
+  if (!bridge.adb && !bridge.hostBuild) out("  未开启（cagemate config bridge adb on）");
   if (info.adb.error) out(`  ${info.adb.error}`);
   for (const item of info.adb.devices) out(`  ${item.serial}  ${item.model}  ${item.state}`);
   out("\n容器：");
-  if (!bridge.docker) out("  未开启（cage config bridge docker on）");
+  if (!bridge.docker) out("  未开启（cagemate config bridge docker on）");
   else out(`  优先使用${bridge.dockerPrefer === "vm" ? "虚拟机内" : "本机"} Docker，本机原有容器${bridge.dockerManage ? "可操作" : "只读"}`);
   if (info.docker.error) out(`  ${info.docker.error}`);
   for (const item of info.docker.containers) {
@@ -689,7 +666,7 @@ async function toolchains(argv: string[]): Promise<number> {
     out(formatEnv(loadRegistry()));
     return 0;
   }
-  if (action !== "scan") throw new Error("用法：cage env [list | scan]");
+  if (action !== "scan") throw new Error("用法：cagemate env [list | scan]");
   await requireDaemon();
   let info = await request<EnvInfo>("POST", "/env/scan");
   let last = "";
@@ -735,6 +712,7 @@ async function daemon(): Promise<number> {
 
 export async function main(argv: string[]): Promise<number> {
   const [command = "help", ...rest] = argv;
+  await migrateLegacyHome();
   switch (command) {
     case "claude":
     case "cursor":
@@ -777,7 +755,7 @@ export async function main(argv: string[]): Promise<number> {
     }
     case "status": {
       if (!(await daemonAlive())) {
-        out("cagee 未运行");
+        out("Cagemate 未运行");
         return 1;
       }
       const status = await request("GET", "/status");

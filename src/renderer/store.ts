@@ -1,4 +1,5 @@
 // 界面状态与操作：侧栏和各页面都经由这里读写。
+import type { ConvertResult } from "../core/chatImport";
 import { CONFIG_CONFLICT, CONFIG_RETRIES } from "../core/configRevision";
 import type { LimitChoice, Status } from "../core/daemon";
 import type { Agent } from "../core/gateway/agents";
@@ -34,11 +35,11 @@ import type { SessionCli } from "../core/sessions";
 import type { TerminalInfo } from "../main/terminals";
 import { askConfirm, askText, dialog, dropdown, h, toast } from "./dom";
 import { tabId } from "../core/workspaceTabs";
-import { revealTab, revealTerminal, scopeOf, workspace } from "./workspaceState";
+import { adoptConvertedTabs, keepConvertedTabs, persistWorkspace, revealTab, revealTerminal, scopeOf, workspace } from "./workspaceState";
 
 /** login 是账号登录：只显示虚拟机浏览器，登录终端在后台。 */
 export type View = "home" | "workspace" | "login" | "browser" | "network" | "vm" | "settings";
-export type SettingsTab = "claude" | "cursor" | "codex" | "network" | "session" | "quick" | "mcp" | "projects" | "devices" | "vm" | "appearance";
+export type SettingsTab = "accounts" | "network" | "session" | "quick" | "mcp" | "projects" | "devices" | "vm" | "appearance";
 
 export const state = {
   status: undefined as Status | undefined,
@@ -46,7 +47,9 @@ export const state = {
   view: "home" as View,
   terminalId: "",
   split: false,
-  settingsTab: "claude" as SettingsTab,
+  settingsTab: "accounts" as SettingsTab,
+  /** 打开账号页后要定位到的工具。 */
+  accountsFocus: undefined as Agent | undefined,
   rate: { up: 0, down: 0 },
   /** 最近一段时间的网速采样，约 1.5 秒一个。在这里积累，切到虚拟机页就能看到之前的曲线。 */
   rateHistory: [] as { up: number; down: number }[],
@@ -88,6 +91,11 @@ export function show(view: View, patch: Partial<typeof state> = {}): void {
   changed();
 }
 
+/** 打开账号页并定位到某个工具。 */
+export function showAccounts(agent: Agent, patch: Partial<typeof state> = {}): void {
+  show("settings", { ...patch, settingsTab: "accounts", accountsFocus: agent });
+}
+
 export const isOpen = () => state.status?.gate.mode === "open";
 
 /** 这两个页面需要为当前终端建立画面并同步尺寸。 */
@@ -114,6 +122,81 @@ export function sessionKinds(): { agent: Agent; cli?: SessionCli }[] {
   return kinds.filter((item) => agentHasAccount(item.agent));
 }
 
+/** 设置为只用 Cagemate 对话时，新建入口不再提供终端会话，已有的终端会话转成对话。 */
+export const chatOnly = (): boolean => state.status?.config.sessionTypes === "chat";
+
+type StoredRecord = Status["sessions"][number];
+
+/** 内置任务依赖终端里的参数和权限，不转换。 */
+export const canConvert = (record: StoredRecord | undefined): record is StoredRecord => !!record && !record.action && !record.mcpInstall;
+
+export const convertibleSessions = (): StoredRecord[] => state.status?.sessions.filter((item) => item.open !== false && canConvert(item)) ?? [];
+
+export const conversion = { running: false, failed: [] as ConvertResult["failed"] };
+
+/** 把全部进行中的终端会话转成对话。 */
+export async function convertAllSessions(): Promise<void> {
+  if (conversion.running) return;
+  const shown = new Set([
+    ...state.terminals.filter((item) => item.kind === "session").map((item) => item.sessionId),
+    ...convertibleSessions().filter((item) => !item.stopped).map((item) => item.id),
+  ]);
+  keepConvertedTabs(shown);
+  conversion.running = true;
+  conversion.failed = [];
+  changed();
+  try {
+    const result = await window.cagemate.chats.convert();
+    conversion.failed = result.failed;
+    state.status = await window.cagemate.api<Status>("GET", "/status").catch(() => state.status);
+    adoptConvertedTabs();
+    persistWorkspace();
+    const count = new Set(result.converted.map((item) => item.chainId)).size;
+    if (result.failed.length) toast(`已转换 ${count} 个对话，${result.failed.length} 个会话没有转换成功`);
+    else if (count) toast(`已转换为 ${count} 个 Cagemate 对话`);
+  } catch (err) {
+    toast((err as Error).message);
+  } finally {
+    keepConvertedTabs();
+    conversion.running = false;
+    await refresh();
+  }
+}
+
+/** 只用对话时续接终端会话：先转成对话再打开。 */
+async function resumeAsChat(record: StoredRecord, confirmed: boolean): Promise<void> {
+  if (!state.status?.vm.running) {
+    toast("请先启动环境，再打开这个会话");
+    show("network");
+    return;
+  }
+  if (!confirmed) {
+    const lines = [...(record.title ? [`会话：${record.title}`] : []), `项目：${locationName(record.cwd)}`, "会把这个终端会话转成 Cagemate 对话，之前的记录保留。"];
+    if (!(await askConfirm("转为对话继续", lines, "转换并打开"))) return;
+  }
+  try {
+    const result = await window.cagemate.chats.convert(record.id);
+    if (result.failed[0]) throw new Error(result.failed[0].error);
+    const done = result.converted[0];
+    if (!done) throw new Error("这个会话没有可继续的记录");
+    await refresh();
+    const scope = scopeOf(done.cwd);
+    if (scope) revealTab(scope, tabId("chat", done.chainId));
+    show("workspace", { terminalId: "", split: false });
+  } catch (err) {
+    toast((err as Error).message);
+  }
+}
+
+const convertsOnResume = (id?: string): StoredRecord | undefined => {
+  const record = chatOnly() && id ? state.status?.sessions.find((item) => item.id === id) : undefined;
+  return canConvert(record) ? record : undefined;
+};
+
+/** 可以新建终端会话的工具。 */
+export const terminalKinds = (): { agent: Agent; cli?: SessionCli }[] =>
+  chatOnly() ? [] : sessionKinds().filter(({ agent }) => agentInstalled(agent));
+
 export function agentInstalled(agent: Agent): boolean {
   const info = state.status?.vm.install?.[agent];
   if (info) return info.state === "installed";
@@ -137,7 +220,7 @@ let applied = 0;
 
 export async function refresh(): Promise<void> {
   const order = ++requested;
-  const status = await window.cage.api<Status>("GET", "/status").catch(() => undefined);
+  const status = await window.cagemate.api<Status>("GET", "/status").catch(() => undefined);
   // 更晚发出的请求已经返回过，旧结果不能盖掉它。
   if (order < applied) return;
   applied = order;
@@ -167,13 +250,13 @@ export async function act(action: () => unknown): Promise<void> {
   await refresh();
 }
 
-export const post = <T = unknown>(route: string, body?: unknown) => window.cage.api<T>("POST", route, body);
-export const putConfig = (patch: unknown) => window.cage.api("PUT", "/config", patch);
+export const post = <T = unknown>(route: string, body?: unknown) => window.cagemate.api<T>("POST", route, body);
+export const putConfig = (patch: unknown) => window.cagemate.api("PUT", "/config", patch);
 
 /** 列表类配置要在最新值上改写；别处抢先改过时重新读取再改。 */
 export async function editConfig(build: (config: Status["config"]) => Partial<Status["config"]>): Promise<void> {
   for (let attempt = 1; ; attempt++) {
-    const status = await window.cage.api<Status>("GET", "/status");
+    const status = await window.cagemate.api<Status>("GET", "/status");
     try {
       await putConfig({ ...build(status.config), baseRevision: status.configRevision });
       return;
@@ -210,7 +293,7 @@ function requireOpen(agent: Agent): boolean {
 
 async function openTerminal(request: Omit<TerminalRequest, "cols" | "rows">, focus = true): Promise<string | undefined> {
   try {
-    const id = await window.cage.terminals.open({ ...request, cols: 120, rows: 32 });
+    const id = await window.cagemate.terminals.open({ ...request, cols: 120, rows: 32 });
     // 快捷任务默认不抢当前画面。
     if (focus) revealOpened(id, request);
     return id;
@@ -248,23 +331,25 @@ function canReconnect(info: TerminalInfo): boolean {
   if (info.cli === "grok") {
     if (!state.status?.accounts.some((a) => a.agent === "cursor")) {
       toast("还没有 Cursor 账号，请先添加账号后再启动 Grok");
-      show("settings", { settingsTab: "cursor" });
+      showAccounts("cursor");
       return false;
     }
   } else if (!state.status?.accounts.some((a) => a.agent === info.agent && a.loggedIn)) {
     toast(`还没有已登录的 ${agentName[info.agent]} 账号，请先添加并登录`);
-    show("settings", { settingsTab: info.agent });
+    showAccounts(info.agent);
     return false;
   }
   return true;
 }
 
 async function reconnect(id: string): Promise<void> {
-  if (!(await window.cage.terminals.reconnect(id))) toast("这个会话当前不能续接");
+  if (!(await window.cagemate.terminals.reconnect(id))) toast("这个会话当前不能续接");
 }
 
 /** 续接条上的按钮：点击本身就是确认。 */
 export function reconnectSession(info: TerminalInfo): void {
+  const record = convertsOnResume(info.sessionId);
+  if (record) return void resumeAsChat(record, true);
   if (!canReconnect(info)) return;
   focusTerminal(info);
   void reconnect(info.id).catch((err: Error) => toast(err.message));
@@ -276,6 +361,8 @@ export function resumeEndedSession(info: TerminalInfo): void {
     focusTerminal(info);
     return;
   }
+  const record = convertsOnResume(info.sessionId);
+  if (record) return void resumeAsChat(record, false);
   if (!canReconnect(info)) return;
   focusTerminal(info);
   // 先切过去让用户看到之前的输出，确认后才重新启动 CLI。
@@ -298,7 +385,7 @@ export function startMcpInstall(text: string): void {
   const agent = hasLogin(preferred) ? preferred : (["claude", "codex", "cursor"] as Agent[]).find((item) => hasLogin(item));
   if (!agent) {
     toast("需要至少一个已登录的工具账号，请先添加并登录");
-    show("settings", { settingsTab: preferred });
+    showAccounts(preferred);
     return;
   }
   if (!requireOpen(agent)) return;
@@ -312,18 +399,20 @@ export function startMcpInstall(text: string): void {
 }
 
 export function openSession(agent: Agent, cwd: string, resume?: string, from?: string, cli?: SessionCli): void {
+  const pending = convertsOnResume(resume);
+  if (pending) return void resumeAsChat(pending, false);
   if (!requireOpen(agent)) return;
   const record = resume ? state.status?.sessions.find((item) => item.id === resume) : undefined;
   const launch = cli ?? record?.cli;
   if (launch === "grok") {
     if (!state.status?.accounts.some((a) => a.agent === "cursor")) {
       toast("还没有 Cursor 账号，请先添加账号后再启动 Grok");
-      show("settings", { settingsTab: "cursor" });
+      showAccounts("cursor");
       return;
     }
   } else if (!state.status?.accounts.some((a) => a.agent === agent && a.loggedIn)) {
     toast(`还没有已登录的 ${agentName[agent]} 账号，请先添加并登录`);
-    show("settings", { settingsTab: agent });
+    showAccounts(agent);
     return;
   }
   const open = () => void openTerminal({ kind: "session", agent, cli: launch, cwd, resume, from });
@@ -389,7 +478,7 @@ async function resumeDeploy(action: QuickAction, cwd: string, agent: Agent, key:
   if (!record) return false;
   const previous = state.terminals.filter((item) => item.kind === "session" && item.sessionId === record.id);
   const viewing = state.view === "workspace" && previous.some((item) => item.id === state.terminalId);
-  for (const info of previous) window.cage.terminals.release(info.id);
+  for (const info of previous) window.cagemate.terminals.release(info.id);
   actionSentAt.set(key, Date.now());
   const id = await openTerminal({ kind: "session", agent, cli: record.cli, cwd, resume: record.id, action, target }, false);
   // 本来就在看这个部署会话时，接到新终端上，避免画面落空。
@@ -449,17 +538,17 @@ export async function runAction(action: QuickAction, cwd: string, choose?: Choos
       serials: confirmed.target?.serials,
       app: confirmed.target?.app,
     };
-    window.cage.terminals.input(running.id, followUpInput(confirmed.action, config.hostBridge.hostBuild, options));
+    window.cagemate.terminals.input(running.id, followUpInput(confirmed.action, config.hostBridge.hostBuild, options));
     // 文本和回车分开发送，避免被当成粘贴。
     await new Promise((resolve) => setTimeout(resolve, 200));
-    window.cage.terminals.input(running.id, "\r");
+    window.cagemate.terminals.input(running.id, "\r");
     return;
   }
   if (launching.has(key)) return;
   // 设置会自动指向有账号的工具，走到这里说明一个可用账号都没有。
   if (!hasLogin(agent)) {
     toast("快捷任务需要至少一个已登录的工具账号，请先添加并登录");
-    show("settings", { settingsTab: agent });
+    showAccounts(agent);
     return;
   }
   if (!requireOpen(agent)) return;
@@ -482,7 +571,7 @@ export function openContinue(choice: LimitChoice, cwd: string, sessionId: string
   if (!requireOpen(choice.agent)) return;
   if (!state.status?.accounts.some((a) => a.agent === choice.agent && a.loggedIn)) {
     toast(`还没有已登录的 ${agentName[choice.agent]} 账号，请先添加并登录`);
-    show("settings", { settingsTab: choice.agent });
+    showAccounts(choice.agent);
     return;
   }
   void openTerminal({
@@ -505,8 +594,8 @@ export function openLogin(agent: Agent, account: string, cli?: SessionCli): void
 export function closeTerminal(info: TerminalInfo): void {
   // 已结束的会话删除同样要确认；只有已结束的登录记录直接移除。
   if ((info.running || info.kind === "session") && !confirm(info.kind === "login" ? "结束登录流程？" : "删除这个会话？之后可以在回收站里续接。")) return;
-  window.cage.terminals.close(info.id);
-  if (state.view === "login" && state.terminalId === info.id) show("settings", { settingsTab: info.agent, terminalId: "" });
+  window.cagemate.terminals.close(info.id);
+  if (state.view === "login" && state.terminalId === info.id) showAccounts(info.agent, { terminalId: "" });
 }
 
 export function closeOpenSession(session: { id: string; agent: Agent; cwd: string }): void {
@@ -516,7 +605,7 @@ export function closeOpenSession(session: { id: string; agent: Agent; cwd: strin
     return;
   }
   if (!confirm("删除这个会话？之后可以在回收站里续接。")) return;
-  window.cage.terminals.closeSession(session.id);
+  window.cagemate.terminals.closeSession(session.id);
   void refresh();
 }
 
@@ -542,7 +631,7 @@ async function saveProjectTree(change: (tree: ProjectTreeNode[]) => ProjectTreeN
 }
 
 export async function addProject(groupId?: string): Promise<void> {
-  const dir = await window.cage.pickDirectory();
+  const dir = await window.cagemate.pickDirectory();
   if (!dir || !state.status) return;
   await act(() =>
     editConfig((config) => ({ workspaces: [...config.workspaces, dir], projectTree: insertProject(treeOf(config), dir, groupId) })),
@@ -635,26 +724,8 @@ export function removeProject(dir: string): void {
   void act(() => editConfig((config) => ({ workspaces: config.workspaces.filter((other) => other !== dir) })));
 }
 
-export async function addShareRoot(): Promise<void> {
-  const dir = await window.cage.pickDirectory();
-  if (!dir || !state.status) return;
-  if (
-    !confirm(
-      `将 ${dir} 设为共享根目录后，虚拟机可以读写其下全部内容，包括未添加为项目的目录。之后在该目录下新增项目无需重启。继续？`,
-    )
-  ) {
-    return;
-  }
-  await act(() => editConfig((config) => ({ shareRoots: [...(config.shareRoots ?? []), dir] })));
-}
-
-export function removeShareRoot(dir: string): void {
-  if (!state.status || !confirm(`不再把 ${dir} 作为共享根目录？不会删除任何文件。移除后会自动重启虚拟机以收回访问。`)) return;
-  void act(() => editConfig((config) => ({ shareRoots: (config.shareRoots ?? []).filter((other) => other !== dir) })));
-}
-
 export async function addDependency(): Promise<void> {
-  const dir = await window.cage.pickDirectory();
+  const dir = await window.cagemate.pickDirectory();
   if (!dir || !state.status) return;
   if (state.status.config.hostBridge.hostBuild && state.status.suggestedDependencies?.includes(dir)) {
     toast("这个目录已经自动挂载");

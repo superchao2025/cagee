@@ -1,4 +1,4 @@
-// 从虚拟机里的 Codex rollout 记录找回真实 thread ID。cagee 自己分配的会话 ID 不能直接拿去 resume。
+// 从虚拟机里的 Codex rollout 记录找回真实 thread ID。Cagemate 自己分配的会话 ID 不能直接拿去 resume。
 
 export interface CodexThreadMeta {
   id: string;

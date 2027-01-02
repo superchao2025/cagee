@@ -29,8 +29,8 @@ import { cursorApprovals, mergeJsonServers, mergeTomlServers, syncMcp, tomlServe
 import { parseSseMessages, toolsOf } from "../src/guest/mcpTools";
 import { EXIT_IP, FakeVm, location, tempDir } from "./helpers";
 
-// 不读写本机真实的 ~/.cagee。
-process.env.CAGEE_HOME = tempDir("mcp-");
+// 不读写本机真实的 ~/.cagemate。
+process.env.CAGEMATE_HOME = tempDir("mcp-");
 
 const input = (patch: Record<string, unknown> = {}) =>
   readMcpInput({ name: "demo", transport: "http", url: "https://mcp.example.com/mcp", ...patch });
@@ -123,13 +123,13 @@ describe("Agent 方式添加", () => {
     expect(mcpInstallError("a".repeat(8001))).toContain("最多");
     expect(mcpInstallError("ok\u0001")).toContain("控制字符");
     const prompt = mcpInstallPrompt("npx -y @modelcontextprotocol/server-github\n");
-    expect(prompt).toContain("cage-mcp add");
+    expect(prompt).toContain("cagemate-mcp add");
     expect(prompt).toContain("npx -y @modelcontextprotocol/server-github");
     expect(prompt.startsWith("-")).toBe(false);
   });
 });
 
-describe("cage-mcp", () => {
+describe("cagemate-mcp", () => {
   const add = (list: McpServer[], args: string[]) => agentCommand(list, ["add", ...args], "/Users/me/app");
 
   it("可以新增、修改和直接删除，但不能自行启用或读到密钥", () => {
@@ -146,7 +146,7 @@ describe("cage-mcp", () => {
     const listed = agentCommand(local.servers, ["list"], "/").output;
     expect(listed).toContain("https://mcp.example.com/mcp");
     for (const hidden of ["tok-agent", "in-query", "pkg"]) expect(listed).not.toContain(hidden);
-    expect(() => add(local.servers, ["SEARCH", "--url", "https://other.example.com"])).toThrow("cage-mcp update");
+    expect(() => add(local.servers, ["SEARCH", "--url", "https://other.example.com"])).toThrow("cagemate-mcp update");
     expect(() => agentCommand(local.servers, ["enable", "search"], "/")).toThrow("用法");
 
     const updated = agentCommand(local.servers, ["update", "search", "--url", "https://mcp.example.com/v2"], "/");

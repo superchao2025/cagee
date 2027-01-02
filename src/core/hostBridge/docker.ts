@@ -18,6 +18,7 @@ import {
   CONTAINER_LABEL,
   Denied,
   elevated,
+  hasLabel,
   IMAGE_LABEL,
   NETWORK_LABEL,
   VOLUME_LABEL,
@@ -102,7 +103,7 @@ async function inspect(socket: string, kind: "containers" | "networks" | "volume
   return reply.data as Json;
 }
 
-const containerOwned = (info: Json) => labelsOf((info.Config as Json | undefined)?.Labels)[CONTAINER_LABEL] === "1";
+const containerOwned = (info: Json) => hasLabel((info.Config as Json | undefined)?.Labels, CONTAINER_LABEL);
 
 /** 虚拟机能完全操作的容器：自己创建的；开启操作本机原有容器后，还有不能借机提权的原有容器。 */
 const operable = (info: Json, context: DockerContext) => containerOwned(info) || (context.manage() && !elevated(info, os.homedir()));
@@ -118,7 +119,7 @@ function policyHost(socket: string, context: DockerContext): PolicyHost {
     async ownsNetwork(ref) {
       const info = await inspect(socket, "networks", ref).catch(() => undefined);
       // 只放行桥接网络：按 ID 引用 host 网络也要拦住。
-      return labelsOf(info?.Labels)[NETWORK_LABEL] === "1" || (context.manage() && info?.Driver === "bridge");
+      return hasLabel(info?.Labels, NETWORK_LABEL) || (context.manage() && info?.Driver === "bridge");
     },
     async ownedContainer(ref) {
       const info = await inspect(socket, "containers", ref).catch(() => undefined);
@@ -132,13 +133,13 @@ function policyHost(socket: string, context: DockerContext): PolicyHost {
         return;
       }
       if (reply.status !== 200) throw new Denied(messageOf(reply), reply.status);
-      if (labelsOf((reply.data as Json).Labels)[VOLUME_LABEL] === "1") return;
+      if (hasLabel((reply.data as Json).Labels, VOLUME_LABEL)) return;
       // 本机原有的卷；带 device 参数的卷实际是本机目录，不放行。
       if (context.manage() && !labelsOf((reply.data as Json).Options).device) return;
       // 匿名卷：只有已经挂在虚拟机自己的容器上才能复用。
-      const filters = encodeURIComponent(JSON.stringify({ volume: [name], label: [`${CONTAINER_LABEL}=1`] }));
+      const filters = encodeURIComponent(JSON.stringify({ volume: [name] }));
       const users = await dockerApi(socket, "GET", `/containers/json?all=1&filters=${filters}`);
-      if (users.status === 200 && (users.data as unknown[]).length > 0) return;
+      if (users.status === 200 && (users.data as Json[]).some((item) => hasLabel(item.Labels, CONTAINER_LABEL))) return;
       throw new Denied(`卷 ${name} 不是虚拟机创建的，不能挂载`);
     },
   };
@@ -170,7 +171,7 @@ function query(search: URLSearchParams, allowed: readonly string[]): URLSearchPa
   for (const [key, value] of search) {
     if (!allowed.includes(key)) {
       if (["", "0", "false", "null", "[]", "{}"].includes(value)) continue;
-      throw new Denied(`cagee 不允许的参数：${key}`);
+      throw new Denied(`Cagemate 不允许的参数：${key}`);
     }
     if (out.has(key) && key !== "t") throw new Denied(`参数重复：${key}`, 400);
     out.append(key, value);
@@ -261,7 +262,7 @@ async function plan(
     return pass(["all", "limit", "size", "filters"], {
       rewrite: (data) =>
         (data as Json[]).map((item) =>
-          labelsOf(item.Labels)[CONTAINER_LABEL] === "1" || context.manage()
+          hasLabel(item.Labels, CONTAINER_LABEL) || context.manage()
             ? item
             : { ...item, Command: "", Labels: composeLabels(item.Labels), Mounts: [] },
         ),
@@ -308,7 +309,7 @@ async function plan(
       if (action === "/attach") return target(["logs", "stream", "stdin", "stdout", "stderr", "detachKeys"]);
       if (action === "/exec") return target(NONE, { json: checkExecCreate(await body()) });
     }
-    throw new Denied(`cagee 不允许这个容器操作：${method} ${action || "(删除)"}`);
+    throw new Denied(`Cagemate 不允许这个容器操作：${method} ${action || "(删除)"}`);
   }
 
   // exec
@@ -331,7 +332,7 @@ async function plan(
   }
   if ((match = /^\/images\/(.+)\/(history|tag)$/.exec(route))) {
     const info = await inspect(socket, "images", match[1]!);
-    if (labelsOf((info.Config as Json | undefined)?.Labels)[IMAGE_LABEL] !== "1") throw new Denied("这个镜像不是虚拟机构建的");
+    if (!hasLabel((info.Config as Json | undefined)?.Labels, IMAGE_LABEL)) throw new Denied("这个镜像不是虚拟机构建的");
     if (method === "GET" && match[2] === "history") return pass(["platform"]);
     if (method === "POST" && match[2] === "tag") return pass(["repo", "tag"]);
   }
@@ -356,7 +357,7 @@ async function plan(
     if (method === "GET") return pass();
     if (method === "DELETE") {
       const info = await inspect(socket, "volumes", match[1]!);
-      if (labelsOf(info.Labels)[VOLUME_LABEL] !== "1") throw new Denied("只能删除虚拟机创建的卷");
+      if (!hasLabel(info.Labels, VOLUME_LABEL)) throw new Denied("只能删除虚拟机创建的卷");
       return pass(["force"]);
     }
   }
@@ -377,14 +378,14 @@ async function plan(
     }
   }
 
-  throw new Denied(`cagee 不允许这个 Docker 操作：${method} ${route}`);
+  throw new Denied(`Cagemate 不允许这个 Docker 操作：${method} ${route}`);
 }
 
 function visibleEvent(line: string, manage: boolean): boolean {
   try {
     const event = JSON.parse(line) as { Type?: string; Actor?: { Attributes?: Record<string, string> } };
     if (event.Type === "image") return true;
-    return event.Type === "container" && (manage || event.Actor?.Attributes?.[CONTAINER_LABEL] === "1");
+    return event.Type === "container" && (manage || hasLabel(event.Actor?.Attributes, CONTAINER_LABEL));
   } catch {
     return false;
   }
@@ -412,7 +413,7 @@ function safeInspect(info: Json): Json {
 }
 
 function safeImage(info: Json): Json {
-  if (labelsOf((info.Config as Json | undefined)?.Labels)[IMAGE_LABEL] === "1") return info;
+  if (hasLabel((info.Config as Json | undefined)?.Labels, IMAGE_LABEL)) return info;
   const strip = (value: unknown) => (value ? { ...(value as Json), Env: [] } : value);
   return { ...info, Config: strip(info.Config), ContainerConfig: strip(info.ContainerConfig) };
 }
@@ -450,7 +451,7 @@ function ready(context: DockerContext): string {
 
 function errorBody(err: unknown): { status: number; body: string } {
   const status = err instanceof Denied ? err.status : 502;
-  const message = err instanceof Denied ? err.message : `cagee Docker 通道出错：${(err as Error).message}`;
+  const message = err instanceof Denied ? err.message : `Cagemate Docker 通道出错：${(err as Error).message}`;
   return { status, body: JSON.stringify({ message }) };
 }
 
@@ -565,7 +566,7 @@ async function upgrade(req: http.IncomingMessage, client: net.Socket, head: Buff
   const socket = ready(context);
   const target = parseTarget(req.method ?? "GET", req.url ?? "/");
   if (target.method !== "POST" || !/^\/(containers\/[^/]+\/attach|exec\/[0-9a-f]+\/start)$/.test(target.route)) {
-    throw new Denied(`cagee 不允许这个 Docker 操作：${target.route}`);
+    throw new Denied(`Cagemate 不允许这个 Docker 操作：${target.route}`);
   }
   const length = Number(req.headers["content-length"] ?? 0);
   if (req.headers["transfer-encoding"] || !Number.isInteger(length) || length < 0 || length > MAX_JSON_BYTES) {
@@ -654,7 +655,7 @@ export async function listContainers(socketPath: string): Promise<ContainerSumma
         image: String(item.Image ?? ""),
         state: String(item.State ?? ""),
         ports: [...new Set(ports)].sort((a, b) => a - b),
-        owned: labelsOf(item.Labels)[CONTAINER_LABEL] === "1",
+        owned: hasLabel(item.Labels, CONTAINER_LABEL),
       };
     })
     .sort((a, b) => a.name.localeCompare(b.name));

@@ -157,7 +157,7 @@ function bindScroll(pane: Pane): void {
 
 function copyHost(text: string): void {
   if (!text) return;
-  void window.cage.files.copyText(text).catch((err: Error) => toast(err.message));
+  void window.cagemate.files.copyText(text).catch((err: Error) => toast(err.message));
 }
 
 function bindKeys(pane: Pane, onKey: PaneOptions["onKey"]): void {

@@ -69,7 +69,7 @@ async function loadContent(file: string): Promise<void> {
   if (files.reading.has(file) || files.contents.has(file) || files.contentError.has(file)) return;
   files.reading.add(file);
   try {
-    const content = await window.cage.files.read(file);
+    const content = await window.cagemate.files.read(file);
     files.contents.set(file, content);
   } catch (err) {
     files.contentError.set(file, errorText(err));
@@ -83,7 +83,7 @@ async function loadContent(file: string): Promise<void> {
 async function refreshContent(file: string): Promise<void> {
   if (files.reading.has(file) || isDirty(file)) return;
   try {
-    const content = await window.cage.files.read(file);
+    const content = await window.cagemate.files.read(file);
     if (isDirty(file)) return;
     files.contents.set(file, content);
     files.contentError.delete(file);
@@ -129,7 +129,7 @@ export async function saveFile(path: string): Promise<void> {
   files.saving.add(path);
   renderCrumb();
   try {
-    const next = await window.cage.files.write(path, editorText(path, content.text ?? ""));
+    const next = await window.cagemate.files.write(path, editorText(path, content.text ?? ""));
     files.contents.set(path, next);
     files.drafts.delete(path);
     files.contentError.delete(path);

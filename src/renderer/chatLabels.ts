@@ -12,16 +12,20 @@ interface Described {
 
 const MODEL: OptionLabel = { label: "模型", hint: "回复这条对话用的模型" };
 const MODE: OptionLabel = { label: "权限模式", hint: "改文件、执行命令前是否需要你确认" };
+const EFFORT: OptionLabel = { label: "推理强度", hint: "越高想得越久，用量也越多" };
 
 const BY_ID: Record<string, OptionLabel> = {
-  ultracode: { label: "Ultracode", hint: "每个任务都走动态工作流，耗时和用量更高" },
+  ultracode: { label: "动态工作流", hint: "每个任务都走动态工作流，耗时和用量更高" },
   agent: { label: "角色", hint: "主对话使用的自定义 agent" },
+  effort: EFFORT,
+  reasoning: EFFORT,
+  reasoning_effort: EFFORT,
 };
 
 const BY_CATEGORY: Record<string, OptionLabel> = {
   model: MODEL,
   mode: MODE,
-  thought_level: { label: "推理强度", hint: "越高想得越久，用量也越多" },
+  thought_level: EFFORT,
   speed: { label: "快速模式", hint: "回复更快，用量更高；仅部分模型支持" },
   collaboration_mode: { label: "协作模式", hint: "直接动手，还是先给出计划" },
 };
@@ -35,7 +39,15 @@ const VALUES: Record<string, string> = {
   medium: "中",
   high: "高",
   xhigh: "超高",
+  "extra high": "超高",
+  "very high": "超高",
   max: "最高",
+  maximum: "最高",
+  ultra: "极限",
+  persistent: "持续",
+  none: "无",
+  agent: "直接执行",
+  ask: "只问不改",
   standard: "标准",
   fast: "快速",
   ultrafast: "极速",
@@ -55,5 +67,24 @@ export const modeLabel = MODE;
 export const optionLabel = (option: Described): OptionLabel =>
   BY_ID[option.id] ?? BY_CATEGORY[option.category ?? ""] ?? { label: option.name, hint: option.name };
 
-/** 模型名称不翻译。 */
-export const choiceName = (name: string, category?: string): string => (category === "model" ? name : (VALUES[name.toLowerCase()] ?? name));
+const normalize = (text: string): string => text.trim().toLowerCase().replace(/[\s_-]+/g, " ");
+
+// 各工具对“默认”的叫法不同：Default、Default (recommended)、Cursor 的 Auto 等。
+const DEFAULT_NAME = /^(?:(?:model |system )?default(?: (?:model|effort))?|recommended|auto|automatic)(?: ?[(（].*[)）])?$/;
+const DEFAULT_VALUE = /^(?:default|recommended|auto)(?:\[.*\])?$/i;
+const DEFAULT_SUFFIX = /\s*[(（](?:default|recommended)[)）]$/i;
+
+/** 模型和推理强度的默认项统一叫“默认”；其余模型名称不翻译。 */
+export function choiceName(name: string, category?: string, value = ""): string {
+  const key = normalize(name);
+  if (category === "model" || category === "thought_level") {
+    if (DEFAULT_NAME.test(key) || DEFAULT_VALUE.test(value)) return "默认";
+    if (DEFAULT_SUFFIX.test(name)) return `${choiceName(name.replace(DEFAULT_SUFFIX, ""), category, value)}（默认）`;
+    if (category === "model") return name;
+    return VALUES[key] ?? VALUES[normalize(value)] ?? name;
+  }
+  return VALUES[name.toLowerCase()] ?? name;
+}
+
+/** 有的工具不标 category，按 id 认出推理强度。 */
+export const choiceCategory = (option: Described): string | undefined => (optionLabel(option) === EFFORT ? "thought_level" : option.category);

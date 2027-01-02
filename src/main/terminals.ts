@@ -77,6 +77,10 @@ interface Terminal {
   settling: boolean;
   /** 正在把会话切到新账号，当前循环应立刻退出。 */
   rebinding: boolean;
+  /** 为了转成对话而结束，当前循环写完结束状态后退出。 */
+  halting?: boolean;
+  /** 当前这一轮循环。 */
+  done?: Promise<void>;
   abortWait?: () => void;
   runId: string;
   /** 输入框里可能有用户还没提交的内容。 */
@@ -91,6 +95,7 @@ export type TerminalEvent = { type: "data"; id: string; data: string } | { type:
 
 const SCROLLBACK = 200_000;
 const SESSION_RETRY_LIMIT = 6;
+const HALT_WAIT_MS = 25_000;
 const TRANSIENT_SESSION_FAILURE =
   /account\/read failed|workspace routing discovery (failed|timed out)|mkfifo|网络未放行|拒绝启动|ファイルが存在します|File exists/i;
 
@@ -188,7 +193,7 @@ export class Terminals {
     if (request.continue?.sessionId) this.closedSessions.delete(request.continue.sessionId);
     this.items.set(info.id, item);
     this.changed();
-    void this.drive(item, request);
+    item.done = this.drive(item, request);
     return info.id;
   }
 
@@ -239,7 +244,7 @@ export class Terminals {
     if (item.info.sessionId) this.closedSessions.delete(item.info.sessionId);
     this.changed();
     this.note(item, switching ? "正在用新账号续接" : "正在重新连接");
-    void this.drive(item, {
+    item.done = this.drive(item, {
       kind: "session",
       agent: item.info.agent,
       cwd: item.info.cwd,
@@ -290,6 +295,25 @@ export class Terminals {
     }
   }
 
+  /** 结束这些会话的终端，等结束状态写进记录。记录保持进行中，恢复逻辑不会再打开它们。 */
+  async halt(sessionIds: string[]): Promise<void> {
+    const wanted = new Set(sessionIds);
+    for (const id of wanted) this.closedSessions.add(id);
+    const items = [...this.items.values()].filter((item) => item.info.kind === "session" && wanted.has(item.info.sessionId));
+    for (const item of items) {
+      item.halting = true;
+      item.rebinding = false;
+      this.release(item.info.id);
+      item.abortWait?.();
+    }
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    await Promise.race([
+      Promise.allSettled(items.map((item) => item.done)),
+      new Promise((resolve) => (timer = setTimeout(resolve, HALT_WAIT_MS))),
+    ]);
+    clearTimeout(timer);
+  }
+
   /** 把会话交给另一个终端继续，不把记录放进回收站。 */
   release(id: string): void {
     const item = this.items.get(id);
@@ -334,7 +358,7 @@ export class Terminals {
   }
 
   private note(item: Terminal, text: string): void {
-    this.write(item, `\r\n\x1b[90m[cage] ${text}\x1b[0m\r\n`);
+    this.write(item, `\r\n\x1b[90m[cagemate] ${text}\x1b[0m\r\n`);
   }
 
   private exec(item: Terminal, remoteCommand: string): Promise<number> {
@@ -648,7 +672,7 @@ export class Terminals {
           }),
         note: (text) => this.note(item, text),
         title: () => item.info.title,
-        aborted: () => item.rebinding,
+        aborted: () => item.rebinding || !!item.halting,
       },
       request.waitLimit ? request.resume : undefined,
       request.continue,

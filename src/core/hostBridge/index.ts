@@ -22,9 +22,9 @@ export interface HostBridgeHost {
   confirm(title: string, detail: string): Promise<boolean>;
   /** 本机编译环境管理（mac env …）。 */
   toolchain?(args: string[], note: Note): Promise<EnvReply>;
-  /** agent 的 cage-mcp 命令。 */
+  /** agent 的 cagemate-mcp 命令。 */
   mcp?(args: string[], cwd: string): string | Promise<string>;
-  /** agent 的 cage-config 命令。 */
+  /** agent 的 cagemate-config 命令。 */
   agentConfig?(args: string[], cwd: string, cancelled: () => boolean): Promise<string>;
   /** 以下供测试替换。 */
   adbPort?: number;
@@ -65,9 +65,9 @@ export class HostBridge {
   }
 
   blocked(kind: Kind): string | undefined {
-    if (this.closed || !this.host.vmRunning()) return "cagee 环境未启动";
-    if (this.host.paused()) return "cagee 网络已暂停，设备与 Docker 通道同时断开";
-    if (!this.enabled(kind)) return `cagee 未开启 ${NAMES[kind]}，请在设置 → 设备与 Docker 中打开`;
+    if (this.closed || !this.host.vmRunning()) return "Cagemate 环境未启动";
+    if (this.host.paused()) return "Cagemate 网络已暂停，设备与 Docker 通道同时断开";
+    if (!this.enabled(kind)) return `Cagemate 未开启 ${NAMES[kind]}，请在设置 → 设备与 Docker 中打开`;
     return undefined;
   }
 

@@ -1,5 +1,5 @@
 // 把宿主统一管理的 MCP 服务写进虚拟机里四种工具各自的配置。不得引用 src/core。
-// 只改 cagee 写进去的条目（记在 ~/.cage/mcp-managed.json），用户自己加的保持原样；同名时以 cagee 为准。
+// 只改 Cagemate 写进去的条目（记在 ~/.cage/mcp-managed.json），用户自己加的保持原样；同名时以 Cagemate 为准。
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
@@ -301,7 +301,7 @@ export function syncMcp(payload: McpPayload, paths: SyncPaths = defaultPaths()):
 export function cursorApprovals(payload: McpPayload, cwd: string): string[] {
   const repo = new Set<string>();
   for (let dir = cwd; dir !== path.dirname(dir); dir = path.dirname(dir)) {
-    // 主目录下的 .cursor/mcp.json 就是 cagee 写的用户级配置。
+    // 主目录下的 .cursor/mcp.json 就是 Cagemate 写的用户级配置。
     if (dir === os.homedir()) continue;
     try {
       const data = JSON.parse(readText(path.join(dir, ".cursor", "mcp.json")) || "{}") as { mcpServers?: object };
@@ -313,7 +313,7 @@ export function cursorApprovals(payload: McpPayload, cwd: string): string[] {
   return payload.servers.filter((server) => server.targets.includes("cursor") && !repo.has(server.name)).map((server) => server.name);
 }
 
-/** Cursor 默认不启用用户没确认过的服务；只对 cagee 管理的这些执行启用。 */
+/** Cursor 默认不启用用户没确认过的服务；只对 Cagemate 管理的这些执行启用。 */
 export function enableCursorServers(binary: string, env: NodeJS.ProcessEnv): void {
   const payload = readPayload();
   if (!payload) return;
@@ -335,7 +335,7 @@ export function syncFromPayload(): string[] {
 if (require.main === module) {
   const failed = syncFromPayload();
   if (failed.length) {
-    process.stderr.write(`[cage] 这些配置文件解析不了，MCP 服务没有写入：${failed.join("、")}\n`);
+    process.stderr.write(`[cagemate] 这些配置文件解析不了，MCP 服务没有写入：${failed.join("、")}\n`);
     process.exitCode = 1;
   }
 }

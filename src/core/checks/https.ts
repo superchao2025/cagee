@@ -51,7 +51,7 @@ export async function fetchViaDialer(rawUrl: string, options: FetchOptions): Pro
           path: `${url.pathname}${url.search}`,
           headers: {
             Host: url.host,
-            "User-Agent": "cagee/0.1",
+            "User-Agent": "cagemate/0.1",
             Connection: "close",
             ...(options.body ? { "Content-Length": String(Buffer.byteLength(options.body)) } : {}),
             ...options.headers,

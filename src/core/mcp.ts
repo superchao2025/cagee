@@ -1,5 +1,5 @@
 // 统一管理的 MCP 服务：存储、校验、脱敏和下发给虚拟机的内容。
-// 单独存一份文档，不放进 Config，免得密钥随 /status 或 cage status --json 带出去。
+// 单独存一份文档，不放进 Config，免得密钥随 /status 或 cagemate status --json 带出去。
 // 公网远程服务由宿主代理，虚拟机只拿到本机地址和本地密钥。
 import { randomBytes } from "node:crypto";
 import net from "node:net";
@@ -341,14 +341,14 @@ export function mcpPayload(servers: readonly McpServer[], proxyKey: string): Mcp
 }
 
 export const MCP_USAGE = `用法：
-  cage-mcp list
-  cage-mcp add <名称> --url <地址> [--transport http|sse] [--auth none|bearer|apikey|basic|oauth]
+  cagemate-mcp list
+  cagemate-mcp add <名称> --url <地址> [--transport http|sse] [--auth none|bearer|apikey|basic|oauth]
                [--token <值>] [--header <请求头名称>] [--username <名>] [--password <值>] [--target claude,codex,cursor,grok]
-  cage-mcp add <名称> [--env KEY=值]... [--target ...] -- <命令> [参数...]
-  cage-mcp update <名称> [--url <地址>] [--transport http|sse|stdio] [--auth ...] [--token <值>] [--header <名>]
+  cagemate-mcp add <名称> [--env KEY=值]... [--target ...] -- <命令> [参数...]
+  cagemate-mcp update <名称> [--url <地址>] [--transport http|sse|stdio] [--auth ...] [--token <值>] [--header <名>]
                [--username <名>] [--password <值>] [--target ...] [--env KEY=值]... [-- <命令> [参数...]]
-  cage-mcp remove <名称>
-添加的服务处于“待启用”状态，需要用户在 cagee 设置的“MCP 服务”页启用；密钥可以留空，让用户在页面里填。
+  cagemate-mcp remove <名称>
+添加的服务处于“待启用”状态，需要用户在 Cagemate 设置的“MCP 服务”页启用；密钥可以留空，让用户在页面里填。
 OAuth 服务由用户在同一页点“登录”，不要在工具里自行授权。
 修改和删除立即生效。修改时未写出的字段和留空的密钥保持原值；地址换到别的站点时，原密钥清除，服务回到“待启用”。`;
 
@@ -464,7 +464,7 @@ export interface AgentResult {
 }
 
 /**
- * agent 在虚拟机里执行的 cage-mcp。可以新增待启用条目、修改已有服务并直接删除，
+ * agent 在虚拟机里执行的 cagemate-mcp。可以新增待启用条目、修改已有服务并直接删除，
  * 不能自行启用，也不能读到密钥。
  */
 export function agentCommand(servers: McpServer[], args: string[], project: string): AgentResult {
@@ -477,7 +477,7 @@ export function agentCommand(servers: McpServer[], args: string[], project: stri
     const input = trimFields(parseAdd(rest));
     validateMcp(input);
     if (servers.some((server) => sameName(server.name, input.name))) {
-      throw new Error(`已经有名为 ${input.name} 的服务，请用 cage-mcp update 修改`);
+      throw new Error(`已经有名为 ${input.name} 的服务，请用 cagemate-mcp update 修改`);
     }
     if (servers.filter((server) => server.state === "pending").length >= MAX_PENDING) {
       throw new Error(`待启用的服务已达 ${MAX_PENDING} 个，请用户先处理`);
@@ -488,7 +488,7 @@ export function agentCommand(servers: McpServer[], args: string[], project: stri
     const hint = missing.length ? `；还需填写：${missing.join("、")}` : login;
     return {
       servers: [...servers, server],
-      output: `已记录 ${server.name}，当前为待启用。请用户在 cagee 设置的“MCP 服务”页启用${hint}。启用后新开的会话即可使用。`,
+      output: `已记录 ${server.name}，当前为待启用。请用户在 Cagemate 设置的“MCP 服务”页启用${hint}。启用后新开的会话即可使用。`,
       log: `add ${server.name}`,
     };
   }
@@ -534,19 +534,19 @@ export function mcpInstallError(text: string): string {
   return /[\u0000-\u0008\u000b-\u001f\u007f]/.test(value) ? "说明不能包含控制字符" : "";
 }
 
-/** 发给内置 Agent 的安装指令。用户原文放在最后，按说明用 cage-mcp 添加。 */
+/** 发给内置 Agent 的安装指令。用户原文放在最后，按说明用 cagemate-mcp 添加。 */
 export function mcpInstallPrompt(text: string): string {
   const value = text.replace(/\r\n/g, "\n").replace(/\r/g, "\n").trim();
   return [
     "用户要添加 MCP 服务。请只根据下面的说明安装，不要做其他事情。",
     "",
     "规则：",
-    "- 必须用 cage-mcp add 安装，不要改各工具自己的配置文件。",
-    "- 可以先执行 cage-mcp list 查看已有服务。",
-    "- 远程服务：cage-mcp add <名称> --url <地址> [--transport http|sse] [--auth none|bearer|apikey|basic|oauth]",
-    "- 本地命令：cage-mcp add <名称> [--env 变量名]... -- <命令> [参数...]",
+    "- 必须用 cagemate-mcp add 安装，不要改各工具自己的配置文件。",
+    "- 可以先执行 cagemate-mcp list 查看已有服务。",
+    "- 远程服务：cagemate-mcp add <名称> --url <地址> [--transport http|sse] [--auth none|bearer|apikey|basic|oauth]",
+    "- 本地命令：cagemate-mcp add <名称> [--env 变量名]... -- <命令> [参数...]",
     "- 说明里写了密钥可以填进命令；没写就留空，让用户稍后在页面里填。",
-    "- 添加后处于“待启用”，请告诉用户到 cagee 设置的“MCP 服务”页启用。",
+    "- 添加后处于“待启用”，请告诉用户到 Cagemate 设置的“MCP 服务”页启用。",
     "- 说明不清楚或无法安装时，说明原因，不要猜测危险命令。",
     "",
     "用户提供的说明：",

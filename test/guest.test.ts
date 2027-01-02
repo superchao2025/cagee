@@ -165,13 +165,13 @@ describe("会话监督", () => {
     gate = new Promise<void>((resolve) => (release = resolve));
     terminals.rebind(id);
     exits[0]!(129);
-    await vi.waitFor(() => expect(output).toContain("[cage] 正在用新账号续接"));
+    await vi.waitFor(() => expect(output).toContain("[cagemate] 正在用新账号续接"));
     expect(terminals.list()[0]!.accountId).toBe("");
 
     release();
     await vi.waitFor(() => expect(exits).toHaveLength(2));
     expect(launched).toEqual(["old", "new"]);
-    expect(output.split("[cage] 正在用新账号续接")).toHaveLength(2);
+    expect(output.split("[cagemate] 正在用新账号续接")).toHaveLength(2);
   });
 
   it("Codex 启动时的瞬时失败会重试，正常退出不会", () => {
@@ -450,7 +450,7 @@ describe("账号目录", () => {
 
 describe("命令行", () => {
   it("提取 cage 自己的参数，其余透传", () => {
-    expect(takeOption(["--model", "x", "--cage-account", "work"], "--cage-account")).toEqual({ value: "work", rest: ["--model", "x"] });
+    expect(takeOption(["--model", "x", "--cagemate-account", "work"], "--cagemate-account")).toEqual({ value: "work", rest: ["--model", "x"] });
   });
 
   it("解析配置命令", () => {

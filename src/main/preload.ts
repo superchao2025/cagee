@@ -1,6 +1,6 @@
 import { contextBridge, ipcRenderer, webUtils } from "electron";
 
-contextBridge.exposeInMainWorld("cage", {
+contextBridge.exposeInMainWorld("cagemate", {
   api: (method: string, route: string, body?: unknown) => ipcRenderer.invoke("api", method, route, body),
   vncUrl: () => ipcRenderer.invoke("vnc-url"),
   pickDirectory: () => ipcRenderer.invoke("pick-directory"),
@@ -62,7 +62,10 @@ contextBridge.exposeInMainWorld("cage", {
     permission: (chainId: string, requestId: string, optionId: string) => ipcRenderer.invoke("chat-permission", chainId, requestId, optionId),
     setMode: (chainId: string, modeId: string) => ipcRenderer.invoke("chat-set-mode", chainId, modeId),
     setOption: (chainId: string, optionId: string, value: string) => ipcRenderer.invoke("chat-set-option", chainId, optionId, value),
+    unqueue: (chainId: string, id: string) => ipcRenderer.invoke("chat-unqueue", chainId, id),
+    resumeQueue: (chainId: string, id: string, target: unknown) => ipcRenderer.invoke("chat-resume-queue", chainId, id, target),
     release: (chainId: string) => ipcRenderer.invoke("chat-release", chainId),
+    convert: (sessionId?: string) => ipcRenderer.invoke("sessions-to-chat", sessionId),
     // 和 dropFile 一样，路径只从 File 对象取得；剪贴板内容没有路径时返回 null。
     attach: async (file: File) => {
       const hostPath = webUtils.getPathForFile(file);
@@ -70,6 +73,7 @@ contextBridge.exposeInMainWorld("cage", {
     },
     attachData: (name: string, data: ArrayBuffer) => ipcRenderer.invoke("chat-attach-data", name, data),
     attachClipboard: () => ipcRenderer.invoke("chat-attach-clipboard"),
+    filePreview: (chainId: string, fileId: string) => ipcRenderer.invoke("chat-file-preview", chainId, fileId),
     revealFile: (chainId: string, fileId: string) => ipcRenderer.invoke("chat-reveal-file", chainId, fileId),
     subscribe: (listener: (event: unknown) => void) => ipcRenderer.on("chat", (_event, payload) => listener(payload)),
   },

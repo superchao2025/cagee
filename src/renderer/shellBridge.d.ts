@@ -1,5 +1,5 @@
-// 底部命令行的预加载接口，与 globals.d.ts 里的 CageBridge 合并。
-interface CageBridge {
+// 底部命令行的预加载接口，与 globals.d.ts 里的 CagemateBridge 合并。
+interface CagemateBridge {
   shells: {
     list(): Promise<import("../main/shells").ShellInfo[]>;
     output(id: string): Promise<string>;

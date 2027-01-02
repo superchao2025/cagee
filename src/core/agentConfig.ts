@@ -1,4 +1,4 @@
-// 虚拟机里的 cage-config：只开放白名单内的配置，修改前由桌面端确认。
+// 虚拟机里的 cagemate-config：只开放白名单内的配置，修改前由桌面端确认。
 import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
@@ -35,42 +35,42 @@ import {
 export const CONFIRM_VALUE_MAX = 4000;
 
 export const CONFIG_USAGE = `用法：
-  cage-config show
-  cage-config show prompt <操作>
-  cage-config set quick <claude|codex|cursor> [模型]
-  cage-config set prompt <操作> <内容>
-  cage-config reset prompt <操作>
-  cage-config set context <内容>              会话通用说明，传 "" 清空
-  cage-config set switch <ask|off>            额度用完时弹框确认或不切换
-  cage-config set handoff <claude,codex,cursor>
-  cage-config k8s save <名称> [--stage 测试|预发|生产] [--kubeconfig <Mac 上的文件路径>]
-  cage-config k8s remove <名称>
-  cage-config group add <名称> [--in 分组]
-  cage-config group rename <分组> <新名称>
-  cage-config group remove <分组>
-  cage-config group move <项目目录> [分组]
-  cage-config alias <项目目录> [别名|--clear]
+  cagemate-config show
+  cagemate-config show prompt <操作>
+  cagemate-config set quick <claude|codex|cursor> [模型]
+  cagemate-config set prompt <操作> <内容>
+  cagemate-config reset prompt <操作>
+  cagemate-config set context <内容>              会话通用说明，传 "" 清空
+  cagemate-config set switch <ask|off>            额度用完时弹框确认或不切换
+  cagemate-config set handoff <claude,codex,cursor>
+  cagemate-config k8s save <名称> [--stage 测试|预发|生产] [--kubeconfig <Mac 上的文件路径>]
+  cagemate-config k8s remove <名称>
+  cagemate-config group add <名称> [--in 分组]
+  cagemate-config group rename <分组> <新名称>
+  cagemate-config group remove <分组>
+  cagemate-config group move <项目目录> [分组]
+  cagemate-config alias <项目目录> [别名|--clear]
 操作：${Object.keys(ACTION_TITLE).join("、")}`;
 
 /** 写进通用 Agent 工作目录的说明。 */
 export const GENERAL_AGENT_GUIDE = [
   "# 通用 Agent",
   "",
-  "这里是 cagee 的通用 Agent，工作目录不属于任何项目，用来处理 cagee 自身的配置和杂项任务。不要把这个目录当作项目来分析。",
+  "这里是 Cagemate 的通用 Agent，工作目录不属于任何项目，用来处理 Cagemate 自身的配置和杂项任务。不要把这个目录当作项目来分析。",
   "",
-  "## 修改 cagee 配置",
+  "## 修改 Cagemate 配置",
   "",
-  "用 cage-config 查看和修改配置，不要直接改虚拟机或各工具里的文件。",
+  "用 cagemate-config 查看和修改配置，不要直接改虚拟机或各工具里的文件。",
   "",
   "```",
   CONFIG_USAGE,
   "```",
   "",
-  "- 修改前先执行 cage-config show 查看当前值，只改用户要求的部分。",
-  "- 每次修改都要用户在 cagee 弹框里点“允许”。命令会一直等到用户选择，执行时把超时设到 10 分钟；命令超时或中断后改动不会生效。",
+  "- 修改前先执行 cagemate-config show 查看当前值，只改用户要求的部分。",
+  "- 每次修改都要用户在 Cagemate 弹框里点“允许”。命令会一直等到用户选择，执行时把超时设到 10 分钟；命令超时或中断后改动不会生效。",
   "- 一次只提交一个改动，等上一个命令返回后再执行下一个。",
   "- 用户拒绝后不要换个方式重试。",
-  "- MCP 服务用 cage-mcp 管理。网络出口、共享目录、增删项目、设备与 Docker、虚拟机资源和账号不能在这里改，请用户到 cagee 界面操作。",
+  "- MCP 服务用 cagemate-mcp 管理。网络出口、共享目录、增删项目、设备与 Docker、虚拟机资源和账号不能在这里改，请用户到 Cagemate 界面操作。",
 ].join("\n");
 
 export interface ConfigChange {
@@ -95,7 +95,7 @@ function actionOf(value: string | undefined): QuickAction {
 }
 
 function checkLength(text: string): string {
-  if (text.length > CONFIRM_VALUE_MAX) throw new Error(`内容超过 ${CONFIRM_VALUE_MAX} 个字符，确认框显示不全，请让用户到 cagee 设置页修改`);
+  if (text.length > CONFIRM_VALUE_MAX) throw new Error(`内容超过 ${CONFIRM_VALUE_MAX} 个字符，确认框显示不全，请让用户到 Cagemate 设置页修改`);
   return text;
 }
 
@@ -125,7 +125,7 @@ function summary(config: Config): string {
     ...(envs.length ? envs : ["  （无）"]),
     "项目与分组：",
     ...(projects.length ? projects : ["  （无）"]),
-    "提示词（cage-config show prompt <操作> 查看全文）：",
+    "提示词（cagemate-config show prompt <操作> 查看全文）：",
     ...prompts,
   ].join("\n");
 }
@@ -143,7 +143,7 @@ function setCommand(config: Config, [key, ...rest]: string[]): ConfigCommand {
   if (key === "prompt") {
     const action = actionOf(rest[0]);
     const text = rest.slice(1).join(" ").trim();
-    if (!text) throw new Error("请给出提示词内容；恢复默认用 cage-config reset prompt");
+    if (!text) throw new Error("请给出提示词内容；恢复默认用 cagemate-config reset prompt");
     const error = promptError(text);
     if (error) throw new Error(error);
     checkLength(text);

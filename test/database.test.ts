@@ -12,7 +12,7 @@ import { loadRegistry } from "../src/core/toolchain/registry";
 import { tempDir } from "./helpers";
 
 beforeEach(() => {
-  process.env.CAGEE_HOME = tempDir();
+  process.env.CAGEMATE_HOME = tempDir();
   ensureDirs();
 });
 

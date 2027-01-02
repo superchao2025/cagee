@@ -1,5 +1,5 @@
 // 左侧栏：浏览器、网络检查、账号与设置入口，通用 Agent 和项目树。会话在右侧工作区里管理。
-import { Box, GitBranch, Pencil, Play, Plus, Trash2 } from "lucide";
+import { Box, ChevronDown, Folder, FolderOpen, GitBranch, Pencil, Play, Plus, Trash2 } from "lucide";
 import { GENERAL_AGENT_DIR, GENERAL_AGENT_NAME } from "../core/quickActions";
 import {
   listProjectGroups,
@@ -11,7 +11,7 @@ import {
 } from "../core/projectGroups";
 import type { TerminalInfo } from "../main/terminals";
 import { chatStatus, scopeConversations } from "./chatView";
-import { $, h, icon, iconButton, keyed, menu, type IconName, type MenuItem } from "./dom";
+import { $, h, icon, keyed, menu, type IconName, type MenuItem } from "./dom";
 import { openGitDialog } from "./gitDialog";
 import { lucide, lucideButton } from "./lucideIcon";
 import { openRunMenu } from "./runMenu";
@@ -61,7 +61,6 @@ const isActive = (scope: string): boolean => state.view === "workspace" && curre
 interface ScopeStatus {
   warn: boolean;
   busy: boolean;
-  running: number;
 }
 
 function scopeStatus(scope: string): ScopeStatus {
@@ -70,7 +69,6 @@ function scopeStatus(scope: string): ScopeStatus {
   return {
     warn: terminals.some((item) => item.limit || item.limitWait) || chats.some((item) => item.waiting),
     busy: terminals.some((item) => item.busy) || chats.some((item) => item.busy),
-    running: terminals.filter((item) => item.running).length + chats.length,
   };
 }
 
@@ -78,7 +76,6 @@ function mergeStatus(list: ScopeStatus[]): ScopeStatus {
   return {
     warn: list.some((item) => item.warn),
     busy: list.some((item) => item.busy),
-    running: list.reduce((sum, item) => sum + item.running, 0),
   };
 }
 
@@ -88,9 +85,7 @@ function statusNode(status: ScopeStatus): HTMLElement {
     { class: "project-status" },
     status.warn
       ? h("span", { class: "dot warn", title: "待处理" })
-      : status.busy
-        ? h("span", { class: "spinner", title: "正在执行" })
-        : status.running > 0 && h("span", { class: "meta", textContent: String(status.running), title: "运行中的会话" }),
+      : status.busy && h("span", { class: "spinner", title: "正在执行" }),
   );
 }
 
@@ -158,7 +153,7 @@ function generalAgent(status: ScopeStatus): HTMLElement {
     "div",
     {
       class: isActive(GENERAL_AGENT_DIR) ? "row project general-head active" : "row project general-head",
-      title: "处理 cagee 配置等不属于项目的事情",
+      title: "处理 Cagemate 配置等不属于项目的事情",
       onclick: () => openProject(GENERAL_AGENT_DIR),
     },
     icon("cage"),
@@ -172,7 +167,7 @@ function generalAgent(status: ScopeStatus): HTMLElement {
   );
 }
 
-function project(dir: string, depth = 0): HTMLElement {
+function project(dir: string): HTMLElement {
   const label = projectDisplayName(currentTree(), dir);
   const head = h(
     "div",
@@ -193,12 +188,12 @@ function project(dir: string, depth = 0): HTMLElement {
       lucideButton(Trash2, "移除项目", () => removeProject(dir)),
     ),
   );
-  return h("div", { class: depth ? `project-group depth-${depth}` : "project-group" }, head);
+  return h("div", { class: "project-group" }, head);
 }
 
 function folderGroup(group: ProjectGroupNode, depth: number): HTMLElement {
   const open = !collapsedGroups.has(group.id);
-  const nested = group.children.flatMap((node) => (node.type === "project" ? [project(node.path, depth)] : [folderGroup(node, depth + 1)]));
+  const nested = open ? renderProjectTree(group.children, depth) : [];
   const paths = listProjectPaths(group.children);
   const head = h(
     "div",
@@ -213,15 +208,13 @@ function folderGroup(group: ProjectGroupNode, depth: number): HTMLElement {
       },
       oncontextmenu: (event: MouseEvent) => folderMenu(event, group, depth),
     },
-    h("span", { class: open ? "tree-twist open" : "tree-twist" }, icon("chevron")),
-    icon("folder"),
+    lucide(open ? FolderOpen : Folder),
     h("span", { class: "label", textContent: group.name }),
     !open && statusNode(mergeStatus(paths.map(scopeStatus))),
-    h("span", { class: "meta", textContent: String(paths.length) }),
     h(
       "span",
       { class: "actions" },
-      iconButton("plus", depth >= 2 ? "添加项目到此分组" : "添加项目或子分组", (event) => {
+      lucideButton(Plus, depth >= 2 ? "添加项目到此分组" : "添加项目或子分组", (event) => {
         const anchor = event.currentTarget as HTMLElement;
         if (depth >= 2) {
           void addProject(group.id);
@@ -232,14 +225,15 @@ function folderGroup(group: ProjectGroupNode, depth: number): HTMLElement {
           { label: "新建子分组", action: () => void createProjectGroup(group.id) },
         ]);
       }),
-      iconButton("trash", "解散分组", () => dissolveProjectGroup(group.id, group.name)),
+      lucideButton(Trash2, "解散分组", () => dissolveProjectGroup(group.id, group.name)),
     ),
+    h("span", { class: open ? "tree-twist open" : "tree-twist" }, lucide(ChevronDown)),
   );
-  return h("div", { class: `folder-block depth-${depth}` }, head, ...(open ? nested : []));
+  return h("div", { class: `folder-block depth-${depth}` }, head, nested.length > 0 && h("div", { class: "folder-children" }, ...nested));
 }
 
 function renderProjectTree(nodes: ProjectTreeNode[], depth = 0): HTMLElement[] {
-  return nodes.map((node) => (node.type === "project" ? project(node.path, depth) : folderGroup(node, depth + 1)));
+  return nodes.map((node) => (node.type === "project" ? project(node.path) : folderGroup(node, depth + 1)));
 }
 
 export function renderSidebar(): void {
@@ -272,8 +266,8 @@ export function renderSidebar(): void {
     () => [
       logins.length > 0 && h("div", { class: "section-label" }, "账号登录"),
       ...logins.map(loginRow),
-      h("div", { class: "section-label" }, "项目", iconButton("plus", "添加项目或分组", (event) => addProjectMenu(event.currentTarget as HTMLElement))),
-      ...renderProjectTree(currentTree()),
+      h("div", { class: "section-label projects-title" }, "项目", lucideButton(Plus, "添加项目或分组", (event) => addProjectMenu(event.currentTarget as HTMLElement))),
+      h("div", { class: "project-tree" }, ...renderProjectTree(currentTree())),
       !workspaces.length && h("button", { type: "button", class: "show-more", textContent: "添加项目目录", onclick: () => void addProject() }),
     ],
   );

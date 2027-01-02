@@ -145,7 +145,7 @@ export function parseSimctl(argv: string[], cwd: string): SimctlPlan {
       return { args: argv };
     }
     default:
-      return fail(`cagee 不允许 simctl ${command ?? ""}。可用：list、boot、shutdown、bootstatus、install、launch、terminate、openurl、io screenshot、listapps、appinfo、spawn log`);
+      return fail(`Cagemate 不允许 simctl ${command ?? ""}。可用：list、boot、shutdown、bootstatus、install、launch、terminate、openurl、io screenshot、listapps、appinfo、spawn log`);
   }
 }
 
@@ -206,7 +206,7 @@ async function stageApp(source: string, context: IosContext): Promise<string> {
         "允许虚拟机在 iOS 模拟器安装应用？",
         `应用：${path.basename(real)}\n标识：${await bundleId(copy)}\n来源：${real}\n\n模拟器里的应用以本机进程运行，可以读取你账户下的文件。只在确认来源可信时允许。内容不变时不会再次询问。`,
       );
-      if (!ok) fail("本机拒绝了安装（命令行守护进程没有确认框，请使用 cagee 应用）");
+      if (!ok) fail("本机拒绝了安装（命令行守护进程没有确认框，请使用 Cagemate 应用）");
       approve([digest]);
     }
     const target = path.join(paths.iosApps, digest, path.basename(real));
@@ -274,7 +274,7 @@ export function createIosProxy(context: IosContext, connections: Connections): h
       }
       let shot = "";
       if (plan.screenshot) {
-        temp = fs.mkdtempSync(path.join(os.tmpdir(), "cagee-shot-"));
+        temp = fs.mkdtempSync(path.join(os.tmpdir(), "cagemate-shot-"));
         shot = path.join(temp, "screenshot");
         args.push(shot);
       }

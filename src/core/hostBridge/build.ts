@@ -40,7 +40,7 @@ const ENV_TIMEOUT_MS = 15_000;
 const KILL_AFTER_MS = 5_000;
 /** 进程已退出但后台子进程仍占着输出管道时，静默这么久就结束。 */
 const DRAIN_MS = 1_000;
-const ENV_MARK = "__CAGEE_ENV__";
+const ENV_MARK = "__CAGEMATE_ENV__";
 
 export interface BuildContext {
   blocked(): string | undefined;
@@ -48,9 +48,9 @@ export interface BuildContext {
   log(message: string): void;
   /** 处理 mac env …：本机编译环境的查询、查找和安装。 */
   toolchain?(args: string[], note: Note): Promise<EnvReply>;
-  /** 处理 cage-mcp …：agent 安装、修改或删除 MCP 服务。 */
+  /** 处理 cagemate-mcp …：agent 安装、修改或删除 MCP 服务。 */
   mcp?(args: string[], cwd: string): string | Promise<string>;
-  /** 处理 cage-config …：查看和修改 cagee 配置。cancelled 表示命令已经断开。 */
+  /** 处理 cagemate-config …：查看和修改 Cagemate 配置。cancelled 表示命令已经断开。 */
   agentConfig?(args: string[], cwd: string, cancelled: () => boolean): Promise<string>;
   /** 这条连接不执行本机命令，本机构建开关变化时不要断开它。 */
   keepOpen?(): void;
@@ -138,7 +138,7 @@ export function planBuild(request: BuildRequest, shared: readonly string[], env:
     );
   }
   const file = which(request.tool, env.PATH ?? "");
-  if (!file) throw new Error(`本机没有找到 ${request.tool}。执行 mac env need ${request.tool}，由 cagee 查找或经用户确认后安装`);
+  if (!file) throw new Error(`本机没有找到 ${request.tool}。执行 mac env need ${request.tool}，由 Cagemate 查找或经用户确认后安装`);
   const filtered = request.tool === "adb" && !ADB_SERVER_COMMANDS.has(adbCommand(request.args) ?? "");
   return { file, args: request.args, cwd, env: filtered ? { ...env, ADB_SERVER_SOCKET: `localfilesystem:${paths.adbSocket}` } : env };
 }
@@ -269,7 +269,7 @@ export function handleBuild(socket: net.Socket, context: BuildContext): void {
   const finish = (code: number, message?: string) => {
     if (finished) return;
     finished = true;
-    if (message) send({ err: Buffer.from(`[cagee] ${message}\n`).toString("base64") });
+    if (message) send({ err: Buffer.from(`[Cagemate] ${message}\n`).toString("base64") });
     send({ exit: code });
     socket.end();
   };
@@ -282,7 +282,7 @@ export function handleBuild(socket: net.Socket, context: BuildContext): void {
     }, KILL_AFTER_MS).unref();
   };
 
-  /** 是 cage-config 请求；它没有子进程，收到信号就直接结束。 */
+  /** 是 cagemate-config 请求；它没有子进程，收到信号就直接结束。 */
   let configuring = false;
 
   const apply = (input: Input) => {

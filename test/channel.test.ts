@@ -73,7 +73,7 @@ describe("进程清理", () => {
 
 describe("修补版 vfkit", () => {
   beforeEach(() => {
-    process.env.CAGEE_HOME = tempDir();
+    process.env.CAGEMATE_HOME = tempDir();
     ensureDirs();
   });
 

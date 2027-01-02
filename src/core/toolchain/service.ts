@@ -212,7 +212,7 @@ export class EnvService {
 
     const job = this.start({ name, version, purpose });
     job.listeners.add(note);
-    note(`[cagee] 本机还没有登记 ${wanted}，由环境 agent 查找。超时或中断后重跑同一条命令即可接上。\n`);
+    note(`[Cagemate] 本机还没有登记 ${wanted}，由环境 agent 查找。超时或中断后重跑同一条命令即可接上。\n`);
     try {
       await job.done;
     } catch (err) {
@@ -253,7 +253,7 @@ export class EnvService {
   }
 
   private async run(job: Job): Promise<void> {
-    if (this.closed) throw new Error("cagee 正在退出");
+    if (this.closed) throw new Error("Cagemate 正在退出");
     const { target } = job;
     // 排队期间前一个任务可能已经找到。
     if (target && findReady(loadRegistry().tools, target.name, target.version)) return;
@@ -283,14 +283,14 @@ export class EnvService {
 
   private setMessage(job: Job, message: string): void {
     this.message = message;
-    for (const note of job.listeners) note(`[cagee] ${message}\n`);
+    for (const note of job.listeners) note(`[Cagemate] ${message}\n`);
     this.host.progress();
   }
 
   private ticketJob(ticket: string): Job {
     const job = this.active;
     if (!job || job.ticket !== ticket) {
-      throw new Error("这一步只给 cagee 启动的环境 agent 用，其他会话请执行 mac env need <名称>");
+      throw new Error("这一步只给 Cagemate 启动的环境 agent 用，其他会话请执行 mac env need <名称>");
     }
     return job;
   }
@@ -360,7 +360,7 @@ export class EnvService {
     const file = program.includes("/") ? expandHome(program) : which(program, env.PATH ?? "");
     if (!file) return fail(`本机没有 ${program}`);
     const line = command.map(shellWord).join(" ");
-    this.setMessage(job, `等待在 cagee 里确认安装：${line.slice(0, 160)}`);
+    this.setMessage(job, `等待在 Cagemate 里确认安装：${line.slice(0, 160)}`);
     const allowed = await this.host.confirm(
       `安装本机编译环境：${label(target)}`,
       [
@@ -376,7 +376,7 @@ export class EnvService {
       this.host.changed();
       return fail("用户拒绝了安装，不要换个方式重试。");
     }
-    if (this.closed) return fail("cagee 正在退出");
+    if (this.closed) return fail("Cagemate 正在退出");
 
     this.setMessage(job, `正在安装：${line.slice(0, 160)}`);
     this.host.log(`安装本机编译环境：${line}`);

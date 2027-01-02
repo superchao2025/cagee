@@ -16,7 +16,7 @@ let held: Promise<void> | undefined;
 let runState: Record<string, unknown>;
 
 beforeEach(async () => {
-  process.env.CAGEE_HOME = tempDir();
+  process.env.CAGEMATE_HOME = tempDir();
   ensureDirs();
   workspace = tempDir("ws-");
   saveConfig({ ...defaultConfig(), workspaces: [workspace] });

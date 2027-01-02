@@ -5,14 +5,14 @@ import { $, toast } from "./dom";
 import { renderHome, renderNetwork, renderSettings } from "./pages";
 import { renderSidebar } from "./sidebar";
 import { renderStatusBar } from "./statusBar";
-import { onChange, phaseName, refresh, show, state, type View } from "./store";
+import { onChange, phaseName, refresh, show, showAccounts, state, type View } from "./store";
 import { renderTerminals, syncLimitDialogs, writeTerminal } from "./terminalView";
 import { renderVm } from "./vmPage";
 import { closeActiveTab, handleWorkspaceKey, initWorkspace, renderWorkspace } from "./workspaceView";
 
 function title(): string {
   const titles: Record<View, string> = {
-    home: "cagee",
+    home: "Cagemate",
     workspace: "",
     login: "账号登录",
     browser: "浏览器",
@@ -64,7 +64,7 @@ onChange(render);
 
 const finishedLogins = new Set<string>();
 
-window.cage.terminals.subscribe((event) => {
+window.cagemate.terminals.subscribe((event) => {
   if (event.type === "data") {
     writeTerminal(event.id, event.data);
     return;
@@ -74,8 +74,8 @@ window.cage.terminals.subscribe((event) => {
   if (login && !finishedLogins.has(login.id)) {
     finishedLogins.add(login.id);
     toast(login.exitCode === 0 ? "登录完成" : "登录未完成");
-    window.cage.terminals.close(login.id);
-    if (state.view === "login") show("settings", { settingsTab: login.agent, terminalId: "", split: false });
+    window.cagemate.terminals.close(login.id);
+    if (state.view === "login") showAccounts(login.agent, { terminalId: "", split: false });
     void refresh();
     return;
   }
@@ -84,7 +84,7 @@ window.cage.terminals.subscribe((event) => {
   void refresh();
 });
 
-window.cage.onNavigate((view) => show(view as View));
+window.cagemate.onNavigate((view) => show(view as View));
 window.addEventListener(
   "keydown",
   (event) => {
@@ -93,14 +93,14 @@ window.addEventListener(
   true,
 );
 // Cmd+W 由主进程转来：先关当前标签，没有标签可关才关窗口。
-window.cage.onCloseTab(() => {
+window.cagemate.onCloseTab(() => {
   if (state.view !== "workspace" || !closeActiveTab()) window.close();
 });
 initWorkspace();
 
 const initial = new URLSearchParams(location.search).get("view");
 if (initial) state.view = initial as View;
-void window.cage.terminals.list().then((terminals) => {
+void window.cagemate.terminals.list().then((terminals) => {
   state.terminals = terminals;
   render();
 });

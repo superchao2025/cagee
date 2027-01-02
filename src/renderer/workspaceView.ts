@@ -14,7 +14,6 @@ import {
   Sparkles,
   X,
   Zap,
-  Trash2,
   type IconNode,
 } from "lucide";
 import type { Agent } from "../core/gateway/agents";
@@ -39,7 +38,7 @@ import { $, h, keyed, menu, type MenuItem } from "./dom";
 import { discardFile, handleEditorKey, isDirty, onDirtyChange, renameDrafts, renderFileEditor, discardUnder } from "./fileEditor";
 import { renderFileTree } from "./fileTree";
 import { closeHistory, hiddenTerminals, historyAttention, historyMode, renderHistory, toggleHistory, type HistoryMode } from "./historyPanel";
-import { lucide, lucideButton } from "./lucideIcon";
+import { lucide, lucideButton, WheelieBin } from "./lucideIcon";
 import {
   ago,
   isBuiltin,
@@ -53,10 +52,10 @@ import {
 import { fitShells, initShellPanel, renderShellPanel, toggleShellPanel } from "./shellPanel";
 import {
   act,
-  agentInstalled,
   changed,
   closeTerminal,
   openSession,
+  terminalKinds,
   post,
   reconnectSession,
   sessionKinds,
@@ -236,7 +235,7 @@ function tabMenu(event: MouseEvent, scope: string, view: TabView, visible: strin
   if (info) {
     items.push({ label: "重命名", action: () => startRename(view), disabled: !info.sessionId });
     if (info.sessionId) items.push(...sessionItems({ id: info.sessionId, agent: info.agent, cli: info.cli, cwd: info.cwd }, info));
-    if (info.running) items.push({ label: "停止", action: () => window.cage.terminals.stop(info.id) });
+    if (info.running) items.push({ label: "停止", action: () => window.cagemate.terminals.stop(info.id) });
     items.push(
       { label: "会话信息", action: () => showSessionInfo(info) },
       { label: "收起标签", action: () => requestClose(scope, view.id) },
@@ -256,9 +255,9 @@ function tabMenu(event: MouseEvent, scope: string, view: TabView, visible: strin
     items.push(
       { label: "关闭", action: () => requestClose(scope, view.id) },
       closeOthers,
-      { label: "复制路径", action: () => void window.cage.files.copyText(vmPathOf(path)) },
+      { label: "复制路径", action: () => void window.cagemate.files.copyText(vmPathOf(path)) },
     );
-    if (!isVmPath(path)) items.push({ label: "在访达中显示", action: () => void window.cage.files.reveal(path) });
+    if (!isVmPath(path)) items.push({ label: "在访达中显示", action: () => void window.cagemate.files.reveal(path) });
   }
   items.push({
     label: state.split ? "收起浏览器" : "并排浏览器",
@@ -368,22 +367,19 @@ function listButton(scope: string, mode: HistoryMode, glyph: IconNode, title: st
 function renderActions(scope: string, visible: string[], active: string): void {
   const attention = historyAttention(scope, "history");
   const builtinAttention = historyAttention(scope, "builtin");
-  keyed($("ws-actions"), [scope, visible, active, attention, builtinAttention, historyMode(), workspace.shellOpen, workspace.treeOpen], () => {
+  keyed($("ws-actions"), [scope, visible, active, attention, builtinAttention, historyMode(), workspace.shellOpen], () => {
     const list = lucideButton(List, "全部标签", () => listMenu(list, scope, tabViews(scope, visible), active));
     const plus = lucideButton(Plus, "新建会话", () => newSessionMenu(plus, scope));
     const shell = lucideButton(PanelBottom, "命令行（Cmd+J）", () => toggleShellPanel(scope));
     shell.classList.toggle("active", workspace.shellOpen);
-    const tree = lucideButton(PanelRight, "文件列表（Cmd+Option+B）", () => toggleTree());
-    tree.classList.toggle("active", workspace.treeOpen);
     return [
       plus,
       listButton(scope, "history", History, "历史会话", attention),
       listButton(scope, "builtin", Bot, "内置任务", builtinAttention),
-      listButton(scope, "trash", Trash2, "回收站", false),
+      listButton(scope, "trash", WheelieBin, "回收站", false),
       list,
       h("span", { class: "ws-divider" }),
       shell,
-      tree,
     ];
   });
 }
@@ -392,6 +388,18 @@ function toggleTree(): void {
   workspace.treeOpen = !workspace.treeOpen;
   persistWorkspace();
   changed();
+}
+
+const treeToggle = lucideButton(PanelRight, "文件列表（Cmd+Option+B）", () => toggleTree());
+
+/** 文件列表开关只有一个，始终在工作区最右端：展开时在文件列表头部，收起时在标签栏末尾。 */
+function placeTreeToggle(): void {
+  const shown = !$("ws-side").hidden;
+  const host = shown ? $("files-side-head").querySelector(".ws-head-actions") : $("ws-actions");
+  const title = `${shown ? "收起" : "展开"}文件列表（Cmd+Option+B）`;
+  treeToggle.title = title;
+  treeToggle.setAttribute("aria-label", title);
+  if (host && host.lastElementChild !== treeToggle) host.append(treeToggle);
 }
 
 function renderResume(info: TerminalInfo | undefined): void {
@@ -432,7 +440,7 @@ function renderEmpty(scope: string, empty: boolean): void {
   node.hidden = !empty;
   if (!empty) return;
   const accounts = sessionKinds();
-  const kinds = accounts.filter(({ agent }) => agentInstalled(agent));
+  const kinds = terminalKinds();
   const hidden = hiddenTerminals(scope);
   const saved = [
     ...pendingSessions(scope).map((session) => ({
@@ -492,7 +500,6 @@ const treeHandlers = {
     removeFiles(path);
     changed();
   },
-  collapse: () => toggleTree(),
 };
 
 function applySizes(): void {
@@ -505,6 +512,7 @@ function applySizes(): void {
   content.style.setProperty("--ws-shell", workspace.shellOpen ? `${shellHeight}px` : "0px");
   $("ws-side").hidden = !showTree;
   $("ws-tree-resizer").hidden = !showTree;
+  placeTreeToggle();
   $("ws-shell").hidden = !workspace.shellOpen;
   $("ws-shell-resizer").hidden = !workspace.shellOpen;
 }
@@ -539,6 +547,8 @@ export function renderWorkspace(visible: boolean): void {
   renderBottomButton();
   renderFileEditor(file);
   renderFileTree(scope, file, treeHandlers);
+  // 上面两处重绘会把开关换下来。
+  placeTreeToggle();
   renderShellPanel(scope);
   renderHistory(scope);
   persistWorkspace();

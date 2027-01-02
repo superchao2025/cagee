@@ -52,7 +52,7 @@ const entry = (patch: Partial<ToolEntry>): ToolEntry => ({
 });
 
 beforeAll(() => {
-  process.env.CAGEE_HOME = path.join(root, "cagee");
+  process.env.CAGEMATE_HOME = path.join(root, "Cagemate");
   fs.mkdirSync(paths.tmp, { recursive: true });
 });
 

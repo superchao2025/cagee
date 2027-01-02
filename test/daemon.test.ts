@@ -15,7 +15,7 @@ import { EXIT_IP, FakeVm, location, tempDir } from "./helpers";
 let workspace: string;
 
 beforeEach(() => {
-  process.env.CAGEE_HOME = tempDir();
+  process.env.CAGEMATE_HOME = tempDir();
   ensureDirs();
   workspace = tempDir("ws-");
   saveConfig({ ...defaultConfig(), workspaces: [workspace] });
@@ -591,24 +591,22 @@ describe("依赖目录", () => {
     expect(daemon.status().vm.appliedSwapGiB).toBe(daemon.status().config.vm.swapGiB);
   });
 
-  it("共享根目录下新增项目不需要重启，根目录外新增或移除根目录需要重启", async () => {
+  it("已有项目下新增子项目不需要重启，新增其他项目后自动重启", async () => {
     const daemon = createDaemon();
     const root = tempDir("root-");
-    await daemon.updateConfig({ shareRoots: [root] });
+    await daemon.updateConfig({ workspaces: [...daemon.status().config.workspaces, root] });
     await daemon.up();
     expect(daemon.status().vm.needsRestart).toBe(false);
-    expect(daemon.status().vm.workspaces).toEqual(outermostDirs([root, workspace]));
+    expect(daemon.status().vm.workspaces).toEqual(outermostDirs([workspace, root]));
 
     const inside = fs.mkdtempSync(path.join(root, "proj-"));
     await daemon.updateConfig({ workspaces: [...daemon.status().config.workspaces, inside] });
     expect(daemon.status().vm.needsRestart).toBe(false);
     expect(daemon.status().config.workspaces).toContain(fs.realpathSync(inside));
+    expect(daemon.status().vm.workspaces).toEqual(outermostDirs([workspace, root]));
 
     const outside = tempDir("out-");
     await daemon.updateConfig({ workspaces: [...daemon.status().config.workspaces, outside] });
-    expect(daemon.status().vm.needsRestart).toBe(false);
-
-    await daemon.updateConfig({ shareRoots: [] });
     expect(daemon.status().vm.needsRestart).toBe(false);
   });
 

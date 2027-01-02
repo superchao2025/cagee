@@ -52,7 +52,9 @@ import { hostEnv, resetHostEnv } from "./hostBridge/build";
 import { listenGateway } from "./gateway/socks";
 import { createDialer, gatewayDialer, type Dialer } from "./gateway/upstream";
 import { gitIdentityEnv } from "./gitIdentity";
-import { deleteChatItems, loadChatItems, saveChatItems, type ChatEntry } from "./chats";
+import type { ChatContext } from "./chatContext";
+import { deleteChatItems, loadChatItems, saveChatItems, type ChatEntry, type ChatOrigin } from "./chats";
+import { convertible, exportScript, importTranscript, mergeChain, resumesNatively, type ChainMember, type ConvertResult, type Transcript } from "./chatImport";
 import { SESSION_ID } from "../guest/purge";
 import { KeyedLock } from "./keyedLock";
 import { formatLogTime } from "./logTime";
@@ -259,6 +261,7 @@ export interface ChatStart {
   nativeId?: string;
   /** 原生会话已经包含到历史里的第几条；之后的内容要交接给它。 */
   seenSeq: number;
+  context?: ChatContext;
   /** 项目目录之外需要读取的目录。 */
   additionalDirectories: string[];
 }
@@ -388,7 +391,7 @@ export class Daemon extends EventEmitter {
   private readonly toolchain: EnvService;
   /** 首次自动扫描本机环境只尝试一次，失败后由用户手动重扫。 */
   private scanTried = false;
-  /** cage-config 的改动正在等用户确认。 */
+  /** cagemate-config 的改动正在等用户确认。 */
   private configPending = false;
   /** 附加组件（adb、docker）的安装状态。 */
   private extras: Partial<Record<Extra, ComponentInstall>> = {};
@@ -621,7 +624,7 @@ export class Daemon extends EventEmitter {
     const account = this.envAccount();
     const args = envAgentArgs(account.agent, prompt, this.config.envModel);
     // 安装要等用户确认和下载，放宽 Claude 的命令超时。
-    const env = "export CAGEE_ENV_AGENT=1 BASH_DEFAULT_TIMEOUT_MS=2700000 BASH_MAX_TIMEOUT_MS=2700000";
+    const env = "export CAGEMATE_ENV_AGENT=1 BASH_DEFAULT_TIMEOUT_MS=2700000 BASH_MAX_TIMEOUT_MS=2700000";
     const run = this.remote("/home/cage", account.agent, account, ["--args", Buffer.from(JSON.stringify(args)).toString("base64")]);
     await this.exec(`${env}; ${run}`, { timeoutMs: ENV_AGENT_TIMEOUT_MS, fresh: true });
   }
@@ -649,7 +652,7 @@ export class Daemon extends EventEmitter {
 
   /** 虚拟机可写的目录，里面的程序不登记为本机环境。 */
   private writableShares(): string[] {
-    const shares = [...this.config.workspaces, ...(this.config.shareRoots ?? []), paths.tmp];
+    const shares = [...this.config.workspaces, paths.tmp];
     return shares.flatMap((dir) => (fs.existsSync(dir) ? [fs.realpathSync(dir)] : []));
   }
 
@@ -1241,7 +1244,7 @@ export class Daemon extends EventEmitter {
     this.stopNativeSync();
     this.toolchain.close();
     await this.syncCodexNativeIds();
-    this.gate.close("cagee 退出");
+    this.gate.close("Cagemate 退出");
     this.phase = "stopped";
     this.stopWatching?.();
     if (this.channelTimer) clearInterval(this.channelTimer);
@@ -1273,7 +1276,7 @@ export class Daemon extends EventEmitter {
     if (!this.vm.running) return false;
     // 已删除的共享目录按原路径比较，不让状态查询因此报错。
     const resolve = (dirs: string[]) => dirs.map((dir) => (fs.existsSync(dir) ? fs.realpathSync(dir) : dir));
-    const wantedShares = [...(this.config.shareRoots ?? []), ...this.config.workspaces];
+    const wantedShares = this.config.workspaces;
     const existingShares = wantedShares.flatMap((dir) => (fs.existsSync(dir) ? [fs.realpathSync(dir)] : []));
     const listedShares = new Set(resolve(wantedShares));
     const mountedShares = this.vm.mountedWorkspaces;
@@ -1315,7 +1318,6 @@ export class Daemon extends EventEmitter {
         quickPrompts: Object.fromEntries(Object.entries({ ...before.quickPrompts, ...patch.quickPrompts }).filter(([, text]) => text !== "")),
       };
       next.workspaces = resolveShareList(next.workspaces, before.workspaces, checkWorkspace);
-      next.shareRoots = resolveShareList(next.shareRoots ?? [], before.shareRoots ?? [], checkWorkspace);
       next.dependencies = resolveShareList(next.dependencies ?? [], before.dependencies ?? [], checkDependency);
       next.projectTree = normalizeProjectTree(next.projectTree, next.workspaces);
       if (patch.quickTasks && next.quickTasks.agent !== before.quickTasks.agent && isAgent(next.quickTasks.agent) && !this.loggedInAccount(next.quickTasks.agent)) {
@@ -1334,7 +1336,7 @@ export class Daemon extends EventEmitter {
     }
     if (before.forwardPorts !== next.forwardPorts) void this.syncPortForward();
     const context = (config: Config) =>
-      JSON.stringify([config.workspaces, config.shareRoots, config.dependencies, config.sessionContext, config.forwardPorts]);
+      JSON.stringify([config.workspaces, config.dependencies, config.sessionContext, config.forwardPorts]);
     if (JSON.stringify(before.hostBridge) !== JSON.stringify(next.hostBridge)) {
       // 需要重启时启动流程会重新写入虚拟机，这里只更新本机通道。
       if (this.needsRestart()) void this.bridge?.refresh();
@@ -1412,7 +1414,7 @@ export class Daemon extends EventEmitter {
     return this.changeMcp((servers) => dismissRemove(servers, name));
   }
 
-  /** 虚拟机里的 cage-mcp。新增仍是待启用；修改和删除立即写回各工具配置。 */
+  /** 虚拟机里的 cagemate-mcp。新增仍是待启用；修改和删除立即写回各工具配置。 */
   async agentMcp(args: string[], cwd: string): Promise<string> {
     const runtime = this.needsMcpRuntime();
     let reply: AgentResult | undefined;
@@ -1429,7 +1431,7 @@ export class Daemon extends EventEmitter {
     return reply!.output;
   }
 
-  /** 虚拟机里的 cage-config。修改要在桌面端确认；cancelled 表示命令已经断开。 */
+  /** 虚拟机里的 cagemate-config。修改要在桌面端确认；cancelled 表示命令已经断开。 */
   async agentConfig(args: string[], cwd: string, cancelled: () => boolean): Promise<string> {
     const command = configCommand(this.config, args, cwd);
     if ("output" in command) return command.output;
@@ -1502,7 +1504,7 @@ export class Daemon extends EventEmitter {
     if (!isAgent(agent)) throw new Error("只支持 claude、cursor 或 codex");
     this.gate.expireIfNeeded();
     if (this.gate.mode !== "open") throw new Error(`网络未放行，拒绝启动：${this.message}`);
-    if (this.installed[agent] === false) throw new Error(`虚拟机内尚未安装 ${agent}，请运行 cage up`);
+    if (this.installed[agent] === false) throw new Error(`虚拟机内尚未安装 ${agent}，请运行 cagemate up`);
     if (this.agentBlocked(agent)) {
       throw new Error(`${AGENT_LABEL[agent]} 当前受限：${this.targets?.[agent]?.detail ?? "目标域名尚未检查"}`);
     }
@@ -1651,6 +1653,7 @@ export class Daemon extends EventEmitter {
   private stillWanted(before: SessionRecord): SessionRecord {
     const latest = this.sessions.get(before.id);
     if (!latest || this.purging.has(before.id)) throw new Error("找不到这个会话");
+    if (latest.ui === "chat") throw new Error("对话页的会话请在对话页继续");
     if ((before.open && !latest.open) || (!before.stopped && latest.stopped)) throw new Error("会话已停止或删除");
     return latest;
   }
@@ -1744,7 +1747,7 @@ export class Daemon extends EventEmitter {
     if (cwd === GENERAL_AGENT_DIR) return cwd;
     const real = fs.realpathSync(cwd);
     if (!workspaceFor(real, this.vm.mountedWorkspaces)) {
-      throw new Error(`当前目录未共享给虚拟机。请先执行：cage workspace add ${quote(real)}`);
+      throw new Error(`当前目录未共享给虚拟机。请先执行：cagemate workspace add ${quote(real)}`);
     }
     return real;
   }
@@ -1885,7 +1888,7 @@ export class Daemon extends EventEmitter {
       throw new Error(
         request.cli === "grok"
           ? "没有 Cursor 账号，请先添加账号后再启动 Grok"
-          : `没有已登录的 ${request.agent} 账号，请先执行 cage login ${request.agent}`,
+          : `没有已登录的 ${request.agent} 账号，请先执行 cagemate login ${request.agent}`,
       );
     }
     if (request.cli !== "grok" && !account.loggedIn) {
@@ -2145,23 +2148,36 @@ export class Daemon extends EventEmitter {
     // 对话页会话在虚拟机里用的是 ACP 返回的 ID，清理和回报都按这个 ID。
     const guestId = (item: SessionRecord) =>
       item.ui === "chat" && item.nativeId && SESSION_ID.test(item.nativeId) ? item.nativeId : item.id;
+    // 由终端会话转来、之后又换了原生会话的，原会话也要清理。
+    const leftover = (item: SessionRecord) => (item.terminalId && item.terminalId !== guestId(item) ? item.terminalId : undefined);
     const recordIds = new Map(targets.map((item) => [guestId(item), item.id]));
+    const leftovers = new Set<string>();
     const payload = {
-      sessions: targets.map((item) => ({
-        id: guestId(item),
-        agent: item.agent,
-        cli: item.cli,
-        nativeId: item.nativeId,
-        chainId: item.chainId,
-        lastRunId: item.lastRunId,
-        accountId: item.accountId,
-      })),
-      keep: keep.map((item) => ({
-        id: guestId(item),
-        agent: item.agent,
-        nativeId: item.nativeId,
-        chainId: item.chainId,
-      })),
+      sessions: targets.flatMap((item) => {
+        const target = {
+          id: guestId(item),
+          agent: item.agent,
+          cli: item.cli,
+          nativeId: item.nativeId,
+          chainId: item.chainId,
+          lastRunId: item.lastRunId,
+          accountId: item.accountId,
+        };
+        const old = leftover(item);
+        if (!old || recordIds.has(old)) return [target];
+        leftovers.add(old);
+        return [{ ...target, id: old, nativeId: old }, target];
+      }),
+      keep: keep.flatMap((item) => {
+        const kept = {
+          id: guestId(item),
+          agent: item.agent,
+          nativeId: item.nativeId,
+          chainId: item.chainId,
+        };
+        const old = leftover(item);
+        return old ? [kept, { ...kept, id: old, nativeId: old }] : [kept];
+      }),
     };
     let raw: string;
     try {
@@ -2186,6 +2202,10 @@ export class Daemon extends EventEmitter {
     const warnings: string[] = [];
     const failed: string[] = [];
     for (const item of result.results ?? []) {
+      if (leftovers.has(item.id)) {
+        if (!item.ok) warnings.push(item.error || "原终端会话的记录没有删掉");
+        continue;
+      }
       if (item.ok) {
         const id = recordIds.get(item.id) ?? item.id;
         this.sessions.remove(id);
@@ -2211,6 +2231,126 @@ export class Daemon extends EventEmitter {
     if (!record || !record.open) return;
     this.sessions.update(id, { stopped: true, limitWait: undefined });
     this.emit("status");
+  }
+
+  /**
+   * 把终端会话转成对话页的会话。不传 id 时转换全部进行中的会话；传 id 时只转这一个并恢复为进行中。
+   * 同一条接力链上的会话合成一个对话。读取失败的保持原样。调用前应先停掉对应的终端。
+   */
+  async convertToChat(id?: string): Promise<ConvertResult> {
+    if (!this.vm.running) throw new Error("虚拟机未运行，无法读取会话记录");
+    return this.locks.run(["convert-to-chat"], async () => {
+      const result: ConvertResult = { converted: [], failed: [] };
+      let targets: SessionRecord[];
+      if (id) {
+        const record = this.sessions.get(id);
+        if (!record) throw new Error("找不到这个会话");
+        if (record.ui === "chat") {
+          this.setChatOpen(record.chainId || record.id, true);
+          return { converted: [{ id, chainId: record.chainId || record.id, cwd: record.cwd }], failed: [] };
+        }
+        if (!convertible(record)) throw new Error("内置任务的会话只能在终端里继续");
+        targets = [record];
+      } else targets = this.sessions.list().filter((item) => item.open && convertible(item));
+
+      const groups: SessionRecord[][] = [];
+      const kind = (item: SessionRecord) => `${item.agent}:${item.cli ?? ""}`;
+      for (const record of targets) {
+        if (this.cliSessions.has(record.id) || record.limitWait?.owner === "cli") {
+          result.failed.push({ id: record.id, title: record.title, error: "正在命令行里使用" });
+          continue;
+        }
+        const group = groups.find(
+          (items) => (items[0]!.chainId || items[0]!.id) === (record.chainId || record.id) && items[0]!.cwd === record.cwd && !items.some((item) => kind(item) === kind(record)),
+        );
+        if (group) group.push(record);
+        else groups.push([record]);
+      }
+      for (const group of groups) {
+        try {
+          result.converted.push(...(await this.locks.run(group.map((item) => item.id), () => this.convertGroup(group, !!id))));
+        } catch (err) {
+          const error = (err as Error).message.replace(/^虚拟机命令失败（\d+）：/, "");
+          this.log(`转换会话失败：${error}`);
+          result.failed.push(...group.map((item) => ({ id: item.id, title: item.title, error })));
+        }
+      }
+      return result;
+    });
+  }
+
+  private async readTranscript(record: SessionRecord): Promise<ChainMember> {
+    const origin: ChatOrigin = record.agent === "cursor" ? { agent: "cursor", cli: record.cli === "grok" ? "grok" : "cursor" } : { agent: record.agent };
+    let source: string | undefined = record.id;
+    if (record.agent === "codex") {
+      source = await this.ensureCodexNative(record);
+      // ensureCodexNative 会吞掉读取错误，这里再确认一次确实没有记录。
+      if (!source) await this.listCodexThreads();
+    }
+    let transcript: Transcript = { missing: true, entries: [] };
+    if (source) {
+      if (!SESSION_ID.test(source)) throw new Error("会话 ID 无效");
+      const account = /^[A-Za-z0-9_-]+$/.test(record.accountId) ? record.accountId : "";
+      const raw = await this.exec(`${LIB}/node - cage-export`, { input: exportScript(LIB, origin.cli ?? origin.agent, source, account), timeoutMs: 90_000 });
+      try {
+        transcript = JSON.parse(raw) as Transcript;
+      } catch {
+        throw new Error("虚拟机返回的会话记录无效");
+      }
+    }
+    const imported = importTranscript(transcript, origin, record.id, record.createdAt);
+    return { record, origin, imported, source: transcript.missing ? undefined : source };
+  }
+
+  private async convertGroup(group: SessionRecord[], restore: boolean): Promise<ConvertResult["converted"]> {
+    const members: ChainMember[] = [];
+    for (const item of group) {
+      const record = this.sessions.get(item.id);
+      if (!record || !convertible(record) || (!restore && !record.open)) continue;
+      if (this.purging.has(record.id)) throw new Error("会话正在删除");
+      members.push(await this.readTranscript(record));
+    }
+    const live = members.flatMap((member) => {
+      const record = this.sessions.get(member.record.id);
+      return record && convertible(record) && (restore || record.open) ? [{ ...member, record }] : [];
+    });
+    if (!live.length) return [];
+    live.sort((a, b) => b.record.updatedAt - a.record.updatedAt);
+    const latest = live[0]!.record;
+    const taken = (chain: string) => this.chatRecords(chain).length > 0 || loadChatItems(chain).length > 0;
+    const chainId = [latest.chainId || latest.id, latest.id].find((chain) => !taken(chain)) ?? randomUUID();
+    const { items, seen } = mergeChain(live);
+    const named = live.find((member) => member.record.titleLocked && member.record.title) ?? live.find((member) => member.record.title);
+    const title = named?.record.title || live.find((member) => member.imported.title)?.imported.title || "";
+    transaction(() => {
+      saveChatItems(chainId, items.map((item, seq) => ({ seq, item })));
+      for (const { record, origin, source } of live) {
+        const native = source && resumesNatively(origin) ? source : undefined;
+        this.sessions.update(
+          record.id,
+          {
+            cli: origin.cli,
+            ui: "chat",
+            open: true,
+            chainId,
+            title,
+            titleLocked: named?.record.titleLocked || undefined,
+            nativeId: native,
+            terminalId: source,
+            seenSeq: native ? (seen.get(record.id) ?? 0) : 0,
+            peerId: undefined,
+            handoffBytes: undefined,
+            receivedHandoff: undefined,
+            handoffFromId: undefined,
+            limitWait: undefined,
+            stopped: undefined,
+          },
+          record.updatedAt,
+        );
+      }
+    });
+    this.emit("status");
+    return live.map(({ record }) => ({ id: record.id, chainId, cwd: record.cwd }));
   }
 
   async startChat(request: ChatStartRequest): Promise<ChatStart> {
@@ -2265,6 +2405,7 @@ export class Daemon extends EventEmitter {
       remoteCommand: this.remote(cwd, agent, account, extra),
       nativeId: existing?.nativeId,
       seenSeq: existing?.seenSeq ?? 0,
+      context: existing?.context,
       additionalDirectories: this.vm.mountedDependencies,
     };
   }
@@ -2297,12 +2438,13 @@ export class Daemon extends EventEmitter {
   }
 
   /** ACP 会话建好、每轮结束时记下状态。title 是自动标题，用户改过名称后忽略。 */
-  updateChatSession(id: string, patch: { nativeId?: string; seenSeq?: number; title?: string }): void {
+  updateChatSession(id: string, patch: { nativeId?: string; seenSeq?: number; title?: string; context?: ChatContext }): void {
     const record = this.sessions.get(id);
     if (!record || record.ui !== "chat") throw new Error("找不到这个对话");
     this.sessions.update(id, {
       ...(patch.nativeId !== undefined ? { nativeId: patch.nativeId } : {}),
       ...(patch.seenSeq !== undefined ? { seenSeq: patch.seenSeq } : {}),
+      ...(patch.context ? { context: patch.context } : {}),
     });
     const title = patch.title?.trim().slice(0, 80);
     if (title) {

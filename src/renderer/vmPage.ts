@@ -426,7 +426,7 @@ async function killProc(proc: VmProcess, force: boolean): Promise<void> {
   ].join("");
   if (!confirm(`${verb}进程 ${proc.name}（PID ${proc.pid}）？${extra}`)) return;
   try {
-    await window.cage.api("POST", "/vm/kill", { pid: proc.pid, startTime: proc.startTime, force });
+    await window.cagemate.api("POST", "/vm/kill", { pid: proc.pid, startTime: proc.startTime, force });
     toast(`已${verb} ${proc.name}`);
     ui.expanded.delete(proc.pid);
     ui.openTrees.delete(proc.pid);
@@ -453,7 +453,7 @@ function procMenu(event: MouseEvent, proc: VmProcess): void {
   menu(
     event.currentTarget as HTMLElement,
     [
-      { label: "复制命令", action: () => void window.cage.files.copyText(proc.command).then(() => toast("已复制命令"), (err: Error) => toast(err.message)) },
+      { label: "复制命令", action: () => void window.cagemate.files.copyText(proc.command).then(() => toast("已复制命令"), (err: Error) => toast(err.message)) },
       ...(proc.sessionId ? [{ label: "打开会话", action: () => openProcSession(proc) }] : []),
       { label: "结束进程", action: () => void killProc(proc, false), disabled: !!blocked, title: blocked },
       { label: "强制结束", action: () => void killProc(proc, true), disabled: !!blocked, title: blocked },
@@ -481,7 +481,7 @@ function detailRow(proc: VmProcess): HTMLElement {
         type: "button",
         textContent: "复制命令",
         onclick: () =>
-          void window.cage.files.copyText(proc.command).then(
+          void window.cagemate.files.copyText(proc.command).then(
             () => toast("已复制命令"),
             (err: Error) => toast(err.message),
           ),
@@ -740,7 +740,7 @@ async function tick(): Promise<void> {
   inflight = true;
   ui.loading = true;
   try {
-    const stats = await window.cage.api<HostVmStats>("GET", "/vm/stats");
+    const stats = await window.cagemate.api<HostVmStats>("GET", "/vm/stats");
     ui.stats = stats;
     ui.error = "";
     ui.stale = false;
@@ -778,8 +778,8 @@ export function renderVm(): void {
   else startPoll();
 }
 
-if (!(window as Window & { cageeVmBound?: boolean }).cageeVmBound) {
-  (window as Window & { cageeVmBound?: boolean }).cageeVmBound = true;
+if (!(window as Window & { cagemateVmBound?: boolean }).cagemateVmBound) {
+  (window as Window & { cagemateVmBound?: boolean }).cagemateVmBound = true;
   document.addEventListener("visibilitychange", () => {
     if (state.view !== "vm") return;
     if (document.hidden) stopPoll();

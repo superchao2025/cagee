@@ -1,7 +1,7 @@
 import type { SessionUpdate } from "@agentclientprotocol/sdk";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { createApi, listenApi, request } from "../src/core/api";
-import { handoffText, loadChatItems, mergeUpdate, saveChatItems, type ChatEntry, type ChatItem } from "../src/core/chats";
+import { handoffText, loadChatItems, mergeUpdate, saveChatItems, toolChanges, type ChatEntry, type ChatItem } from "../src/core/chats";
 import { defaultConfig, saveConfig } from "../src/core/config";
 import { Daemon } from "../src/core/daemon";
 import { Gate } from "../src/core/gateway/gate";
@@ -81,11 +81,30 @@ describe("对话消息合并", () => {
     expect(handoff).toContain("改动文件：/p/b.ts");
     expect(handoff).not.toContain("内部思考");
   });
+
+  it("汇总改过的文件：接得上的改动合并计数，失败的调用不算", () => {
+    const edit = (id: string, status: "completed" | "failed", path: string, oldText: string, newText: string): SessionUpdate => ({
+      sessionUpdate: "tool_call",
+      toolCallId: id,
+      title: "编辑",
+      kind: "edit",
+      status,
+      content: [{ type: "diff", path, oldText, newText }],
+    });
+    const items = merge([
+      edit("1", "completed", "/p/a", "x\n", "y\n"),
+      edit("2", "completed", "/p/a", "y\n", "y\nz"),
+      edit("3", "failed", "/p/b", "", "x"),
+      { sessionUpdate: "tool_call", toolCallId: "4", title: "删除", kind: "delete", status: "completed", locations: [{ path: "/p/c" }] },
+      { sessionUpdate: "tool_call", toolCallId: "5", title: "读取", kind: "read", status: "completed", locations: [{ path: "/p/d" }] },
+    ]);
+    expect(toolChanges(items)).toEqual([{ path: "/p/a", added: 2, removed: 1 }, { path: "/p/c" }]);
+  });
 });
 
 describe("对话历史存储", () => {
   it("按序号覆盖保存", () => {
-    const file = `${tempDir()}/cagee.db`;
+    const file = `${tempDir()}/cagemate.db`;
     const entry = (seq: number, value: string): ChatEntry => ({ seq, item: { ...origin, at: 1, type: "user", text: value } });
     saveChatItems("c1", [entry(0, "a"), entry(1, "b")], file);
     saveChatItems("c1", [entry(1, "B")], file);
@@ -94,7 +113,7 @@ describe("对话历史存储", () => {
   });
 
   it("对话记录不受终端会话数量上限裁剪", () => {
-    const store = new SessionStore(`${tempDir()}/cagee.db`);
+    const store = new SessionStore(`${tempDir()}/cagemate.db`);
     store.add({ id: "chat", agent: "cursor", cwd: "/p", title: "", accountId: "a", ui: "chat" }, 1);
     for (let i = 0; i < 205; i++) store.add({ id: `t${i}`, agent: "cursor", cwd: "/p", title: "", accountId: "a" }, 10 + i);
     expect(store.get("chat")).toBeDefined();
@@ -108,7 +127,7 @@ describe("守护进程的对话接口", () => {
   const purged: { id: string }[] = [];
 
   beforeEach(() => {
-    process.env.CAGEE_HOME = tempDir();
+    process.env.CAGEMATE_HOME = tempDir();
     ensureDirs();
     workspace = tempDir("ws-");
     saveConfig({ ...defaultConfig(), workspaces: [workspace] });
@@ -152,9 +171,9 @@ describe("守护进程的对话接口", () => {
     expect(first.remoteCommand).toContain("'--acp'");
     expect(first.nativeId).toBeUndefined();
 
-    daemon.updateChatSession(first.sessionId, { nativeId: "native-1", seenSeq: 3, title: "修 bug" });
+    daemon.updateChatSession(first.sessionId, { nativeId: "native-1", seenSeq: 3, title: "修 bug", context: { usage: { used: 10, size: 100 }, compact: "compact" } });
     const again = await daemon.startChat({ agent: "claude", cwd: workspace, chainId: first.chainId });
-    expect(again).toMatchObject({ sessionId: first.sessionId, nativeId: "native-1", seenSeq: 3 });
+    expect(again).toMatchObject({ sessionId: first.sessionId, nativeId: "native-1", seenSeq: 3, context: { usage: { used: 10, size: 100 }, compact: "compact" } });
     expect(daemon.sessions.get(first.sessionId)?.title).toBe("修 bug");
     await expect(daemon.startSession({ agent: "claude", cwd: workspace, args: [], resume: first.sessionId })).rejects.toThrow(/对话页/);
     await daemon.endSession({ agent: "claude", runId: "00000000-0000-0000-0000-000000000000", sessionId: first.sessionId });

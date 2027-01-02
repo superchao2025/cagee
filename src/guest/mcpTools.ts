@@ -136,7 +136,7 @@ class HttpClient {
     const result = (await this.call("initialize", {
       protocolVersion: PROTOCOL,
       capabilities: {},
-      clientInfo: { name: "cagee", version: "0.1.0" },
+      clientInfo: { name: "Cagemate", version: "0.1.0" },
     })) as { protocolVersion?: string };
     if (result?.protocolVersion) this.version = result.protocolVersion;
     await this.notify("notifications/initialized");
@@ -237,7 +237,7 @@ class SseClient {
     await this.call("initialize", {
       protocolVersion: PROTOCOL,
       capabilities: {},
-      clientInfo: { name: "cagee", version: "0.1.0" },
+      clientInfo: { name: "Cagemate", version: "0.1.0" },
     });
     await this.post({ jsonrpc: "2.0", method: "notifications/initialized" });
   }
@@ -304,7 +304,7 @@ class StdioClient {
     await this.call("initialize", {
       protocolVersion: PROTOCOL,
       capabilities: {},
-      clientInfo: { name: "cagee", version: "0.1.0" },
+      clientInfo: { name: "Cagemate", version: "0.1.0" },
     });
     this.send({ jsonrpc: "2.0", method: "notifications/initialized" });
   }

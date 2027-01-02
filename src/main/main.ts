@@ -4,7 +4,9 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { request, startDaemonServer } from "../core/api";
+import { convertible, type ConvertResult } from "../core/chatImport";
 import { loadConfig } from "../core/config";
+import { migrateLegacyHome, migrateLegacyUserData } from "../core/legacyHome";
 import { Daemon, type Status } from "../core/daemon";
 import {
   duplicateWorkspacePath,
@@ -24,6 +26,7 @@ import { paths } from "../core/paths";
 import { sshExec } from "../core/vm/ssh";
 import { vmFiles } from "../core/vm/files";
 import { isVmPath } from "../core/vmPath";
+import { imagePreview } from "./chatFiles";
 import { Chats, parseChatSend } from "./chats";
 import { registerShellIpc } from "./shellIpc";
 import { initTheme, windowBackground } from "./theme";
@@ -31,8 +34,10 @@ import { clipboardFiles, clipboardText, dropFile, pasteClipboardImage, uploadPas
 import { ensureCommand, openCommand, Terminals, type TerminalRequest } from "./terminals";
 import { startVncProxy } from "./vnc";
 
-const APP_NAME = "cagee";
+const APP_NAME = "Cagemate";
 app.setName(APP_NAME);
+// 要赶在界面第一次读 localStorage 之前。
+migrateLegacyUserData(app.getPath("userData"));
 
 let mainWindow: BrowserWindow | undefined;
 let hosted: Awaited<ReturnType<typeof startDaemonServer>> = null;
@@ -44,9 +49,32 @@ function appIconPath(): string {
 }
 
 const terminals = new Terminals(request, (event) => mainWindow?.webContents.send("terminal", event));
-const chats = new Chats({ api: request, emit: (event) => mainWindow?.webContents.send("chat", event) });
+const chats = new Chats({
+  api: request,
+  emit: (event) => mainWindow?.webContents.send("chat", event),
+  gitRepos: async (cwd) => gitRepos(cwd, await workspaceRoots()),
+});
 const shells = registerShellIpc(() => mainWindow);
 const restoring = new Set<string>();
+let converting: Promise<ConvertResult> | undefined;
+
+/** 先停掉终端，再把会话转成对话。不传 id 时转换全部进行中的会话。 */
+async function convertSessions(id?: string): Promise<ConvertResult> {
+  while (converting) await converting.catch(() => undefined);
+  converting = (async () => {
+    const status = await request<Status>("GET", "/status");
+    if (!status.vm.running) throw new Error("虚拟机未运行，无法读取会话记录");
+    const ids = id ? [id] : status.sessions.filter((item) => item.open !== false && convertible(item)).map((item) => item.id);
+    if (!ids.length) return { converted: [], failed: [] };
+    await terminals.halt(ids);
+    return request<ConvertResult>("POST", "/sessions/to-chat", id ? { id } : {});
+  })();
+  try {
+    return await converting;
+  } finally {
+    converting = undefined;
+  }
+}
 
 /** 重启后把仍标记为进行中的会话重新打开；用户删除过的不会恢复。 */
 async function restoreOpenSessions(): Promise<void> {
@@ -56,7 +84,7 @@ async function restoreOpenSessions(): Promise<void> {
   } catch {
     return;
   }
-  if (status.phase !== "ready" || status.gate.mode !== "open") return;
+  if (converting || status.phase !== "ready" || status.gate.mode !== "open") return;
   for (const item of terminals.list()) {
     if (item.kind !== "session" || !item.running || !item.sessionId || !item.accountId) continue;
     const session = status.sessions.find((entry) => entry.id === item.sessionId);
@@ -215,6 +243,7 @@ function registerIpc(): void {
     terminals.rebindAgent(agent, String(accountId ?? ""));
     chats.releaseAgent(agent);
   });
+  ipcMain.handle("sessions-to-chat", (_event, id?: string) => convertSessions(id ? String(id) : undefined));
   ipcMain.handle("chat-open", (_event, chainId: string) => chats.open(String(chainId ?? "")));
   ipcMain.handle("chat-activity", () => chats.activity());
   ipcMain.handle("chat-send", (_event, message: unknown) => chats.send(parseChatSend(message)));
@@ -226,7 +255,14 @@ function registerIpc(): void {
   ipcMain.handle("chat-set-option", (_event, chainId: string, optionId: string, value: string) =>
     chats.setOption(String(chainId ?? ""), String(optionId ?? ""), String(value ?? "")),
   );
-  ipcMain.handle("chat-release", (_event, chainId: string) => chats.release(String(chainId ?? "")));
+  ipcMain.handle("chat-release", (_event, chainId: string) => {
+    chats.dropQueue(String(chainId ?? ""));
+    return chats.release(String(chainId ?? ""));
+  });
+  ipcMain.handle("chat-unqueue", (_event, chainId: string, id: string) => chats.unqueue(String(chainId ?? ""), String(id ?? "")));
+  ipcMain.handle("chat-resume-queue", (_event, chainId: string, id: string, target: unknown) =>
+    chats.resumeQueue(String(chainId ?? ""), String(id ?? ""), parseChatSend(target)),
+  );
   const attachChatFile = async (file: string) => {
     const status = await request<Status>("GET", "/status");
     return chats.attachments.attachPath(file, status.vm.workspaces);
@@ -237,6 +273,9 @@ function registerIpc(): void {
   // 只在访达中定位，不直接打开：虚拟机能改写共享目录里的文件。
   ipcMain.handle("chat-reveal-file", async (_event, chainId: string, fileId: string) =>
     shell.showItemInFolder(await chats.filePath(String(chainId ?? ""), String(fileId ?? ""))),
+  );
+  ipcMain.handle("chat-file-preview", async (_event, chainId: string, fileId: string) =>
+    (await imagePreview(await chats.filePath(String(chainId ?? ""), String(fileId ?? "")))) ?? null,
   );
   ipcMain.on("terminal-input", (_event, id: string, data: string) => terminals.input(id, data));
   ipcMain.on("terminal-resize", (_event, id: string, cols: number, rows: number) => terminals.resize(id, cols, rows));
@@ -270,7 +309,7 @@ async function workspaceRoots(): Promise<string[]> {
 }
 
 function registerPreviewProtocol(): void {
-  protocol.handle("cage-preview", async (request) => {
+  protocol.handle("cagemate-preview", async (request) => {
     try {
       const file = decodeURIComponent(new URL(request.url).pathname);
       const real = resolveWorkspacePath(file, await workspaceRoots());
@@ -283,7 +322,7 @@ function registerPreviewProtocol(): void {
 }
 
 protocol.registerSchemesAsPrivileged([
-  { scheme: "cage-preview", privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true, stream: true } },
+  { scheme: "cagemate-preview", privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true, stream: true } },
 ]);
 
 const viewFromArgs = (argv: string[]) => (argv.includes("--browser") ? "browser" : "");
@@ -312,6 +351,7 @@ if (!app.requestSingleInstanceLock()) {
     registerPreviewProtocol();
     registerIpc();
     try {
+      await migrateLegacyHome();
       hosted = await startDaemonServer(
         () => new Daemon(),
         () => {
@@ -321,7 +361,7 @@ if (!app.requestSingleInstanceLock()) {
         },
       );
     } catch (err) {
-      dialog.showErrorBox("cagee 启动失败", (err as Error).message);
+      dialog.showErrorBox("Cagemate 启动失败", (err as Error).message);
       app.quit();
       return;
     }

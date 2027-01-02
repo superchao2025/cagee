@@ -1,3 +1,4 @@
+import type { SendKey } from "./sendKey";
 import fs from "node:fs";
 import net from "node:net";
 import os from "node:os";
@@ -43,6 +44,8 @@ export interface ExitRule {
 }
 
 export type SwitchMode = "ask" | "off";
+/** 新建会话时可选的类型：both 为图文对话和终端会话，chat 只有图文对话。 */
+export type SessionTypes = "both" | "chat";
 
 /** 虚拟机浏览器语言固定为英文，不随出口国家变化。 */
 export const BROWSER_LANGUAGE = "en-US";
@@ -58,11 +61,13 @@ export interface Config {
   workspaces: string[];
   /** 侧栏项目分组，最多两层。只影响展示，不改变共享范围。 */
   projectTree: ProjectTreeNode[];
-  /** 共享根目录：启动时挂进虚拟机，其下新增项目无需重启。 */
-  shareRoots: string[];
   /** 本机依赖缓存目录，挂进虚拟机供编译和类型检查，不作为项目。 */
   dependencies: string[];
   switchMode: SwitchMode;
+  /** chat 时已有的终端会话转成对话，内置任务仍用终端。 */
+  sessionTypes: SessionTypes;
+  /** 对话输入框的发送键：enter 直接发送，modifier 要配合功能键。 */
+  sendKey: SendKey;
   /** 追加到每个会话通用说明里的用户内容。 */
   sessionContext: string;
   /** 当前工具账号用完后，按这个顺序往后找接手的工具。 */
@@ -222,9 +227,10 @@ export function defaultConfig(): Config {
     language: BROWSER_LANGUAGE,
     workspaces: [],
     projectTree: [],
-    shareRoots: [],
     dependencies: [],
     switchMode: "ask",
+    sessionTypes: "both",
+    sendKey: "enter",
     sessionContext: "",
     handoffOrder: ["claude", "codex", "cursor"],
     forwardPorts: true,
@@ -261,7 +267,6 @@ export function loadConfig(): Config {
       ),
     },
     exitRule: { ...base.exitRule, ...saved.exitRule },
-    shareRoots: saved.shareRoots ?? base.shareRoots,
     dependencies: saved.dependencies ?? base.dependencies,
     forwardPorts: saved.forwardPorts ?? base.forwardPorts,
     hostBridge: { ...base.hostBridge, ...saved.hostBridge },
@@ -275,6 +280,8 @@ export function loadConfig(): Config {
     language: BROWSER_LANGUAGE,
   };
   delete (config as { maxSwitchesPerHour?: number }).maxSwitchesPerHour;
+  // 共享根目录已移除，只挂载项目目录本身。
+  delete (config as { shareRoots?: string[] }).shareRoots;
   // 旧的“虚拟机内编译 Android”已移除。本机构建权限更大，不随旧开关自动开启。
   delete (config.hostBridge as { androidBuild?: boolean }).androidBuild;
   config.projectTree = normalizeProjectTree(saved.projectTree ?? config.projectTree, config.workspaces);
@@ -319,6 +326,8 @@ export function validateConfig(config: Config): void {
     throw new Error("绑定地址必须是 IPv4 地址");
   }
   if (!["ask", "off"].includes(config.switchMode)) throw new Error("切换模式必须是 ask 或 off");
+  if (!["both", "chat"].includes(config.sessionTypes)) throw new Error("会话类型必须是 both 或 chat");
+  if (!["enter", "modifier"].includes(config.sendKey)) throw new Error("发送键必须是 enter 或 modifier");
   if (!Array.isArray(config.handoffOrder) || config.handoffOrder.length !== AGENTS.length || new Set(config.handoffOrder).size !== AGENTS.length || config.handoffOrder.some((agent) => !AGENTS.includes(agent))) {
     throw new Error("接力顺序必须包含 claude、codex、cursor 且不重复");
   }
@@ -340,7 +349,6 @@ export function validateConfig(config: Config): void {
   if (!/^[a-z]{2,3}_[A-Z]{2}\.UTF-8$/.test(config.locale)) throw new Error("locale 应形如 en_US.UTF-8");
   if (config.language !== BROWSER_LANGUAGE) throw new Error("浏览器语言必须是 en-US");
   if (typeof config.forwardPorts !== "boolean") throw new Error("端口映射开关无效");
-  if (!Array.isArray(config.shareRoots)) throw new Error("共享根目录列表无效");
   if (!Array.isArray(config.workspaces)) throw new Error("项目目录列表无效");
   config.projectTree = validateProjectTree(config.projectTree, config.workspaces);
   if (typeof config.sessionContext !== "string" || config.sessionContext.length > 20_000) throw new Error("会话通用说明最多 20000 个字符");

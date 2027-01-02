@@ -6,8 +6,8 @@ const env = { HOME: "/home/cage" };
 const resolve = (name: string) => `/home/cage/.local/bin/${name}`;
 
 describe("acpCommand", () => {
-  it("Cursor 和 Grok 直接用自带的 ACP 模式", () => {
-    expect(acpCommand("cursor", "cursor", env, resolve)).toEqual({ command: ["/home/cage/.local/bin/agent", "acp"], env: {} });
+  it("Cursor 和 Grok 直接用自带的 ACP 模式，Cursor 预先信任项目目录", () => {
+    expect(acpCommand("cursor", "cursor", env, resolve)).toEqual({ command: ["/home/cage/.local/bin/agent", "--trust", "acp"], env: {} });
     expect(acpCommand("cursor", "grok", env, resolve)).toEqual({ command: ["/home/cage/.local/bin/grok", "agent", "stdio"], env: {} });
   });
 

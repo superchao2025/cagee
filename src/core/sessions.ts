@@ -2,6 +2,7 @@
 // 进行中的会话会在重启后恢复；只有删除才进入回收站。
 // 每次都从数据库读取：拿到的是快照，跨 await 后要重新读。
 import type { DatabaseSync } from "node:sqlite";
+import type { ChatContext } from "./chatContext";
 import { database, transaction } from "./db";
 import type { Agent } from "./gateway/policy";
 import { paths } from "./paths";
@@ -49,6 +50,10 @@ export interface SessionRecord {
   ui?: "chat";
   /** 对话页：本工具的原生会话已经包含到历史里的第几条（之前的不用再交接）。 */
   seenSeq?: number;
+  /** 对话页：上一轮结束时的上下文占用和压缩命令。 */
+  context?: ChatContext;
+  /** 由终端会话转来的对话：原会话在虚拟机里的 ID，彻底删除时一并清理。 */
+  terminalId?: string;
   /** 进行中。缺省视为进行中；只有用户删除后才为 false，进入回收站。 */
   open: boolean;
   createdAt: number;

@@ -1,34 +1,24 @@
-// 设置页“快捷任务”：共用的工具和模型、每个操作的提示词，以及部署环境。
+// 设置页“快捷任务”：共用的工具和模型、部署环境，以及每个操作的提示词。
+import { Bot, Brain, GitCommitHorizontal, GitMerge, Laptop, MonitorSmartphone, Play, RotateCcw, Server, Smartphone, TabletSmartphone, Upload, type IconNode } from "lucide";
 import type { Status } from "../core/daemon";
 import { AGENTS, type Agent } from "../core/gateway/agents";
-import {
-  ACTION_TITLE,
-  defaultPrompt,
-  LOW_MODEL,
-  promptError,
-  type QuickAction,
-  type QuickTaskSetting,
-} from "../core/quickActions";
-import { askConfirm, dropdown, h, heading, iconButton, infoButton, toast } from "./dom";
+import { ACTION_TITLE, defaultPrompt, LOW_MODEL, PROMPT_MAX, promptError, type QuickAction } from "../core/quickActions";
+import { askConfirm, h, keyed } from "./dom";
 import { k8sEnvCard } from "./k8sEnvs";
-import { loadModels, modelChoices, modelsError, modelsLoading, modelsOf, modelsStamp } from "./models";
-import { act, agentName, changed, hasLogin, putConfig } from "./store";
+import { lucide } from "./lucideIcon";
+import { loadModels, modelsOf, modelsStamp } from "./models";
+import { agentPicker, apply, button, card, chip, editor, frame, glyph, modelPicker, page, row, section, slot } from "./settingsUi";
+import { hasLogin, putConfig, show, state } from "./store";
 
 /** 正在编辑提示词的操作。 */
 let selected: QuickAction = "start";
 /** 还没保存的修改；页面重绘时保留。 */
 const drafts = new Map<QuickAction, string>();
 
-/** 这些值变了才重绘设置页。安装进度不算，避免打断输入。 */
-export const quickTabStamp = (status: Status): unknown[] => [
-  status.config.quickTasks,
-  status.config.quickPrompts,
-  status.config.k8sEnvs,
-  status.config.hostBridge.hostBuild,
-  modelsStamp(status.config.quickTasks.agent),
-  status.accounts.map((item) => [item.agent, item.loggedIn]),
-  AGENTS.map((agent) => status.vm.install?.[agent]?.state),
-  selected,
+const GROUPS: [string, [QuickAction, string, IconNode][]][] = [
+  ["Git", [["commit", "提交代码", GitCommitHorizontal], ["push", "提交并推送", Upload], ["resolve", "处理冲突", GitMerge]]],
+  ["运行", [["start", "启动服务", Play], ["deploy-env", "部署到服务端", Server], ["deploy-mac", "部署到 Mac", Laptop]]],
+  ["移动设备", [["deploy-android", "Android 真机", Smartphone], ["deploy-android-emulator", "Android 模拟器", MonitorSmartphone], ["deploy-ios", "iOS 真机", TabletSmartphone], ["deploy-ios-simulator", "iOS 模拟器", MonitorSmartphone]]],
 ];
 
 function pickModel(agent: Agent, preferred: string): string {
@@ -41,102 +31,121 @@ function pickModel(agent: Agent, preferred: string): string {
 /** 有已登录账号、且没有安装失败的工具才能选。 */
 const usableAgents = (status: Status): Agent[] => AGENTS.filter((agent) => hasLogin(agent) && status.vm.install?.[agent]?.state !== "failed");
 
-function titleRow(title: string, info: string, ...right: (HTMLElement | false)[]): HTMLElement {
-  return h("div", { class: "card-title" }, h("strong", { textContent: title }), infoButton(title, info), h("span", { class: "spacer" }), ...right);
-}
-
 function toolCard(status: Status): HTMLElement {
   const usable = usableAgents(status);
   const current = status.config.quickTasks;
   const info =
     "项目行上的 Git 面板（提交、推送、处理冲突）和“启动与部署”菜单按这里的工具和模型执行。只能选已登录账号的工具；原来选的工具不可用时，设置会自动改成可用的工具。模型列表由对应工具的 CLI 读取。换工具时会改用该工具的低档模型；列表里没有时改用 CLI 返回的第一项。已经开着的会话沿用原来的模型。";
   if (!usable.length) {
-    return h("div", { class: "settings-form quick-section" }, heading("快捷任务", info), h("p", { class: "muted", textContent: "还没有已登录的工具账号，请先添加并登录。" }));
+    return section(
+      "执行方式",
+      { info },
+      card(row({ icon: glyph(Bot), title: "还没有可用的账号", desc: "登录一个工具账号后才能执行快捷任务", controls: [button("去添加账号", () => show("settings", { settingsTab: "accounts" }), { small: true, primary: true })] })),
+    );
   }
-  loadModels(current.agent);
-  const save = (next: QuickTaskSetting) => void act(() => putConfig({ quickTasks: next }));
-  const agent = dropdown(
-    current.agent,
-    usable.map((item) => [item, agentName[item]]),
-    () => {
-      const next = agent.value as Agent;
-      loadModels(next, true);
-      save({ agent: next, model: pickModel(next, LOW_MODEL[next]) });
-    },
-  );
-  agent.classList.add("quick-agent");
-  const model = dropdown(
-    current.model,
-    modelChoices(current.agent, current.model),
-    () => save({ agent: current.agent, model: model.value }),
-    true,
-  );
-  model.classList.add("quick-model");
-  const hint = modelsLoading(current.agent) ? "正在读取模型" : modelsError(current.agent);
-  return h("div", { class: "settings-form quick-section" }, titleRow("快捷任务", info, hint ? h("span", { class: "muted", textContent: hint }) : false, agent, model));
-}
-
-function promptCard(status: Status): HTMLElement {
-  const action = selected;
-  const fallback = defaultPrompt(action, status.config.hostBridge.hostBuild);
-  const saved = status.config.quickPrompts[action];
-  const text = h("textarea", { class: "context-input prompt-input", value: drafts.get(action) ?? saved ?? fallback });
-  text.addEventListener("input", () => drafts.set(action, text.value));
-
-  const picker = dropdown(
-    action,
-    (Object.keys(ACTION_TITLE) as QuickAction[]).map((item) => [
-      item,
-      status.config.quickPrompts[item] ? `${ACTION_TITLE[item]}（已修改）` : ACTION_TITLE[item],
-    ]),
-    () => {
-      selected = picker.value as QuickAction;
-      changed();
-    },
-  );
-  picker.classList.add("quick-action");
-
-  const reset = async () => {
-    if (saved && !(await askConfirm("恢复默认提示词", [`“${ACTION_TITLE[action]}”改过的提示词会被删除。`], "恢复默认"))) return;
-    drafts.delete(action);
-    text.value = fallback;
-    if (saved) {
-      await act(async () => {
-        await putConfig({ quickPrompts: { [action]: "" } });
-      });
-    }
-  };
-
-  return h(
-    "div",
-    { class: "settings-form quick-section quick-prompt" },
-    titleRow(
-      "提示词",
-      "每个快捷操作发给 Agent 的内容。没改过的用内置默认值（随“在 Mac 上编译和安装”开关变化）；部署到服务端时，环境名、kubeconfig、namespace 和 profile 会自动接在后面。保存后从下一次执行起生效。",
-      picker,
-      iconButton("refresh", "恢复默认", () => void reset()),
-    ),
-    text,
-  );
-}
-
-/** 保存当前正在编辑的提示词。和默认值一样就不存，以后跟着默认值更新。 */
-export function saveQuickPrompt(status: Status): void {
-  const action = selected;
-  const fallback = defaultPrompt(action, status.config.hostBridge.hostBuild);
-  const input = document.querySelector<HTMLTextAreaElement>(".quick-prompt .prompt-input");
-  const value = (input?.value ?? drafts.get(action) ?? status.config.quickPrompts[action] ?? fallback).trim();
-  const error = promptError(value);
-  if (error) {
-    toast(error);
-    return;
-  }
-  void act(async () => {
-    await putConfig({ quickPrompts: { [action]: value === fallback.trim() ? "" : value } });
-    drafts.delete(action);
+  const agent = agentPicker(current.agent, usable, (next) => {
+    loadModels(next, true);
+    return apply(() => putConfig({ quickTasks: { agent: next, model: pickModel(next, LOW_MODEL[next]) } }));
   });
+  const model = modelPicker(current.agent, current.model, (value) => apply(() => putConfig({ quickTasks: { agent: current.agent, model: value } })));
+  return section(
+    "执行方式",
+    { info },
+    card(
+      row({ icon: glyph(Bot), title: "工具", desc: "执行 Git 操作、启动和部署", controls: [agent.node], wide: true }),
+      row({ icon: glyph(Brain), title: "模型", desc: model.desc || "对新开的任务会话生效", controls: [model.node], wide: true }),
+    ),
+  );
 }
 
-export function quickTab(status: Status): HTMLElement {
-  return h("div", { class: "quick-tab" }, toolCard(status), k8sEnvCard(status), promptCard(status));
+function promptCard(): HTMLElement {
+  const nav = h("nav", { class: "set-prompt-nav" });
+  const pane = h("div", { class: "set-prompt-pane" });
+  const config = () => state.status!.config;
+
+  const paintNav = () =>
+    nav.replaceChildren(
+      ...GROUPS.map(([group, items]) =>
+        h(
+          "div",
+          { class: "set-prompt-group" },
+          h("div", { class: "set-prompt-label", textContent: group }),
+          ...items.map(([action, label, icon]) => {
+            const draft = drafts.has(action);
+            const custom = !!config().quickPrompts[action];
+            return h(
+              "button",
+              {
+                type: "button",
+                class: action === selected ? "active" : "",
+                title: ACTION_TITLE[action],
+                onclick: () => {
+                  selected = action;
+                  paint();
+                },
+              },
+              lucide(icon),
+              h("span", { textContent: label }),
+              (draft || custom) && h("i", { class: draft ? "dot warn" : "dot on", title: draft ? "未保存" : "已修改" }),
+            );
+          }),
+        ),
+      ),
+    );
+
+  const paint = () => {
+    const action = selected;
+    const fallback = defaultPrompt(action, config().hostBridge.hostBuild);
+    const saved = config().quickPrompts[action];
+    const reset = button(
+      "恢复默认",
+      () =>
+        void (async () => {
+          if (saved && !(await askConfirm("恢复默认提示词", [`“${ACTION_TITLE[action]}”改过的提示词会被删除。`], "恢复默认"))) return;
+          drafts.delete(action);
+          if (saved) await apply(() => putConfig({ quickPrompts: { [action]: "" } }));
+          else paint();
+        })(),
+      { small: true, icon: RotateCcw },
+    );
+    const box = editor({
+      saved: saved ?? fallback,
+      draft: drafts.get(action),
+      max: PROMPT_MAX,
+      rows: 16,
+      mono: true,
+      normalize: (value) => value.trim(),
+      validate: (value) => (value.trim() ? promptError(value.trim()) : "提示词不能为空"),
+      ondraft: (value) => {
+        const before = drafts.has(action);
+        if (value === undefined) drafts.delete(action);
+        else drafts.set(action, value);
+        reset.hidden = !saved && value === undefined;
+        if (before !== drafts.has(action)) paintNav();
+      },
+      // 和默认值一样就不存，以后跟着默认值更新。
+      save: async (value) => void (await putConfig({ quickPrompts: { [action]: value === fallback.trim() ? "" : value } })),
+      extra: [reset],
+    });
+    pane.replaceChildren(h("div", { class: "set-prompt-head" }, h("strong", { textContent: ACTION_TITLE[action] }), chip(saved ? "已修改" : "默认", saved ? "on" : "")), box);
+    paintNav();
+  };
+  paint();
+  return section(
+    "提示词",
+    {
+      note: "保存后从下一次执行起生效",
+      info: "每个快捷操作发给 Agent 的内容。没改过的用内置默认值（随“在 Mac 上编译和安装”开关变化）；部署到服务端时，环境名、kubeconfig、namespace 和 profile 会自动接在后面。",
+    },
+    h("div", { class: "set-card set-prompts" }, nav, pane),
+  );
+}
+
+export function renderQuickTab(body: HTMLElement, status: Status): void {
+  const { config } = status;
+  loadModels(config.quickTasks.agent);
+  const at = frame(body, "quick", () => page("快捷任务", "一键提交、启动和部署项目时由谁执行、怎么执行", [], slot("tool"), slot("envs"), slot("prompt")));
+  keyed(at("tool"), [config.quickTasks, modelsStamp(config.quickTasks.agent), usableAgents(status)], () => [toolCard(status)]);
+  keyed(at("envs"), config.k8sEnvs, () => [k8sEnvCard(status)]);
+  keyed(at("prompt"), [config.quickPrompts, config.hostBridge.hostBuild], () => [promptCard()]);
 }

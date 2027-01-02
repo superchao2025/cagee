@@ -1,6 +1,7 @@
 // 控制接口：unix socket 上的 HTTP/JSON。套接字权限 0600，只有当前用户能访问。
 import fs from "node:fs";
 import http from "node:http";
+import { parseChatContext } from "./chatContext";
 import type { Daemon, Status } from "./daemon";
 import { isAgent, type Agent } from "./gateway/policy";
 import { importLegacy } from "./legacyImport";
@@ -125,6 +126,7 @@ export function createApi(daemon: Daemon, shutdown: () => Promise<void>): http.S
         cwd: String(body.cwd ?? ""),
         chainId: typeof body.chainId === "string" && body.chainId ? body.chainId : undefined,
       }),
+    "POST /sessions/to-chat": (body) => daemon.convertToChat(typeof body.id === "string" && body.id ? body.id : undefined),
     "POST /chats/adapters": () => daemon.chatAdapters(),
     "POST /chats/adapters/install": (body) => daemon.installChatAdapters(body.agent as Agent),
     "POST /chats/session": (body) =>
@@ -132,6 +134,7 @@ export function createApi(daemon: Daemon, shutdown: () => Promise<void>): http.S
         nativeId: typeof body.nativeId === "string" ? body.nativeId : undefined,
         seenSeq: typeof body.seenSeq === "number" ? body.seenSeq : undefined,
         title: typeof body.title === "string" ? body.title : undefined,
+        context: parseChatContext(body.context),
       }),
     "POST /chats/items": (body) => daemon.chatItems(String(body.chainId)),
     "POST /chats/save": (body) => daemon.saveChat(String(body.chainId), Array.isArray(body.entries) ? body.entries : []),

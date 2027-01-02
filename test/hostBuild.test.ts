@@ -58,7 +58,7 @@ describe("本机构建的命令解析", () => {
 
 describe("本机构建的环境变量", () => {
   it("忽略 rc 文件自己的输出", () => {
-    expect(parseShellEnv("hi\n__CAGEE_ENV__PATH=/a\0X=1=2\0__CAGEE_ENV__bye")).toEqual({ PATH: "/a", X: "1=2" });
+    expect(parseShellEnv("hi\n__CAGEMATE_ENV__PATH=/a\0X=1=2\0__CAGEMATE_ENV__bye")).toEqual({ PATH: "/a", X: "1=2" });
     expect(parseShellEnv("broken")).toBeUndefined();
   });
 

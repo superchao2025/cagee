@@ -39,7 +39,7 @@ async function openShell(scope: string, where: ShellWhere): Promise<void> {
   if (opening.has(key)) return;
   opening.add(key);
   try {
-    const id = await window.cage.shells.open({ where, cwd: scope, cols: 120, rows: 16 });
+    const id = await window.cagemate.shells.open({ where, cwd: scope, cols: 120, rows: 16 });
     selected.set(key, id);
     changed();
   } catch (err) {
@@ -72,15 +72,15 @@ function switchWhere(scope: string, where: ShellWhere): void {
 function openLink(where: ShellWhere, url: string, event?: MouseEvent): void {
   if (!/^https?:\/\//i.test(url)) return;
   if (where === "mac") {
-    void window.cage.openHostLink(url).catch((err: Error) => toast(err.message));
+    void window.cagemate.openHostLink(url).catch((err: Error) => toast(err.message));
     return;
   }
   if (event && (event.ctrlKey || event.metaKey)) {
     const target = hostUrlForGuestLink(url, state.status?.ports ?? [], state.status?.config.forwardPorts ?? false);
-    void window.cage.openHostLink(target).catch((err: Error) => toast(err.message));
+    void window.cagemate.openHostLink(target).catch((err: Error) => toast(err.message));
     return;
   }
-  void window.cage.openLink(url, "").catch((err: Error) => toast(err.message));
+  void window.cagemate.openLink(url, "").catch((err: Error) => toast(err.message));
   show("browser");
 }
 
@@ -95,12 +95,12 @@ function createShellPane(info: ShellInfo): Pane {
   const { id, where } = info;
   const pane = createPane({
     host: $("ws-shell-body"),
-    onInput: (data) => window.cage.shells.input(id, data),
-    onResize: (cols, rows) => window.cage.shells.resize(id, cols, rows),
+    onInput: (data) => window.cagemate.shells.input(id, data),
+    onResize: (cols, rows) => window.cagemate.shells.resize(id, cols, rows),
     openLink: (url, event) => openLink(where, url, event),
   });
   panes.set(id, pane);
-  void window.cage.shells.output(id).then((output) => {
+  void window.cagemate.shells.output(id).then((output) => {
     loadPane(pane, output);
     requestAnimationFrame(() => {
       fitPane(pane);
@@ -135,7 +135,7 @@ function renderHead(scope: string, current: string): void {
         h("span", { class: item.running ? "dot on" : "dot off" }),
         h("span", { class: "label", textContent: `${item.name} ${item.seq}` }),
         item.where === "mac" && h("span", { class: "tag", textContent: "本机", title: "在 Mac 上执行，不经过检查网关" }),
-        lucideButton(X, "结束命令行", () => window.cage.shells.close(item.id)),
+        lucideButton(X, "结束命令行", () => window.cagemate.shells.close(item.id)),
       ),
     );
     return [
@@ -198,11 +198,11 @@ export function fitShells(): void {
 }
 
 export function initShellPanel(): void {
-  void window.cage.shells.list().then((list) => {
+  void window.cagemate.shells.list().then((list) => {
     shells = list;
     changed();
   });
-  window.cage.shells.subscribe((event) => {
+  window.cagemate.shells.subscribe((event) => {
     if (event.type === "data") {
       const pane = panes.get(event.id);
       if (pane) writePane(pane, event.data);

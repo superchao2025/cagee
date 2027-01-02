@@ -10,7 +10,7 @@ let dir = "";
 let files: ReturnType<typeof vmFiles>;
 
 beforeAll(() => {
-  dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "cagee-vmfiles-")));
+  dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "cagemate-vmfiles-")));
   fs.mkdirSync(path.join(dir, "shared", "project"), { recursive: true });
   fs.writeFileSync(path.join(dir, "shared", "project", "keep.txt"), "keep");
   fs.writeFileSync(path.join(dir, "中文 it's.txt"), "你好");

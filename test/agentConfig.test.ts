@@ -13,7 +13,7 @@ import { GENERAL_AGENT_DIR } from "../src/core/quickActions";
 import { bridgeScript } from "../src/core/vm/bridgeGuest";
 import { FakeVm, tempDir } from "./helpers";
 
-process.env.CAGEE_HOME = tempDir("cfg-home-");
+process.env.CAGEMATE_HOME = tempDir("cfg-home-");
 
 const alive = () => false;
 
@@ -22,7 +22,7 @@ const changeOf = (command: ConfigCommand) => {
   return command.change;
 };
 
-describe("cage-config 命令解析", () => {
+describe("cagemate-config 命令解析", () => {
   const workspace = checkWorkspace(tempDir("cfg-ws-"));
   const config = { ...defaultConfig(), workspaces: [workspace] };
   const run = (...args: string[]) => configCommand(config, args, GENERAL_AGENT_DIR);
@@ -69,11 +69,11 @@ describe("cage-config 命令解析", () => {
     const script = bridgeScript({ bridge: config.hostBridge, hostHome: "/Users/x", context: "" });
     expect(script).toContain(`install -d -o cage -g cage -m 755 ${GENERAL_AGENT_DIR}`);
     expect(script).toContain(`${GENERAL_AGENT_DIR}/CLAUDE.md`);
-    expect(script).toContain("cage-config show");
+    expect(script).toContain("cagemate-config show");
   });
 });
 
-describe("cage-config 需要确认", () => {
+describe("cagemate-config 需要确认", () => {
   let daemon: Daemon;
 
   beforeEach(() => {
@@ -126,7 +126,7 @@ describe("cage-config 需要确认", () => {
   });
 });
 
-describe("cage-config 通道", () => {
+describe("cagemate-config 通道", () => {
   it("不受本机构建开关限制，收到中断信号后改动作废", async () => {
     const socketPath = path.join(tempDir("cfg-sock-"), "build.sock");
     let cancelled: () => boolean = alive;

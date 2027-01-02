@@ -41,7 +41,7 @@ function reply(response: http.ServerResponse, status: number, value: unknown): v
 
 /** 不用 401，免得工具自己发起 OAuth。HTTP 传输的调用回成 JSON-RPC 错误，agent 能看到原因。 */
 function fail(request: http.IncomingMessage, response: http.ServerResponse, server: McpServer, body: Buffer, message: string): void {
-  const text = `cagee：${message}`;
+  const text = `Cagemate：${message}`;
   if (request.method === "POST" && server.transport === "http") {
     let call: { id?: unknown; method?: unknown } | undefined;
     try {
@@ -134,7 +134,7 @@ async function send(
         headers: {
           ...headers,
           host: target.host,
-          "user-agent": "cagee/0.1",
+          "user-agent": "cagemate/0.1",
           "accept-encoding": "identity",
           connection: "close",
           ...(method === "POST" || body.length ? { "content-length": String(body.length) } : {}),
@@ -199,7 +199,7 @@ async function handle(request: http.IncomingMessage, response: http.ServerRespon
   for (const [name, value] of Object.entries(request.headers)) {
     if (forwardable(name) && typeof value === "string") headers[name] = value;
   }
-  const needsLogin = `MCP 服务 ${server.name} 还没有登录，请用户在 cagee 设置的“MCP 服务”页点“登录”`;
+  const needsLogin = `MCP 服务 ${server.name} 还没有登录，请用户在 Cagemate 设置的“MCP 服务”页点“登录”`;
 
   try {
     let token = "";
@@ -221,7 +221,7 @@ async function handle(request: http.IncomingMessage, response: http.ServerRespon
     if (status === 401 || (status >= 300 && status < 400)) {
       upstream.resume();
       const reason =
-        status !== 401 ? "服务返回重定向，cagee 不跟随" : server.auth === "oauth" ? needsLogin : "服务拒绝认证，请检查 cagee 里保存的密钥";
+        status !== 401 ? "服务返回重定向，Cagemate 不跟随" : server.auth === "oauth" ? needsLogin : "服务拒绝认证，请检查 Cagemate 里保存的密钥";
       return fail(request, response, server, body, reason);
     }
     relay(upstream, response, server, method);

@@ -1,44 +1,13 @@
-// 对话消息的绘制：回复、思考过程、工具卡片、改动对比和计划清单。
+// 对话消息的绘制：回复、思考过程、改动对比和计划清单。
 import { structuredPatch } from "diff";
-import {
-  ArrowRightLeft,
-  Brain,
-  Check,
-  Circle,
-  CircleCheck,
-  CircleDot,
-  FilePen,
-  FileText,
-  Folder,
-  FolderInput,
-  Globe,
-  Search,
-  SquareTerminal,
-  Trash2,
-  Wrench,
-  X,
-  type IconNode,
-} from "lucide";
-import type { ChatFile, ChatImage, ChatItem, ChatToolContent } from "../core/chats";
+import { Brain, Circle, CircleCheck, CircleDot, ExternalLink, FileText, Folder } from "lucide";
+import type { ChatChange, ChatFile, ChatImage, ChatItem, ChatToolContent } from "../core/chats";
 import { h } from "./dom";
 import { lucide } from "./lucideIcon";
 import { renderMarkdown } from "./markdown";
 import { toolName } from "./store";
 
 const DIFF_LINES = 400;
-
-const KIND_ICON: Record<string, IconNode> = {
-  read: FileText,
-  edit: FilePen,
-  delete: Trash2,
-  move: FolderInput,
-  search: Search,
-  execute: SquareTerminal,
-  think: Brain,
-  fetch: Globe,
-  switch_mode: ArrowRightLeft,
-  other: Wrench,
-};
 
 export const imageSource = (image: ChatImage) => `data:${image.mimeType};base64,${image.data}`;
 
@@ -78,31 +47,12 @@ export function toolParts(content: ChatToolContent[], cwd: string): HTMLElement[
   return content.map((part) => (part.type === "diff" ? diffBlock(part, cwd) : h("pre", { class: "chat-output", textContent: part.text })));
 }
 
-function statusMark(status: string): HTMLElement {
-  if (status === "completed") return h("span", { class: "chat-status ok", title: "完成" }, lucide(Check));
-  if (status === "failed") return h("span", { class: "chat-status fail", title: "失败" }, lucide(X));
-  return h("span", { class: "spinner", title: "进行中" });
-}
-
-function toolCard(item: Extract<ChatItem, { type: "tool" }>, cwd: string): HTMLElement {
-  const location = item.locations[0] ? relative(item.locations[0], cwd) : "";
-  const body = [
-    item.input && h("pre", { class: "chat-input", textContent: item.input }),
-    ...toolParts(item.content, cwd),
-    !item.content.length && item.output ? h("pre", { class: "chat-output", textContent: item.output }) : undefined,
-  ];
+export function thoughtCard(text: string): HTMLDetailsElement {
   return h(
     "details",
-    { class: `chat-tool ${item.status}`, open: item.content.some((part) => part.type === "diff") },
-    h(
-      "summary",
-      {},
-      lucide(KIND_ICON[item.kind] ?? Wrench),
-      h("span", { class: "label", textContent: item.title }),
-      location && !item.title.includes(location) && h("span", { class: "meta", textContent: location }),
-      statusMark(item.status),
-    ),
-    h("div", { class: "chat-tool-body" }, ...body),
+    { class: "chat-thought" },
+    h("summary", {}, lucide(Brain), h("span", { textContent: "思考过程" })),
+    h("div", { textContent: text }),
   );
 }
 
@@ -113,6 +63,71 @@ function planCard(item: Extract<ChatItem, { type: "plan" }>): HTMLElement {
     { class: "chat-plan" },
     h("strong", { textContent: `计划（${item.entries.filter((entry) => entry.status === "completed").length}/${item.entries.length}）` }),
     ...item.entries.map((entry) => h("div", { class: entry.status }, lucide(icons[entry.status]), h("span", { textContent: entry.content }))),
+  );
+}
+
+export type ChatDiff = Extract<ChatToolContent, { type: "diff" }>;
+
+const CHANGES_SHOWN = 5;
+
+const counts = (added?: number, removed?: number): (HTMLElement | undefined)[] => [
+  added ? h("span", { class: "add", textContent: `+${added}` }) : undefined,
+  removed ? h("span", { class: "del", textContent: `−${removed}` }) : undefined,
+];
+
+/** 一行一个文件：有改动内容的点开看对比，打开文件由对话页处理。 */
+function changeRow(file: ChatChange, cwd: string, diffs: ChatDiff[]): HTMLElement {
+  const shown = relative(file.path, cwd);
+  const slash = shown.lastIndexOf("/");
+  const open = file.deleted ? undefined : h("button", { type: "button", class: "icon-button", title: "打开文件" }, lucide(ExternalLink));
+  if (open) open.dataset.open = file.path;
+  const head = [
+    lucide(FileText),
+    h("span", { class: "chat-file-name", textContent: shown.slice(slash + 1) || shown, title: file.path }),
+    h("span", { class: "meta", textContent: shown.slice(0, Math.max(slash, 0)) }),
+    file.deleted ? h("span", { class: "meta", textContent: "已删除" }) : undefined,
+    ...counts(file.added, file.removed),
+    open,
+  ].filter((node): node is HTMLElement => !!node);
+  const own = diffs.filter((diff) => file.path === diff.path || file.path.endsWith(`/${diff.path}`));
+  if (!own.length) {
+    const row = h("div", { class: "chat-change" }, h("div", { class: "chat-change-head" }, ...head));
+    if (!file.deleted) row.dataset.open = file.path;
+    return row;
+  }
+  return h("details", { class: "chat-change" }, h("summary", { class: "chat-change-head" }, ...head), ...own.map((diff) => diffBlock(diff, cwd)));
+}
+
+function changesCard(item: Extract<ChatItem, { type: "changes" }>, cwd: string, diffs: ChatDiff[]): HTMLElement {
+  const rows = item.files.map((file) => changeRow(file, cwd, diffs));
+  const total = (key: "added" | "removed") => item.files.reduce((sum, file) => sum + (file[key] ?? 0), 0);
+  const rest = rows.slice(CHANGES_SHOWN);
+  for (const row of rest) row.hidden = true;
+  const more = h("button", { type: "button", class: "chat-change-more", textContent: `再显示 ${rest.length} 个` });
+  more.onclick = () => {
+    for (const row of rest) row.hidden = false;
+    more.remove();
+  };
+  const reviewable = rows.filter((row): row is HTMLDetailsElement => row instanceof HTMLDetailsElement);
+  const review = h("button", { type: "button", class: "chat-change-review", textContent: "审阅", title: "展开或收起所有改动对比" });
+  review.onclick = () => {
+    const open = !reviewable.every((row) => row.open);
+    if (open) more.click();
+    for (const row of reviewable) row.open = open;
+  };
+  return h(
+    "div",
+    { class: "chat-changes" },
+    h(
+      "div",
+      { class: "chat-changes-head" },
+      h("strong", { textContent: `${item.files.length} 个文件有改动` }),
+      ...counts(total("added"), total("removed")),
+      h("span", { class: "spacer" }),
+      reviewable.length > 0 && review,
+    ),
+    ...rows,
+    rest.length > 0 && more,
   );
 }
 
@@ -128,7 +143,11 @@ function fileLink(file: ChatFile): HTMLElement {
   return link;
 }
 
-function body(item: ChatItem, cwd: string): HTMLElement {
+/** 工具调用不在这里画，见 chatActivity。 */
+export type ChatMessage = Exclude<ChatItem, { type: "tool" }>;
+
+function body(item: ChatMessage, cwd: string, diffs: ChatDiff[]): HTMLElement {
+  if (item.type === "changes") return changesCard(item, cwd, diffs);
   if (item.type === "notice") return h("div", { class: `chat-notice ${item.tone}`, textContent: item.text });
   if (item.type === "user") {
     return h(
@@ -139,24 +158,22 @@ function body(item: ChatItem, cwd: string): HTMLElement {
       item.text && h("div", { class: "chat-bubble", textContent: item.text }),
     );
   }
-  if (item.type === "tool") return toolCard(item, cwd);
   if (item.type === "plan") return planCard(item);
   if (item.type === "assistant") return renderMarkdown(item.text, cwd);
-  return h(
-    "details",
-    { class: "chat-thought" },
-    h("summary", {}, lucide(Brain), h("span", { textContent: "思考过程" })),
-    h("div", { textContent: item.text }),
-  );
+  return thoughtCard(item.text);
 }
 
-/** 换了说话方时在前面标出是哪个工具。 */
-export function renderItem(item: ChatItem, cwd: string, previous: ChatItem | undefined): HTMLElement {
+/** 一条消息的外框；换了说话方时在前面标出是哪个工具。 */
+export function itemShell(item: ChatItem, previous: ChatItem | undefined, content: HTMLElement): HTMLElement {
   const speaker = item.type !== "user" && (!previous || previous.type === "user" || previous.agent !== item.agent || previous.cli !== item.cli);
   return h(
     "div",
     { class: `chat-item ${item.type}` },
     speaker ? h("div", { class: "chat-speaker", textContent: toolName(item.agent, item.cli) }) : undefined,
-    body(item, cwd),
+    content,
   );
+}
+
+export function renderItem(item: ChatMessage, cwd: string, previous: ChatItem | undefined, diffs: ChatDiff[] = []): HTMLElement {
+  return itemShell(item, previous, body(item, cwd, diffs));
 }

@@ -10,7 +10,7 @@ function previewUrl(baseDir: string, href: string): string | undefined {
     if (part === "..") parts.pop();
     else parts.push(part);
   }
-  return `cage-preview://local/${parts.map(encodeURIComponent).join("/")}`;
+  return `cagemate-preview://local/${parts.map(encodeURIComponent).join("/")}`;
 }
 
 function inline(text: string, baseDir: string): (Node | string)[] {
@@ -133,5 +133,5 @@ export function renderMarkdown(source: string, baseDir: string): HTMLElement {
 }
 
 export function previewHref(file: string): string {
-  return `cage-preview://local/${file.split("/").filter(Boolean).map(encodeURIComponent).join("/")}`;
+  return `cagemate-preview://local/${file.split("/").filter(Boolean).map(encodeURIComponent).join("/")}`;
 }

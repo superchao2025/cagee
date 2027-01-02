@@ -13,7 +13,7 @@ import { ensureDirs, paths } from "../src/core/paths";
 import { EXIT_IP, FakeGuest, location, tempDir } from "./helpers";
 
 beforeEach(() => {
-  process.env.CAGEE_HOME = tempDir();
+  process.env.CAGEMATE_HOME = tempDir();
   ensureDirs();
 });
 

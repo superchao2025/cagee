@@ -131,7 +131,7 @@ export class FakeVm implements VmLike {
 
   async start(config: Config): Promise<void> {
     this.running = true;
-    this.mountedWorkspaces = outermostDirs([...(config.shareRoots ?? []), ...config.workspaces]);
+    this.mountedWorkspaces = outermostDirs(config.workspaces);
     this.mountedDependencies = mountDependencies(config);
     this.appliedHostBuild = config.hostBridge.hostBuild;
     this.appliedCpus = config.vm.cpus;

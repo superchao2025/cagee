@@ -180,7 +180,7 @@ const PERMISSION_FLAGS: Record<Agent, string[]> = {
 
 /** 每个动作固定复用的脚本，相对项目目录；子目录里的应用各用各的。 */
 export function scriptPath(action: QuickAction, app = ""): string {
-  return `.cagee/scripts/${app ? `${app}/` : ""}${action}.sh`;
+  return `.cagemate/scripts/${app ? `${app}/` : ""}${action}.sh`;
 }
 
 /** 命令行里带空格的路径加引号。 */
@@ -235,7 +235,8 @@ function scriptRules(action: QuickAction, macSteps: boolean, app = ""): string[]
   return [
     `脚本优先：这个操作固定用项目目录下的 ${script} 完成。`,
     `- 脚本已存在就直接用 bash ${script} 执行，不要重新分析项目；执行成功时不要改脚本。`,
-    "- 脚本不存在时，按下面的要求分析项目并写好脚本，再执行它。同时写入 .cagee/.gitignore（内容为一行 *），让脚本不进 git。",
+    "- 项目里只有旧的 .cagee 目录时，先把它改名为 .cagemate，并把脚本里引用的 .cagee 一起改掉。",
+    "- 脚本不存在时，按下面的要求分析项目并写好脚本，再执行它。同时写入 .cagemate/.gitignore（内容为一行 *），让脚本不进 git。",
     "- 需要我处理时，脚本打印“需要处理：原因”后以退出码 2 结束。",
     "- 脚本报错或以退出码 2 结束时，按下面“遇到问题”处理后重跑脚本，直到任务完成。能自动处理的情况补进脚本，下次不再卡住；不要绕开脚本手工执行。",
     "- 脚本在虚拟机里运行，开头先切到项目目录，用 set -euo pipefail，自己检查结果，失败时返回非 0。",
@@ -427,7 +428,7 @@ export function actionPrompt(action: QuickAction, hostBuild: boolean, options: P
     return ids?.length ? `${text}\n本次选中的真机：${ids.join("、")}。每台各执行一次 bash ${quoted(scriptPath(item, app))} <设备编号>。` : text;
   };
   // 用户改过的提示词里没有应用信息，所以接在最后。
-  const tail = app && isDeployAction(action) ? [`本次应用：项目子目录 ${quoted(app)}。只构建和部署这个应用，构建命令在该目录下执行，脚本仍放在项目目录的 .cagee 里。`] : [];
+  const tail = app && isDeployAction(action) ? [`本次应用：项目子目录 ${quoted(app)}。只构建和部署这个应用，构建命令在该目录下执行，脚本仍放在项目目录的 .cagemate 里。`] : [];
   if (isDeviceAction(action) && devices.length > 1) {
     return [
       `本次要部署到 ${devices.length} 个目标：${devices.map((item) => ACTION_TITLE[item]).join("、")}。按顺序逐个完成下面各目标的要求；某个目标要等我处理时记下原因，先做下一个，最后汇总每个目标的结果。`,

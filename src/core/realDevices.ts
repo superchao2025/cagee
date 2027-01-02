@@ -59,7 +59,7 @@ export async function listRealDevices(platform: DevicePlatform): Promise<RealDev
     await ensureAdbServer();
     return androidDevices(await listDevices());
   }
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "cagee-devices-"));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "cagemate-devices-"));
   const file = path.join(dir, "devices.json");
   try {
     await run("/usr/bin/xcrun", ["devicectl", "list", "devices", "--json-output", file], { env: completeBuildEnv(process.env), timeout: 30_000 });

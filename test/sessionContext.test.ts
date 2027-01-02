@@ -7,8 +7,8 @@ import { applyContext } from "../src/guest/common";
 import { tempDir } from "./helpers";
 
 const root = tempDir("sc-");
-// 不读本机真实的 ~/.cagee。
-process.env.CAGEE_HOME = path.join(root, "cagee");
+// 不读本机真实的 ~/.cagemate。
+process.env.CAGEMATE_HOME = path.join(root, "Cagemate");
 const project = path.join(root, "app");
 for (const file of [
   "server/pom.xml",

@@ -119,7 +119,7 @@ export class Shells {
       if (this.items.get(item.info.id) !== item) return;
       item.info.running = false;
       item.info.exitCode = exitCode;
-      this.write(item, `\r\n\x1b[90m[cage] 命令行已退出（退出码 ${exitCode}）\x1b[0m\r\n`);
+      this.write(item, `\r\n\x1b[90m[cagemate] 命令行已退出（退出码 ${exitCode}）\x1b[0m\r\n`);
       this.changed();
     });
     this.changed();

@@ -81,7 +81,7 @@ describe("项目分组", () => {
 
 describe("项目分组配置", () => {
   beforeEach(() => {
-    process.env.CAGEE_HOME = tempDir();
+    process.env.CAGEMATE_HOME = tempDir();
     ensureDirs();
   });
 

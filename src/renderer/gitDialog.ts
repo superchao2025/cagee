@@ -54,7 +54,7 @@ function openInitDialog(project: string): void {
     confirm.disabled = true;
     error.textContent = "";
     try {
-      await window.cage.git.init(project, {
+      await window.cagemate.git.init(project, {
         branch: fields.branch.value,
         remote: fields.remote.value,
         userName: fields.userName.value,
@@ -99,7 +99,7 @@ function openInitDialog(project: string): void {
   );
   document.querySelector(".dialog")?.classList.add("panel-dialog");
 
-  void window.cage.git.initDefaults().then(
+  void window.cagemate.git.initDefaults().then(
     (defaults) => {
       for (const key of Object.keys(fields) as (keyof typeof fields)[]) {
         fields[key].value = defaults[key];
@@ -122,7 +122,7 @@ export function openGitDialog(project: string): void {
 
   const reload = async () => {
     try {
-      repos = await window.cage.git.repos(project);
+      repos = await window.cagemate.git.repos(project);
       failure = "";
     } catch (err) {
       failure = message(err);
@@ -150,14 +150,14 @@ export function openGitDialog(project: string): void {
 
   const pull = (repo: GitRepo) =>
     exclusive(repo, "更新中…", async () => {
-      const next = await window.cage.git.pull(repo.path);
+      const next = await window.cagemate.git.pull(repo.path);
       repos = repos?.map((item) => (item.path === repo.path ? { ...next, name: repo.name } : item));
       toast(conflicted(next) ? "更新产生了冲突，点“处理冲突”交给 Agent" : `${repo.name} 已更新`);
     });
 
   const switchTo = (repo: GitRepo, branch: GitBranch) =>
     exclusive(repo, "切换中…", async () => {
-      await window.cage.git.switch(repo.path, branch.name);
+      await window.cagemate.git.switch(repo.path, branch.name);
       await reload();
       toast(`${repo.name} 已切换到 ${branch.name}`);
     });
@@ -166,7 +166,7 @@ export function openGitDialog(project: string): void {
   const pickBranch = async (repo: GitRepo, anchor: HTMLElement) => {
     let branches: GitBranch[];
     try {
-      branches = await window.cage.git.branches(repo.path);
+      branches = await window.cagemate.git.branches(repo.path);
     } catch (err) {
       failure = message(err);
       return render();

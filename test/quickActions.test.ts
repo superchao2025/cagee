@@ -98,7 +98,7 @@ describe("快捷操作的启动参数", () => {
       expect(prompt).toContain("退出码 2");
       expect(followUpInput(action, true)).toContain(script);
     }
-    expect(actionPrompt("resolve", true)).not.toContain(".cagee/scripts");
+    expect(actionPrompt("resolve", true)).not.toContain(".cagemate/scripts");
   });
 
   it("kubeconfig 里的证书文件会收成内嵌数据", () => {
@@ -139,7 +139,7 @@ describe("快捷操作的启动参数", () => {
     const options = { prompts: { "deploy-ios": "装到我的手机" }, devices: ["deploy-android", "deploy-ios"] as DeviceAction[] };
     const prompt = actionPrompt("deploy-android", true, options);
     expect(prompt).toContain("【目标 1：部署到 Android 真机】");
-    expect(prompt).toContain("bash .cagee/scripts/deploy-android.sh");
+    expect(prompt).toContain("bash .cagemate/scripts/deploy-android.sh");
     expect(prompt).toContain("【目标 2：部署到 iOS 真机】\n装到我的手机");
     expect(followUpInput("deploy-android", true, options)).not.toContain("\n");
     expect(actionPrompt("deploy-ios", true, { ...options, devices: ["deploy-ios"] })).toBe("装到我的手机");
@@ -149,14 +149,14 @@ describe("快捷操作的启动参数", () => {
     const serials = cleanSerials({ "deploy-android": ["abc123", "-x", "a b"], "deploy-mac": ["mac"] });
     expect(serials).toEqual({ "deploy-android": ["abc123"] });
     const prompt = actionPrompt("deploy-android", true, { devices: ["deploy-android"], serials });
-    expect(prompt).toContain("本次选中的真机：abc123。每台各执行一次 bash .cagee/scripts/deploy-android.sh <设备编号>");
+    expect(prompt).toContain("本次选中的真机：abc123。每台各执行一次 bash .cagemate/scripts/deploy-android.sh <设备编号>");
   });
 
   it("子目录里的应用用自己的脚本，并在指令里写明只部署它", () => {
     const prompt = actionPrompt("deploy-ios", true, { app: "apps/my app" });
-    expect(prompt).toContain("bash '.cagee/scripts/apps/my app/deploy-ios.sh'");
+    expect(prompt).toContain("bash '.cagemate/scripts/apps/my app/deploy-ios.sh'");
     expect(prompt).toContain("项目子目录 'apps/my app'");
-    expect(actionPrompt("deploy-env", true, { app: "order" })).toContain(".cagee/scripts/order/deploy-env.sh");
+    expect(actionPrompt("deploy-env", true, { app: "order" })).toContain(".cagemate/scripts/order/deploy-env.sh");
     for (const bad of ["../x", "/etc", "a//b", "-x", "a'b", "a$(id)"]) expect(isAppDir(bad)).toBe(false);
     expect(isAppDir("服务/order")).toBe(true);
   });
@@ -175,7 +175,7 @@ describe("快捷操作的启动参数", () => {
   });
 
   it("没开启在 Mac 上编译时，脚本约定里不出现 Mac 脚本", () => {
-    expect(actionPrompt("start", true)).toContain("mac ./.cagee/scripts/start.mac.sh");
+    expect(actionPrompt("start", true)).toContain("mac ./.cagemate/scripts/start.mac.sh");
     expect(actionPrompt("start", false)).not.toContain(".mac.sh");
     expect(actionPrompt("commit", true)).not.toContain(".mac.sh");
   });
@@ -214,7 +214,7 @@ describe("快捷操作会话", () => {
   let daemon: Daemon;
 
   beforeEach(async () => {
-    process.env.CAGEE_HOME = tempDir();
+    process.env.CAGEMATE_HOME = tempDir();
     ensureDirs();
     workspace = checkWorkspace(tempDir("ws-"));
     execFileSync("git", ["init", "-q", workspace]);

@@ -105,7 +105,7 @@ const escapeHtml = (text: string) => text.replace(/[&<>"]/g, (char) => `&#${char
 
 function page(response: http.ServerResponse, status: number, message: string): void {
   response.writeHead(status, { "content-type": "text/html; charset=utf-8", "cache-control": "no-store", connection: "close" });
-  response.end(`<!doctype html><meta charset="utf-8"><title>cagee</title><p style="font:16px system-ui;margin:48px">${escapeHtml(message)}</p>`);
+  response.end(`<!doctype html><meta charset="utf-8"><title>Cagemate</title><p style="font:16px system-ui;margin:48px">${escapeHtml(message)}</p>`);
 }
 
 export class McpOauth {
@@ -316,7 +316,7 @@ export class McpOauth {
               jsonrpc: "2.0",
               id: 1,
               method: "initialize",
-              params: { protocolVersion: "2025-03-26", capabilities: {}, clientInfo: { name: "cagee", version: "0.1.0" } },
+              params: { protocolVersion: "2025-03-26", capabilities: {}, clientInfo: { name: "Cagemate", version: "0.1.0" } },
             }),
           }),
     });
@@ -343,7 +343,7 @@ export class McpOauth {
     };
     const methods = strings(data.code_challenge_methods_supported);
     if (methods.length && !methods.includes("S256")) throw new Error("授权服务器不支持 PKCE（S256）");
-    if (!data.registration_endpoint) throw new Error("该服务不支持动态客户端注册，无法在 cagee 里登录");
+    if (!data.registration_endpoint) throw new Error("该服务不支持动态客户端注册，无法在 Cagemate 里登录");
 
     // 令牌的受众只能是这个服务所在的站点。
     const declared = str(resourceData?.resource);
@@ -366,7 +366,7 @@ export class McpOauth {
       method: "POST",
       headers: { "content-type": "application/json", accept: "application/json" },
       body: JSON.stringify({
-        client_name: "cagee",
+        client_name: "Cagemate",
         redirect_uris: [redirectUri],
         grant_types: ["authorization_code", "refresh_token"],
         response_types: ["code"],
@@ -378,7 +378,7 @@ export class McpOauth {
     const clientId = str(data?.client_id);
     if (result.status >= 300 || !clientId) {
       const reason = str(data?.error_description) || str(data?.error) || `HTTP ${result.status}`;
-      throw new Error(`该服务不接受客户端注册，无法在 cagee 里登录（${reason.slice(0, 200)}）`);
+      throw new Error(`该服务不接受客户端注册，无法在 Cagemate 里登录（${reason.slice(0, 200)}）`);
     }
     return { clientId, clientSecret: str(data?.client_secret), basicAuth: data?.token_endpoint_auth_method === "client_secret_basic" };
   }

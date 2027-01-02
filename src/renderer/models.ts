@@ -39,7 +39,7 @@ export function loadModels(agent: Agent, force = false): void {
   const state = stateOf(agent);
   if (state.loading || (!force && Date.now() - state.loadedAt < RELOAD_MS)) return;
   state.loading = true;
-  void window.cage
+  void window.cagemate
     .api<{ models: ModelOption[] }>("POST", "/models", { agent })
     .then((value) => {
       state.models = value.models ?? [];

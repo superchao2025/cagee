@@ -27,7 +27,9 @@ export function acpCommand(
   if (agent === "cursor") {
     return dialect === "grok"
       ? { command: [resolve("grok"), "agent", "stdio"], env: {} }
-      : { command: [resolve("agent"), "acp"], env: {} };
+      // ACP 没有询问是否信任目录的界面，未信任的项目会拒绝建会话。--trust 是全局参数，放在 acp 前面；
+      // 它只信任当前目录，命令和改动仍要用户确认。
+      : { command: [resolve("agent"), "--trust", "acp"], env: {} };
   }
   const entry = path.join(ACP_DIR, "node_modules", ADAPTERS[agent], "dist", "index.js");
   return {

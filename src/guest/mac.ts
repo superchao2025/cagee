@@ -38,7 +38,7 @@ export function wrapperCall(args: readonly string[], exists: (file: string) => b
 
 function localJava(args: string[]): void {
   if (!fs.existsSync(GUEST_JAVA)) {
-    process.stderr.write("[cagee] 虚拟机里没有 Java。编译请直接用 ./gradlew、./mvnw 或 gradle、mvn，会在 Mac 上执行；其他 Java 程序用 mac java …\n");
+    process.stderr.write("[Cagemate] 虚拟机里没有 Java。编译请直接用 ./gradlew、./mvnw 或 gradle、mvn，会在 Mac 上执行；其他 Java 程序用 mac java …\n");
     process.exitCode = 127;
     return;
   }
@@ -58,7 +58,7 @@ function runOnMac(call: MacCall): void {
   const send = (frame: unknown) => socket.write(`${JSON.stringify(frame)}\n`);
   const fail = (message: string) => {
     const channel = call.tool === "mcp" ? "MCP 管理" : call.tool === "config" ? "配置管理" : "本机构建";
-    process.stderr.write(`[cagee] ${channel}通道：${message}\n`);
+    process.stderr.write(`[Cagemate] ${channel}通道：${message}\n`);
     process.exit(1);
   };
 
@@ -112,8 +112,8 @@ function main(name: string, args: string[]): void {
       return;
     }
     // 环境 agent 再申请环境会排在自己后面，永远等不到。
-    if (tool === "env" && rest[0] === "need" && process.env.CAGEE_ENV_AGENT) {
-      process.stderr.write("[cagee] 环境配置员不能执行 mac env need，请用 mac env probe 和 mac env install\n");
+    if (tool === "env" && rest[0] === "need" && process.env.CAGEMATE_ENV_AGENT) {
+      process.stderr.write("[Cagemate] 环境配置员不能执行 mac env need，请用 mac env probe 和 mac env install\n");
       process.exitCode = 1;
       return;
     }
@@ -123,8 +123,8 @@ function main(name: string, args: string[]): void {
     const call = wrapperCall(args);
     return call ? runOnMac(call) : localJava(args);
   }
-  // cage-mcp、cage-config 借同一条通道交给宿主，只记录配置，不在本机执行命令。
-  const tools: Record<string, string> = { "cage-mcp": "mcp", "cage-config": "config" };
+  // cagemate-mcp、cagemate-config 借同一条通道交给宿主，只记录配置，不在本机执行命令。
+  const tools: Record<string, string> = { "cagemate-mcp": "mcp", "cagemate-config": "config" };
   runOnMac({ tool: tools[name] ?? name, args });
 }
 

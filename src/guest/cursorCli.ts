@@ -153,14 +153,14 @@ export function resolveCursorLaunch(
   pinCliLinks(home, env);
   if (preferred === "grok") {
     const grok = findGrokCliBinary(home, env);
-    if (!grok) throw new Error("虚拟机内尚未安装 Grok CLI，请运行 cage up 完成安装");
+    if (!grok) throw new Error("虚拟机内尚未安装 Grok CLI，请运行 cagemate up 完成安装");
     return { binary: grok, dialect: "grok" };
   }
   const cursor = findCursorCliBinary(home, env);
   if (cursor) return { binary: cursor, dialect: "cursor" };
   const agent = whichCommand("agent", env);
   if (cursorAgentUsable(agent, env)) return { binary: agent, dialect: "cursor" };
-  throw new Error("虚拟机内尚未安装 Cursor CLI，请运行 cage up 完成安装");
+  throw new Error("虚拟机内尚未安装 Cursor CLI，请运行 cagemate up 完成安装");
 }
 
 /** 按实际要启动的 CLI 补齐环境变量。 */

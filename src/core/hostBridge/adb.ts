@@ -245,7 +245,7 @@ export function deviceService(service: string, serial: string, hostPort: AdbCont
     if (mapped == null) throw new Error(`虚拟机端口 ${guestPort} 尚未接到本机。请先在虚拟机里启动该服务，并确认端口映射已开启`);
     return `reverse:forward:${norebind}tcp:${devicePort};tcp:${mapped}`;
   }
-  throw new Error(`cagee 不允许这个 adb 请求：${service.slice(0, 80)}`);
+  throw new Error(`Cagemate 不允许这个 adb 请求：${service.slice(0, 80)}`);
 }
 
 function pipe(client: net.Socket, reader: Reader, upstream: Upstream): void {
@@ -330,7 +330,7 @@ async function hostCommand(client: net.Socket, context: AdbContext, serial: () =
   if (["get-state", "get-serialno", "get-devpath", "features"].includes(command) || WAIT_FOR.test(command)) {
     return replyOnly(client, context.serverPort, `host-serial:${await serial()}:${command}`);
   }
-  throw new Error(`cagee 不允许这个 adb 请求：${command.slice(0, 80)}`);
+  throw new Error(`Cagemate 不允许这个 adb 请求：${command.slice(0, 80)}`);
 }
 
 async function transport(client: net.Socket, reader: Reader, context: AdbContext, serial: string, tport: boolean): Promise<void> {
@@ -389,7 +389,7 @@ async function serve(client: net.Socket, context: AdbContext): Promise<void> {
     else if (request === `host:transport:${target}` || request === `host:tport:serial:${target}`) {
       serial = target!;
       if (!context.allowed(serial)) throw new Error(`device '${serial}' not found`);
-    } else throw new Error("cagee 不允许这个 adb 请求");
+    } else throw new Error("Cagemate 不允许这个 adb 请求");
     return transport(client, reader, context, serial, tport);
   }
 
@@ -453,7 +453,7 @@ async function serve(client: net.Socket, context: AdbContext): Promise<void> {
     }
     return hostCommand(client, context, () => pick(context, kind), command);
   }
-  throw new Error(`cagee 不允许这个 adb 请求：${request.slice(0, 80)}`);
+  throw new Error(`Cagemate 不允许这个 adb 请求：${request.slice(0, 80)}`);
 }
 
 export function handleAdb(client: net.Socket, context: AdbContext): void {

@@ -12,7 +12,7 @@ export function quote(value: string): string {
 export async function ensureKey(): Promise<string> {
   if (!fs.existsSync(paths.sshKey)) {
     await new Promise<void>((resolve, reject) => {
-      execFile("/usr/bin/ssh-keygen", ["-q", "-t", "ed25519", "-N", "", "-C", "cagee", "-f", paths.sshKey], (err) =>
+      execFile("/usr/bin/ssh-keygen", ["-q", "-t", "ed25519", "-N", "", "-C", "Cagemate", "-f", paths.sshKey], (err) =>
         err ? reject(err) : resolve(),
       );
     });

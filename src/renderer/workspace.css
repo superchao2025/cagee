@@ -139,13 +139,15 @@
   margin-left: auto;
   padding: 0 8px;
 }
-#ws-actions .icon-button {
+#ws-actions .icon-button,
+.ws-head-actions .icon-button {
   position: relative;
   padding: 4px;
   color: var(--muted);
 }
 #ws-actions .icon-button:hover,
-#ws-actions .icon-button.active {
+#ws-actions .icon-button.active,
+.ws-head-actions .icon-button:hover {
   color: var(--ink);
 }
 #ws-actions .icon-button.active {
@@ -327,6 +329,7 @@
 }
 #ws-side .files-side-head {
   flex: none;
+  height: 36px;
   gap: 8px;
   font-size: 12px;
   letter-spacing: 0;
@@ -340,6 +343,7 @@
 .ws-head-actions {
   display: flex;
   flex: none;
+  align-items: center;
   gap: 2px;
 }
 

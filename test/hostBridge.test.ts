@@ -185,7 +185,7 @@ describe("adb 过滤代理", () => {
   });
 
   it("通道关闭时只回答版本号", async () => {
-    blocked = "cagee 未开启 Android 设备";
+    blocked = "Cagemate 未开启 Android 设备";
     expect(await adbExchange(socketPath, ["host:version"])).toBe("OKAY00040029");
     expect(await adbExchange(socketPath, ["host:devices"])).toMatch(/^FAIL/);
     expect(adbRequests).toEqual([]);
@@ -209,7 +209,7 @@ function fakeDocker(): http.Server {
   const container = (id: string, owned: boolean) => ({
     Id: id,
     Name: owned ? "/mine" : "/mysql8",
-    Config: { Labels: owned ? { "dev.cagee.container": "1" } : {}, Env: ["MYSQL_ROOT_PASSWORD=topsecret"] },
+    Config: { Labels: owned ? { "dev.cagemate.container": "1" } : {}, Env: ["MYSQL_ROOT_PASSWORD=topsecret"] },
     State: { Status: "running" },
     HostConfig: { Binds: owned ? [`${path.join(shared, "data")}:/data`] : ["/Users/me/private:/data"] },
     Mounts: [{ Source: "/Users/me/private" }],
@@ -328,7 +328,7 @@ describe("Docker 白名单代理", () => {
     const body = JSON.parse(sent()[0]!.body);
     expect(body.HostConfig.PortBindings["80/tcp"][0].HostIp).toBe("127.0.0.1");
     expect(body.HostConfig.RestartPolicy.Name).toBe("no");
-    expect(body.Labels["dev.cagee.container"]).toBe("1");
+    expect(body.Labels["dev.cagemate.container"]).toBe("1");
     expect(sent()[0]!.url).toBe("/v1.47/containers/create?name=x");
   });
 
@@ -429,7 +429,7 @@ describe("Docker 白名单代理", () => {
     expect((await call("POST", "/build?t=a:1&version=1&ulimits=null")).status).toBe(200);
     const url = new URL(sent()[0]!.url, "http://docker");
     expect(url.searchParams.get("version")).toBe("2");
-    expect(JSON.parse(url.searchParams.get("labels")!)).toEqual({ "dev.cagee.image": "1" });
+    expect(JSON.parse(url.searchParams.get("labels")!)).toEqual({ "dev.cagemate.image": "1" });
   });
 
   it("attach 接管连接做双向传输，现有容器拒绝", async () => {

@@ -1,7 +1,10 @@
 // 设置页：统一管理的 MCP 服务。
+import { Bot, ChevronDown, ChevronRight, Globe, Plug, Plus, Radio, ShieldCheck, SlidersHorizontal, SquareTerminal, type IconNode } from "lucide";
 import type { Status } from "../core/daemon";
 import type { McpAuth, McpTarget, McpTool, McpTransport, McpView } from "../core/mcp";
-import { askConfirm, dialog, dropdown, h, heading, iconButton, toast } from "./dom";
+import { askConfirm, dialog, dropdown, h, keyed, toast, type MenuItem } from "./dom";
+import { lucide } from "./lucideIcon";
+import { apply, button, card, chip, danger, empty, emptyLine, errorText, formField, frame, glyph, moreButton, page, row, searchBox, section, segmented, shortPath, slot, spinner, toggle, withContextMenu } from "./settingsUi";
 import { act, agentName, post, refresh, startMcpInstall } from "./store";
 
 const targetName: Record<McpTarget, string> = { ...agentName, grok: "Grok" };
@@ -35,13 +38,13 @@ function needsSecrets(server: McpView): boolean {
   return server.auth === "basic" && (!server.username || !server.hasPassword);
 }
 
-const change = (route: string, body: unknown) => act(() => post(route, body));
+const change = (route: string, body: unknown) => apply(() => post(route, body));
 
-async function enable(server: McpView): Promise<void> {
+async function enable(server: McpView): Promise<boolean> {
   if (needsSecrets(server)) {
     toast("先填写密钥和环境变量，保存后再启用");
     openMcpForm(server);
-    return;
+    return false;
   }
   if (server.state === "pending") {
     const ok = await askConfirm(
@@ -56,9 +59,9 @@ async function enable(server: McpView): Promise<void> {
       ],
       "启用",
     );
-    if (!ok) return;
+    if (!ok) return false;
   }
-  await change("/mcp/toggle", { name: server.name, enabled: true });
+  return change("/mcp/toggle", { name: server.name, enabled: true });
 }
 
 async function remove(server: McpView): Promise<void> {
@@ -66,157 +69,238 @@ async function remove(server: McpView): Promise<void> {
   if (ok) await change("/mcp/remove", { name: server.name });
 }
 
-const textButton = (textContent: string, onclick: () => void, className = "") =>
-  h("button", { type: "button", class: className, textContent, onclick });
-
-/** 授权页在本机浏览器里打开，回调由 cagee 接收。 */
+/** 授权页在本机浏览器里打开，回调由 Cagemate 接收。 */
 const login = (server: McpView) =>
   act(async () => {
     const { url } = await post<{ url: string }>("/mcp/authorize", { name: server.name });
-    await window.cage.openHostLink(url);
+    await window.cagemate.openHostLink(url);
     toast("请在打开的浏览器页面里完成授权");
   });
 
-function loginButtons(server: McpView): HTMLElement | false {
-  if (server.auth !== "oauth" || server.state !== "enabled") return false;
-  return h(
-    "div",
-    { class: "mcp-actions" },
-    textButton(server.authorized ? "重新登录" : "登录", () => void login(server), server.authorized ? "" : "primary"),
-    server.authorized && textButton("退出登录", () => void change("/mcp/logout", { name: server.name })),
-  );
+const transportIcon: Record<McpTransport, IconNode> = { stdio: SquareTerminal, http: Globe, sse: Radio };
+const transportShort: Record<McpTransport, string> = { stdio: "本地命令", http: "HTTP", sse: "SSE" };
+
+interface Tools {
+  loading: boolean;
+  list?: McpTool[];
+  error?: string;
+  query: string;
 }
 
-function toolList(tools: McpTool[]): HTMLElement {
-  if (!tools.length) return h("p", { class: "muted", textContent: "这个服务没有提供工具" });
-  return h(
-    "div",
-    { class: "mcp-tools" },
-    ...tools.map((tool) =>
-      h(
-        "div",
-        { class: "mcp-tool" },
-        h("strong", { textContent: tool.name }),
-        h("div", { class: "muted", textContent: tool.description || "无说明" }),
-      ),
-    ),
-  );
-}
+const expanded = new Set<string>();
+const tools = new Map<string, Tools>();
+let filter = "";
+let repaint: () => void = () => undefined;
 
-async function showTools(server: McpView): Promise<void> {
-  const body = h("div", { class: "mcp-tools" }, h("p", { class: "muted", textContent: "正在读取服务列表…" }));
-  const close = dialog(`${server.name} 的服务`, body, [
-    h("button", { type: "button", class: "primary", textContent: "关闭", onclick: () => close() }),
-  ]);
-  document.querySelector(".dialog")?.classList.add("mcp-dialog");
+/** 代理的服务启用后才能经代理读取工具列表。 */
+const canList = (server: McpView) => !server.proxied || server.state === "enabled";
+
+async function loadTools(name: string): Promise<void> {
+  const entry: Tools = { loading: true, query: tools.get(name)?.query ?? "" };
+  tools.set(name, entry);
+  repaint();
   try {
-    const tools = await post<McpTool[]>("/mcp/tools", { name: server.name });
-    body.replaceChildren(toolList(tools));
+    entry.list = await post<McpTool[]>("/mcp/tools", { name });
   } catch (err) {
-    const message = (err as Error).message.replace(/^Error invoking remote method '[^']+': Error: /, "");
-    body.replaceChildren(h("p", { class: "error", textContent: message }));
+    entry.error = errorText(err);
   }
+  entry.loading = false;
+  repaint();
 }
 
-function serverRow(server: McpView): HTMLElement {
-  const pending = server.state === "pending";
-  const stateChip =
-    server.state === "enabled"
-      ? h("span", { class: "chip on", textContent: "已启用" })
-      : h("span", { class: pending ? "chip warn" : "chip", textContent: pending ? "待启用" : "已停用" });
-  return h(
-    "div",
-    { class: "mcp-row" },
+function flip(server: McpView): void {
+  if (!canList(server)) return;
+  if (!expanded.delete(server.name)) {
+    expanded.add(server.name);
+    const known = tools.get(server.name);
+    if (!known || known.error) return void loadTools(server.name);
+  }
+  repaint();
+}
+
+function toolPanel(server: McpView): HTMLElement {
+  const entry = tools.get(server.name);
+  const panel = h("div", { class: "set-tools" });
+  if (!entry || entry.loading) {
+    panel.append(h("div", { class: "set-state" }, spinner(), "正在读取工具列表…"));
+    return panel;
+  }
+  if (entry.error) {
+    panel.append(h("div", { class: "set-inline" }, h("span", { class: "error set-grow", textContent: entry.error }), button("重试", () => void loadTools(server.name), { small: true })));
+    return panel;
+  }
+  const all = entry.list ?? [];
+  if (!all.length) {
+    panel.append(h("div", { class: "set-desc", textContent: "这个服务没有提供工具" }));
+    return panel;
+  }
+  const list = h("div", { class: "set-tool-list" });
+  const paint = () => {
+    const found = all.filter((tool) => `${tool.name} ${tool.description ?? ""}`.toLowerCase().includes(entry.query));
+    list.replaceChildren(
+      ...(found.length
+        ? found.map((tool) =>
+            h(
+              "div",
+              {
+                class: "set-tool",
+                onclick: (event: MouseEvent) => {
+                  if (!getSelection()?.toString()) (event.currentTarget as HTMLElement).classList.toggle("open");
+                },
+              },
+              h("code", { textContent: tool.name }),
+              h("div", { class: "set-desc", textContent: tool.description || "无说明" }),
+            ),
+          )
+        : [emptyLine("没有匹配的工具")]),
+    );
+  };
+  paint();
+  panel.append(
     h(
       "div",
-      { class: "mcp-head" },
-      h("strong", { textContent: server.name }),
-      stateChip,
-      server.auth === "oauth" &&
-        server.state === "enabled" &&
-        h("span", { class: server.authorized ? "chip on" : "chip warn", textContent: server.authorized ? "已登录" : "待登录" }),
-      h("span", { class: "spacer" }),
-      server.state === "enabled"
-        ? textButton("停用", () => void change("/mcp/toggle", { name: server.name, enabled: false }))
-        : textButton("启用", () => void enable(server), pending ? "primary" : ""),
-      // 代理的服务启用后才能经代理读取工具列表。
-      (!server.proxied || server.state === "enabled") && textButton("服务", () => void showTools(server)),
-      textButton("编辑", () => openMcpForm(server)),
-      iconButton("trash", "删除", () => void remove(server)),
+      { class: "set-inline" },
+      h("span", { class: "set-note set-grow", textContent: `${all.length} 个工具` }),
+      ...(all.length > 5
+        ? [
+            searchBox("搜索工具", entry.query, (value) => {
+              entry.query = value;
+              paint();
+            }),
+          ]
+        : []),
     ),
-    h("div", { class: "mcp-target", textContent: commandLine(server) }),
-    loginButtons(server),
+    list,
   );
+  return panel;
+}
+
+const targetTags = (server: McpView): HTMLElement =>
+  h("span", { class: "set-tags" }, ...server.targets.map((target) => h("span", { class: `set-tag ${target}`, textContent: targetName[target] })));
+
+function serverRow(server: McpView): HTMLElement {
+  const enabled = server.state === "enabled";
+  const pending = server.state === "pending";
+  const open = expanded.has(server.name) && canList(server);
+  const target = commandLine(server);
+  const items = (): MenuItem[] => [
+    ...(canList(server) ? [{ label: open ? "收起工具" : "查看工具", action: () => flip(server) }] : []),
+    ...(open ? [{ label: "重新读取工具", action: () => void loadTools(server.name) }] : []),
+    { label: "编辑", action: () => openMcpForm(server) },
+    ...(server.auth === "oauth" && enabled && server.authorized
+      ? [
+          { label: "重新登录", action: () => void login(server) },
+          { label: "退出登录", action: () => void change("/mcp/logout", { name: server.name }) },
+        ]
+      : []),
+    danger("删除", () => void remove(server)),
+  ];
+  const head = row({
+    icon: glyph(transportIcon[server.transport], pending ? "warn" : enabled ? "on" : ""),
+    title: server.name,
+    badges: [
+      chip(transportShort[server.transport]),
+      server.proxied && h("span", { class: "set-safe", title: "经 Cagemate 代理，密钥只保存在本机" }, lucide(ShieldCheck)),
+      enabled && server.auth === "oauth" && chip(server.authorized ? "已登录" : "待登录", server.authorized ? "on" : "warn"),
+      canList(server) && h("span", { class: "set-caret" }, lucide(open ? ChevronDown : ChevronRight)),
+    ],
+    desc: h(
+      "div",
+      { class: "set-mcp-meta" },
+      h("div", { class: "set-desc clip mono", textContent: target, title: target }),
+      pending && server.source === "agent" && h("div", { class: "set-desc clip", textContent: `由会话里的 Agent 添加${server.project ? ` · ${shortPath(server.project)}` : ""}` }),
+      targetTags(server),
+    ),
+    controls: pending
+      ? [button("删除", () => void remove(server), { small: true }), button("启用", () => void enable(server), { small: true, primary: true })]
+      : [
+          needsLogin(server) && button("登录", () => void login(server), { small: true, primary: true }),
+          moreButton(items),
+          toggle(`启用 ${server.name}`, enabled, (next) => (next ? enable(server) : change("/mcp/toggle", { name: server.name, enabled: false }))),
+        ],
+    class: ["set-mcp-row", canList(server) && "clickable", !enabled && !pending && "off"].filter(Boolean).join(" "),
+  });
+  head.onclick = () => flip(server);
+  withContextMenu(head, items);
+  return h("div", { class: "set-mcp" }, head, open && toolPanel(server));
 }
 
 const lines = (value: string) => value.split("\n").map((line) => line.trim()).filter(Boolean);
 
-function row(label: string, control: HTMLElement): HTMLElement {
-  return h("div", { class: "field" }, h("span", { textContent: label }), control);
-}
-
 /** 新增或编辑。密钥框留空表示保持原值。 */
 export function openMcpForm(server?: McpView): void {
   const kept = (set?: boolean) => (set ? "已设置，留空不变" : "");
-  const name = h("input", { value: server?.name ?? "", placeholder: "字母开头，如 github", maxLength: 40 });
-  const transport = dropdown(server?.transport ?? "http", options(transportName), () => sync());
-  const url = h("input", { value: server?.url ?? "", placeholder: "https://example.com/mcp" });
+  const name = h("input", { value: server?.name ?? "", placeholder: "字母开头，如 github", maxLength: 40, spellcheck: false });
+  const transport = segmented<McpTransport>(
+    server?.transport ?? "http",
+    (["http", "sse", "stdio"] as McpTransport[]).map((value) => ({ value, label: transportShort[value], icon: lucide(transportIcon[value]), title: transportName[value] })),
+    () => sync(),
+  );
+  const url = h("input", { value: server?.url ?? "", placeholder: "https://example.com/mcp", spellcheck: false });
   const auth = dropdown(server?.auth ?? "none", options(authName), () => sync());
   const token = h("input", { type: "password", placeholder: kept(server?.hasToken) });
-  const header = h("input", { value: server?.header || "X-API-Key" });
-  const username = h("input", { value: server?.username ?? "" });
+  const header = h("input", { value: server?.header || "X-API-Key", spellcheck: false });
+  const username = h("input", { value: server?.username ?? "", spellcheck: false });
   const password = h("input", { type: "password", placeholder: kept(server?.hasPassword) });
-  const command = h("input", { value: server?.command ?? "", placeholder: "npx" });
+  const command = h("input", { value: server?.command ?? "", placeholder: "npx", spellcheck: false });
   const args = h("textarea", {
-    class: "context-input",
+    class: "context-input mono",
     rows: 3,
+    spellcheck: false,
     value: server?.args.join("\n") ?? "",
-    placeholder: "每行一个参数，例如：\n-y\n@modelcontextprotocol/server-everything",
+    placeholder: "-y\n@modelcontextprotocol/server-everything",
   });
   const env = h("textarea", {
-    class: "context-input",
+    class: "context-input mono",
     rows: 3,
+    spellcheck: false,
     value: server?.env.map((item) => `${item.name}=`).join("\n") ?? "",
-    placeholder: "每行一个，格式 名称=值",
+    placeholder: "API_KEY=xxxx",
   });
-  const boxes = targets.map((target) => ({
-    target,
-    box: h("input", { type: "checkbox", checked: server ? server.targets.includes(target) : true }),
-  }));
+  const chosen = new Set<McpTarget>(server ? server.targets : targets);
+  const picks = targets.map((target) => {
+    const pick = h("button", { type: "button", class: `set-pick ${target}`, textContent: targetName[target] });
+    const paint = () => {
+      pick.classList.toggle("active", chosen.has(target));
+      pick.setAttribute("aria-pressed", String(chosen.has(target)));
+    };
+    pick.onclick = () => {
+      if (!chosen.delete(target)) chosen.add(target);
+      paint();
+    };
+    paint();
+    return pick;
+  });
 
-  const tokenRow = row("密钥", token);
-  const headerRow = row("请求头名称", header);
-  const userRow = row("用户名", username);
-  const passwordRow = row("密码", password);
-  const oauthHint = h("p", {
-    class: "muted",
-    textContent: "保存后在列表里点“登录”，在本机浏览器里完成授权。只需登录一次，所有工具和账号共用。",
-  });
-  const authRow = row("认证方式", auth);
-  const remote = h("div", { class: "settings-form" }, row("地址", url), authRow, headerRow, tokenRow, userRow, passwordRow, oauthHint);
+  const tokenRow = formField("密钥", token);
+  const headerRow = formField("请求头名称", header);
+  const basicRow = h("div", { class: "set-pair" }, formField("用户名", username), formField("密码", password));
+  const oauthHint = h("div", { class: "set-desc", textContent: "保存后在列表里点“登录”，在本机浏览器里完成授权。只需登录一次，所有工具和账号共用。" });
+  const sseHint = h("div", { class: "set-desc", textContent: "Codex 不支持 SSE。" });
+  const remote = h("div", { class: "set-form" }, formField("地址", url), sseHint, formField("认证方式", auth), headerRow, tokenRow, basicRow, oauthHint);
   const local = h(
     "div",
-    { class: "settings-form" },
-    row("命令", command),
-    h("span", { textContent: "参数" }),
-    args,
-    h("span", { textContent: server?.env.some((item) => item.set) ? "环境变量（已设置的值留空不变）" : "环境变量" }),
-    env,
+    { class: "set-form" },
+    formField("命令", command),
+    formField("参数", args, "每行一个参数"),
+    formField("环境变量", env, server?.env.some((item) => item.set) ? "每行一个 名称=值，已设置的值留空不变" : "每行一个 名称=值"),
   );
   function sync(): void {
     const stdio = transport.value === "stdio";
     remote.hidden = stdio;
     local.hidden = !stdio;
+    sseHint.hidden = transport.value !== "sse";
     headerRow.hidden = auth.value !== "apikey";
     tokenRow.hidden = auth.value !== "bearer" && auth.value !== "apikey";
-    userRow.hidden = passwordRow.hidden = auth.value !== "basic";
+    basicRow.hidden = auth.value !== "basic";
     oauthHint.hidden = auth.value !== "oauth";
   }
   sync();
 
-  const error = h("div", { class: "error" });
+  const error = h("div", { class: "error set-form-error" });
   const save = h("button", { type: "button", class: "primary", textContent: "保存", onclick: () => void submit() });
   const submit = async () => {
+    if (save.disabled) return;
     const stdio = transport.value === "stdio";
     const variables = Object.fromEntries(
       lines(env.value).map((line) => {
@@ -236,7 +320,7 @@ export function openMcpForm(server?: McpView): void {
       header: header.value,
       username: username.value,
       password: password.value,
-      targets: boxes.filter((item) => item.box.checked).map((item) => item.target),
+      targets: targets.filter((target) => chosen.has(target)),
     };
     save.disabled = true;
     error.textContent = "";
@@ -244,7 +328,7 @@ export function openMcpForm(server?: McpView): void {
       await post("/mcp/save", { server: body, original: server?.name ?? "" });
       close();
     } catch (err) {
-      const message = (err as Error).message.replace(/^Error invoking remote method '[^']+': Error: /, "");
+      const message = errorText(err);
       // 配置已经存下、只是没写进虚拟机时关掉表单，免得再次保存撞上同名。
       if (message.startsWith("已保存")) {
         close();
@@ -254,40 +338,47 @@ export function openMcpForm(server?: McpView): void {
         save.disabled = false;
       }
     }
+    if (server) {
+      tools.delete(server.name);
+      expanded.delete(server.name);
+    }
     await refresh();
+    repaint();
   };
 
   const structured = h(
     "div",
-    { class: "settings-form" },
-    row("名称", name),
-    row("传输方式", transport),
+    { class: "set-form" },
+    formField("名称", name),
+    formField("连接方式", transport.node),
     remote,
     local,
-    h("span", { textContent: "适用工具" }),
-    h("div", { class: "mcp-targets" }, ...boxes.map((item) => h("label", {}, item.box, targetName[item.target]))),
+    formField("适用工具", h("div", { class: "set-picks" }, ...picks)),
   );
   const instructions = h("textarea", {
-    class: "context-input mcp-agent-input",
+    class: "context-input mono mcp-agent-input",
     rows: 10,
-    placeholder: "粘贴安装说明、配置或命令，例如：\ncage-mcp add github -- npx -y @modelcontextprotocol/server-github\n或 README 里的 mcpServers JSON",
+    spellcheck: false,
+    placeholder: "粘贴安装说明、配置或命令，例如：\ncagemate-mcp add github -- npx -y @modelcontextprotocol/server-github\n或 README 里的 mcpServers JSON",
   });
   const agentPane = h(
     "div",
-    { class: "settings-form", hidden: true },
-    h("p", {
-      class: "muted",
-      textContent: "由快捷任务里配置的工具按说明安装，过程在左侧“通用 Agent”里查看。添加后是待启用，需要在列表里确认。",
-    }),
+    { class: "set-form", hidden: true },
     instructions,
+    h("div", { class: "set-desc", textContent: "由快捷任务里配置的工具按说明安装，过程在左侧“通用 Agent”里查看。添加后需要在列表里确认启用。" }),
   );
   const method = server
     ? undefined
-    : dropdown("structured", [
-        ["structured", "结构化"],
-        ["agent", "Agent"],
-      ], () => syncMethod());
-  const start = h("button", { type: "button", class: "primary", textContent: "开始添加", hidden: true, onclick: () => submitAgent() });
+    : segmented<"structured" | "agent">(
+        "structured",
+        [
+          { value: "structured", label: "手动填写", icon: lucide(SlidersHorizontal) },
+          { value: "agent", label: "让 Agent 安装", icon: lucide(Bot) },
+        ],
+        () => syncMethod(),
+      );
+  method?.node.classList.add("fill");
+  const start = h("button", { type: "button", class: "primary", textContent: "开始安装", hidden: true, onclick: () => submitAgent() });
   function syncMethod(): void {
     const agent = method?.value === "agent";
     structured.hidden = agent;
@@ -309,14 +400,19 @@ export function openMcpForm(server?: McpView): void {
   const form = h(
     "form",
     {
-      class: "settings-form mcp-form",
+      class: "set-form",
       onsubmit: (event: Event) => {
         event.preventDefault();
         if (method?.value === "agent") submitAgent();
         else void submit();
       },
+      onkeydown: (event: KeyboardEvent) => {
+        if (event.key !== "Enter" || event.isComposing || !(event.target instanceof HTMLInputElement)) return;
+        event.preventDefault();
+        void submit();
+      },
     },
-    method && row("添加方式", method),
+    method?.node,
     structured,
     !server && agentPane,
     error,
@@ -326,20 +422,55 @@ export function openMcpForm(server?: McpView): void {
     save,
     ...(server ? [] : [start]),
   ]);
-  document.querySelector(".dialog")?.classList.add("mcp-dialog");
   if (!server) name.focus();
 }
 
-export function mcpTab(status: Status): HTMLElement {
-  const servers = status.mcp ?? [];
-  return h(
-    "div",
-    { class: "settings-form settings-section" },
-    heading(
-      "MCP 服务",
-      "cagee 把这里启用的服务写进虚拟机里 Claude Code、Codex、Cursor 和 Grok 的配置，新开的会话生效；你在虚拟机里自己添加的服务保持原样。流量经过检查网关，只能连公网地址或虚拟机内的 127.0.0.1。公网远程服务由 cagee 代理，密钥和登录令牌只保存在本机，虚拟机里读不到；本地命令的环境变量和虚拟机内服务的密钥仍写在虚拟机配置里。添加时可以填表，也可以选 Agent 方式并粘贴安装说明。会话里的 agent 可以用 cage-mcp add 安装服务，需要在这里启用后才生效；也可以用 cage-mcp update 修改、用 cage-mcp remove 直接删除。Codex 不支持 SSE。",
-    ),
-    ...servers.map(serverRow),
-    !servers.length && h("p", { class: "muted", textContent: "还没有 MCP 服务" }),
+const INTRO =
+  "Cagemate 把这里启用的服务写进虚拟机里 Claude Code、Codex、Cursor 和 Grok 的配置，新开的会话生效；你在虚拟机里自己添加的服务保持原样。流量经过检查网关，只能连公网地址或虚拟机内的 127.0.0.1。公网远程服务由 Cagemate 代理，密钥和登录令牌只保存在本机，虚拟机里读不到；本地命令的环境变量和虚拟机内服务的密钥仍写在虚拟机配置里。添加时可以填表，也可以让 Agent 按安装说明安装。会话里的 agent 可以用 cagemate-mcp add 安装服务，需要在这里启用后才生效；也可以用 cagemate-mcp update 修改、用 cagemate-mcp remove 直接删除。Codex 不支持 SSE。";
+
+function serverList(servers: McpView[]): HTMLElement[] {
+  if (!servers.length) {
+    repaint = () => undefined;
+    return [card(empty(Plug, "还没有 MCP 服务", "接入外部工具和数据，所有 Agent 共用一份配置", button("添加服务", () => openMcpForm(), { icon: Plus, primary: true })))];
+  }
+  const pending = servers.filter((server) => server.state === "pending");
+  const rest = servers.filter((server) => server.state !== "pending");
+  if (rest.length <= 5) filter = "";
+  const waiting = card();
+  const list = card();
+  repaint = () => {
+    waiting.replaceChildren(...pending.map(serverRow));
+    const found = rest.filter((server) => `${server.name} ${commandLine(server)}`.toLowerCase().includes(filter));
+    list.replaceChildren(...(found.length ? found.map(serverRow) : [emptyLine("没有匹配的服务")]));
+  };
+  repaint();
+  return [
+    ...(pending.length ? [section("待确认", { note: `${pending.length} 个，确认来源可信后再启用` }, waiting)] : []),
+    ...(rest.length
+      ? [
+          section(
+            "服务",
+            {
+              info: INTRO,
+              note: `${rest.filter((server) => server.state === "enabled").length} / ${rest.length} 已启用`,
+              actions: [
+                rest.length > 5 &&
+                  searchBox("搜索服务", filter, (value) => {
+                    filter = value;
+                    repaint();
+                  }),
+              ],
+            },
+            list,
+          ),
+        ]
+      : []),
+  ];
+}
+
+export function renderMcpTab(body: HTMLElement, status: Status): void {
+  const at = frame(body, "mcp", () =>
+    page("MCP 服务", "统一管理各个 Agent 使用的 MCP 服务，新开的会话生效", [button("添加服务", () => openMcpForm(), { icon: Plus, primary: true })], slot("list")),
   );
+  keyed(at("list"), status.mcp, () => serverList(status.mcp ?? []));
 }

@@ -175,7 +175,7 @@ describe("跨工具接力", () => {
   const api: Api = (method, route, body) => request(method, route, body);
 
   beforeEach(async () => {
-    process.env.CAGEE_HOME = tempDir();
+    process.env.CAGEMATE_HOME = tempDir();
     ensureDirs();
     workspace = tempDir("ws-");
     saveConfig({ ...defaultConfig(), workspaces: [workspace] });

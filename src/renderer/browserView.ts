@@ -40,7 +40,7 @@ async function connect(): Promise<void> {
   try {
     const screen = $("screen");
     screen.replaceChildren();
-    const client = new RFB(screen, await window.cage.vncUrl());
+    const client = new RFB(screen, await window.cagemate.vncUrl());
     // noVNC 默认用深灰填充画面四周，改为跟随主题。
     client.background = "var(--surface)";
     client.scaleViewport = true;
@@ -59,7 +59,7 @@ async function connect(): Promise<void> {
       $<HTMLButtonElement>("copy").disabled = !remoteClipboard;
       const login = state.terminals.find((t) => t.kind === "login" && t.running && t.waitingForCode);
       const code = remoteClipboard.trim();
-      if (login && /^[A-Za-z0-9._~+/=#-]{16,}$/.test(code)) window.cage.terminals.input(login.id, `${code}\r`);
+      if (login && /^[A-Za-z0-9._~+/=#-]{16,}$/.test(code)) window.cagemate.terminals.input(login.id, `${code}\r`);
     });
     rfb = client;
   } finally {
@@ -83,7 +83,7 @@ export function renderBrowser(): void {
   else if (running && !ensured && state.status?.gate.mode === "open") {
     ensured = true;
     const account = state.status.accounts.find((a) => a.agent === "claude" && a.current);
-    void window.cage.ensureBrowser(account?.id ?? "").catch((err: Error) => toast(err.message));
+    void window.cagemate.ensureBrowser(account?.id ?? "").catch((err: Error) => toast(err.message));
   }
 }
 

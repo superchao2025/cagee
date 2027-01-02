@@ -159,13 +159,14 @@ export function linkShared(link: string, target: string, directory = true): void
   fs.symlinkSync(target, link);
 }
 
-const CONTEXT_BLOCK = /<!-- cagee:begin -->[\s\S]*?<!-- cagee:end -->\n?/g;
+// 改名前写进虚拟机的是 cagee 标记，一并识别，避免留下两份说明。
+const CONTEXT_BLOCK = /<!-- (?:Cagemate|cagee):begin -->[\s\S]*?<!-- (?:Cagemate|cagee):end -->\n?/g;
 
-/** 把 cagee 的会话说明写进工具的用户级提示词文件，保留用户自己的内容。 */
+/** 把 Cagemate 的会话说明写进工具的用户级提示词文件，保留用户自己的内容。 */
 export function applyContext(file: string, context: string): void {
   const current = fs.existsSync(file) ? fs.readFileSync(file, "utf8") : "";
   const own = current.replace(CONTEXT_BLOCK, "").trimEnd();
-  const block = context.trim() ? `<!-- cagee:begin -->\n${context.trim()}\n<!-- cagee:end -->` : "";
+  const block = context.trim() ? `<!-- Cagemate:begin -->\n${context.trim()}\n<!-- Cagemate:end -->` : "";
   const text = [own, block].filter(Boolean).join("\n\n");
   const next = text ? `${text}\n` : "";
   if (next === current) return;
@@ -518,7 +519,7 @@ export async function codexUsage(env: NodeJS.ProcessEnv): Promise<UsageWindow[]>
   });
   const timer = setTimeout(() => child.kill("SIGKILL"), 40_000);
   try {
-    send({ id: 1, method: "initialize", params: { clientInfo: { name: "cagee", version: "0.1.0" } } });
+    send({ id: 1, method: "initialize", params: { clientInfo: { name: "Cagemate", version: "0.1.0" } } });
     await wait(1);
     send({ method: "initialized", params: {} });
     send({ id: 2, method: "account/rateLimits/read", params: {} });

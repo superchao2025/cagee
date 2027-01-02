@@ -359,7 +359,7 @@ class Supervisor {
     while (!this.finished) {
       await sleep(2_000);
       if (this.finished || !this.signalled() || !(await this.confirm())) continue;
-      process.stderr.write("\r\n[cage] 当前账号额度已用完，等待处理……\r\n");
+      process.stderr.write("\r\n[cagemate] 当前账号额度已用完，等待处理……\r\n");
       await sleep(1_000);
       this.child?.kill("SIGTERM");
       setTimeout(() => this.child?.kill("SIGKILL"), 6_000).unref();
@@ -439,9 +439,9 @@ function writeContext(agent: Agent, env: NodeJS.ProcessEnv, dialect?: CursorDial
 function syncMcpConfig(env: NodeJS.ProcessEnv, cursorLaunch?: CursorLaunch): void {
   try {
     const failed = syncFromPayload();
-    if (failed.length) process.stderr.write(`[cage] 这些配置文件解析不了，MCP 服务没有写入：${failed.join("、")}\n`);
+    if (failed.length) process.stderr.write(`[cagemate] 这些配置文件解析不了，MCP 服务没有写入：${failed.join("、")}\n`);
   } catch (err) {
-    process.stderr.write(`[cage] MCP 配置写入失败：${(err as Error).message}\n`);
+    process.stderr.write(`[cagemate] MCP 配置写入失败：${(err as Error).message}\n`);
   }
   if (cursorLaunch?.dialect === "cursor") enableCursorServers(cursorLaunch.binary, env);
 }
@@ -472,7 +472,7 @@ async function runAcp(
     return await supervisor.runInherit();
   } catch (err) {
     if ((err as NodeJS.ErrnoException).code !== "ENOENT") throw err;
-    process.stderr.write(`[cage] 虚拟机内找不到 ${launch.command[0]}\n`);
+    process.stderr.write(`[cagemate] 虚拟机内找不到 ${launch.command[0]}\n`);
     return 127;
   }
 }
@@ -595,7 +595,7 @@ async function main(): Promise<number> {
     else code = await supervisor.runCapture();
   } catch (err) {
     if ((err as NodeJS.ErrnoException).code !== "ENOENT") throw err;
-    process.stderr.write(`虚拟机内尚未安装 ${command[0]}，请运行 cage up 完成安装\n`);
+    process.stderr.write(`虚拟机内尚未安装 ${command[0]}，请运行 cagemate up 完成安装\n`);
     return 127;
   } finally {
     if (saved) execFileSync("stty", [saved], { stdio: ["inherit", "ignore", "ignore"] });
@@ -624,7 +624,7 @@ if (require.main === module) {
   main().then(
     (code) => process.exit(code),
     (err: Error) => {
-      process.stderr.write(`[cage] ${err.message}\n`);
+      process.stderr.write(`[cagemate] ${err.message}\n`);
       process.exit(1);
     },
   );

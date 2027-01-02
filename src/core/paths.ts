@@ -2,9 +2,9 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
-/** Cagee 的宿主数据目录。与原版 Cage 的 ~/.claude-cage 分开。 */
+/** Cagemate 的宿主数据目录。与原版 Cage 的 ~/.claude-cage 分开。 */
 export function homeDir(): string {
-  return process.env.CAGEE_HOME || path.join(os.homedir(), ".cagee");
+  return process.env.CAGEMATE_HOME || path.join(os.homedir(), ".cagemate");
 }
 
 export const paths = {
@@ -12,7 +12,7 @@ export const paths = {
     return homeDir();
   },
   get database() {
-    return path.join(homeDir(), "cagee.db");
+    return path.join(homeDir(), "cagemate.db");
   },
   // 下面几个 JSON 文件是旧版本的数据，只在首次启动时导入数据库。
   get config() {

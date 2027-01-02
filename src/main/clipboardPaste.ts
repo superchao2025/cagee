@@ -54,7 +54,7 @@ function isTiff(data: Buffer): boolean {
 
 /** macOS 上的 TIFF 剪贴板数据 nativeImage 解不开，交给系统的 sips 转成 PNG。 */
 async function pngFromTiff(data: Buffer): Promise<Buffer> {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "cagee-paste-"));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "cagemate-paste-"));
   const src = path.join(dir, "clip.tiff");
   const dest = path.join(dir, "clip.png");
   try {

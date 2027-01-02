@@ -38,10 +38,10 @@ describe("项目文件", () => {
 
   it("读取文本和图片，二进制不按文本返回", () => {
     const root = tempDir("files-");
-    fs.writeFileSync(path.join(root, "note.txt"), "Cagee");
+    fs.writeFileSync(path.join(root, "note.txt"), "Cagemate");
     fs.writeFileSync(path.join(root, "dot.png"), Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]));
     fs.writeFileSync(path.join(root, "blob.bin"), Buffer.from([0, 1, 2, 3]));
-    expect(readWorkspaceFile(path.join(root, "note.txt"), [root])).toMatchObject({ kind: "text", text: "Cagee" });
+    expect(readWorkspaceFile(path.join(root, "note.txt"), [root])).toMatchObject({ kind: "text", text: "Cagemate" });
     expect(readWorkspaceFile(path.join(root, "dot.png"), [root]).kind).toBe("image");
     expect(readWorkspaceFile(path.join(root, "blob.bin"), [root]).kind).toBe("binary");
   });
@@ -58,9 +58,9 @@ describe("项目文件", () => {
   it("可以复制、重命名和删除项目内文件，但不能删项目根目录", () => {
     const root = tempDir("files-");
     const file = path.join(root, "note.txt");
-    fs.writeFileSync(file, "Cagee");
+    fs.writeFileSync(file, "Cagemate");
     const copied = duplicateWorkspacePath(file, [root]);
-    expect(fs.readFileSync(copied, "utf8")).toBe("Cagee");
+    expect(fs.readFileSync(copied, "utf8")).toBe("Cagemate");
     const renamed = renameWorkspacePath(copied, "copy.txt", [root]);
     expect(fs.existsSync(renamed)).toBe(true);
     expect(relativeWorkspacePath(renamed, [root])).toBe("copy.txt");

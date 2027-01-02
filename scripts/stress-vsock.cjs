@@ -8,7 +8,7 @@ const os = require("node:os");
 const path = require("node:path");
 const { sshExec } = require("../dist/core/vm/ssh");
 
-const home = process.env.CAGEE_HOME || path.join(os.homedir(), ".cagee");
+const home = process.env.CAGEMATE_HOME || path.join(os.homedir(), ".cagemate");
 const seconds = Number(process.argv[2] || 120);
 const logFile = path.join(home, "logs", "vfkit.log");
 const socketPath = path.join(home, "run", "ssh.sock");

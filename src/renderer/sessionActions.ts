@@ -10,6 +10,8 @@ import {
   agentInstallLabel,
   agentInstalled,
   agentName,
+  canConvert,
+  chatOnly,
   displaySessionTitle,
   openContinue,
   openSession,
@@ -19,6 +21,7 @@ import {
   sessionKinds,
   show,
   state,
+  terminalKinds,
   toolName,
 } from "./store";
 import { openContinueDialog } from "./terminalView";
@@ -60,20 +63,22 @@ export function ago(time: number): string {
   return `${Math.floor(minutes / 1440)} 天`;
 }
 
-/** 新对话和各工具的终端会话。对话用到的适配器在发第一条消息时安装。 */
+/** 新对话和各工具的终端会话；只用 Cagemate 对话时直接打开新对话。对话用到的适配器在发第一条消息时安装。 */
 export function newSessionMenu(anchor: HTMLElement, cwd: string): void {
   if (!sessionKinds().length) {
-    menu(anchor, [{ label: "请先添加账号", action: () => show("settings", { settingsTab: "claude" }) }]);
+    menu(anchor, [{ label: "请先添加账号", action: () => show("settings", { settingsTab: "accounts" }) }]);
+    return;
+  }
+  if (chatOnly()) {
+    openChat(cwd);
     return;
   }
   menu(anchor, [
     { label: "新对话", action: () => openChat(cwd) },
-    ...sessionKinds()
-      .filter(({ agent }) => agentInstalled(agent))
-      .map(({ agent, cli }) => ({
-        label: `新建 ${toolName(agent, cli)} 终端会话`,
-        action: () => openSession(agent, cwd, undefined, undefined, cli),
-      })),
+    ...terminalKinds().map(({ agent, cli }) => ({
+      label: `新建 ${toolName(agent, cli)} 终端会话`,
+      action: () => openSession(agent, cwd, undefined, undefined, cli),
+    })),
   ]);
 }
 
@@ -87,6 +92,9 @@ export interface SessionRef {
 /** 续接（会话没在运行时）和换工具接手。 */
 export function sessionItems(session: SessionRef, live?: TerminalInfo): MenuItem[] {
   const items: MenuItem[] = [];
+  if (chatOnly() && canConvert(state.status?.sessions.find((item) => item.id === session.id))) {
+    return [{ label: "转为对话继续", action: () => openSession(session.agent, session.cwd, session.id, undefined, session.cli) }];
+  }
   if (!live || !live.running) {
     const ready = agentInstalled(session.agent);
     items.push({
@@ -124,7 +132,7 @@ async function finishContinue(
   const record = state.status?.sessions.find((item) => item.id === session.id);
   const history = record?.open === false;
   if (live) {
-    window.cage.terminals.stop(live.id);
+    window.cagemate.terminals.stop(live.id);
     if (live.running) {
       const before = record?.updatedAt ?? 0;
       const deadline = Date.now() + 8_000;

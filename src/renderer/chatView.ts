@@ -1,12 +1,19 @@
 // 对话标签：消息流、权限批准和输入框。agent 由主进程经 ACP 驱动。
-import { FileText, Folder, Paperclip, Send, ShieldQuestion, Square, X } from "lucide";
+import { ArrowUp, FileText, Folder, Plus, ShieldQuestion, Square, X } from "lucide";
+import { defaultCompact } from "../core/chatContext";
+import { chatBlocks, isRunning, startsTurn } from "../core/chatGroups";
 import type { ChatEntry, ChatItem } from "../core/chats";
 import type { Agent } from "../core/gateway/agents";
+import { newlineKeyLabel, sendKeyLabel, sendsOnEnter, type SendKey } from "../core/sendKey";
 import type { SessionCli, SessionRecord } from "../core/sessions";
 import type { ChatAttachment } from "../main/chatFiles";
-import type { ChatActivity, ChatEvent, ChatLive, ChatOption, ChatPermission } from "../main/chats";
-import { imageSource, renderItem, toolParts } from "./chatItems";
-import { choiceName, modeLabel, optionLabel, type OptionLabel } from "./chatLabels";
+import type { ChatActivity, ChatEvent, ChatLive, ChatOption, ChatPermission, ChatQueue } from "../main/chats";
+import { activityView, subagentView } from "./chatActivity";
+import { contextMeter, quotaMeter, settingsButton, syncControls, type ContextControl, type Setting } from "./chatControls";
+import { previewFiles, zoomable, zoomImage } from "./chatImages";
+import { imageSource, itemShell, renderItem, toolParts, type ChatDiff } from "./chatItems";
+import { choiceCategory, choiceName, modeLabel, optionLabel, type OptionLabel } from "./chatLabels";
+import { renderQueue } from "./chatQueue";
 import { $, askText, dropdown, h, keyed, toast } from "./dom";
 import { lucide, lucideButton } from "./lucideIcon";
 import { agentName, changed, post, refresh, sessionKinds, show, state, toolName } from "./store";
@@ -28,8 +35,6 @@ export interface Conversation {
   latest: SessionRecord;
 }
 
-const IMAGE_TYPES = ["image/png", "image/jpeg", "image/gif", "image/webp"];
-const IMAGE_BYTES = 5_000_000;
 const IMAGE_COUNT = 8;
 const FILE_COUNT = 20;
 const FILE_BYTES = 100_000_000;
@@ -53,8 +58,10 @@ let sending = false;
 const chosen = new Map<string, Kind>();
 const drafts = new Map<string, { text: string; attachments: ChatAttachment[] }>();
 const activity = new Map<string, ChatActivity>();
+const queues = new Map<string, ChatQueue>();
 const limited = new Map<string, { agent: Agent; accountId: string }>();
-const nodes = new Map<number, HTMLElement>();
+/** 已画好的块；parts 是画它用到的数据。 */
+const views = new Map<string, { node: Element; parts: unknown[] }>();
 
 interface Frame {
   scroll: HTMLElement;
@@ -62,6 +69,7 @@ interface Frame {
   pending: HTMLElement;
   banner: HTMLElement;
   permissions: HTMLElement;
+  queue: HTMLElement;
   slash: HTMLElement;
   images: HTMLElement;
   input: HTMLTextAreaElement;
@@ -120,36 +128,73 @@ function nearBottom(node: HTMLElement): boolean {
   return node.scrollHeight - node.scrollTop - node.clientHeight < 80;
 }
 
-function buildNode(seq: number): HTMLElement {
-  return renderItem(items.get(seq)!, current()?.cwd ?? draftCwd, items.get(seq - 1));
+/** seq 这一轮里改过的内容，给末尾的改动清单展开用。 */
+function turnDiffs(seq: number): ChatDiff[] {
+  const found: ChatDiff[] = [];
+  for (let i = seq - 1; i >= 0; i--) {
+    const item = items.get(i);
+    if (!item || startsTurn(item)) break;
+    if (item.type === "tool" && item.status === "completed") found.unshift(...item.content.filter((part): part is ChatDiff => part.type === "diff"));
+  }
+  return found;
 }
 
-function paint(seqs: number[]): void {
+/** 按当前条目和回合状态更新消息区，数据没变的块保留原节点。 */
+function sync(): void {
   if (!frame) return;
   const stick = nearBottom(frame.scroll);
-  for (const seq of seqs) {
-    const node = buildNode(seq);
-    const old = nodes.get(seq);
-    if (old) {
-      // 用户展开或收起过的卡片保持原样。
-      const before = old.querySelector("details");
-      const after = node.querySelector("details");
-      if (before && after && before.open !== after.open && before.dataset.touched) {
-        after.open = before.open;
-        after.dataset.touched = "1";
+  const cwd = current()?.cwd ?? draftCwd;
+  const entries = [...items].sort(([a], [b]) => a - b).map(([seq, item]) => ({ seq, item }));
+  const blocks = chatBlocks(entries);
+  const turnStart = entries.reduce((seq, entry) => (startsTurn(entry.item) ? entry.seq : seq), 0);
+  const running = !!live && live.status !== "ready";
+  const stale = new Set(views.keys());
+  let previous: ChatItem | undefined;
+  let next = frame.messages.firstChild;
+  for (const block of blocks) {
+    const key = `${block.type}:${block.seq}`;
+    const item = block.type === "activity" ? block.entries[0]!.item : block.item;
+    const before = previous;
+    const speaker = !before || before.type === "user" || before.agent !== item.agent || before.cli !== item.cli;
+    const turnLive = running && block.seq >= turnStart;
+    // 回合里的最后一组一直算进行中，步骤之间不来回切换。
+    const active = block.type === "activity" && turnLive && (block === blocks.at(-1) || block.entries.some((entry) => isRunning(entry.item)));
+    const parts: unknown[] = [cwd, speaker, turnLive, active];
+    if (block.type !== "activity") parts.push(block.item);
+    if (block.type !== "item") parts.push(...block.entries.map((entry) => entry.item));
+    const view = views.get(key);
+    let node = view?.node;
+    if (!node || parts.length !== view!.parts.length || parts.some((part, index) => part !== view!.parts[index])) {
+      const old = node;
+      const context = { cwd, turnLive, isOpen: (id: string) => !!old?.querySelector(`details[data-key="${id}"][open]`) };
+      if (block.type === "item") {
+        node = renderItem(block.item, cwd, before, block.item.type === "changes" ? turnDiffs(block.seq) : []);
+        if (block.item.type === "user" && block.item.files?.length) previewFiles(node, selected, frame.scroll);
       }
-      old.replaceWith(node);
-    } else frame.messages.append(node);
-    nodes.set(seq, node);
+      else node = itemShell(item, before, block.type === "activity" ? activityView(block, active, context) : subagentView(block, context));
+      if (old) {
+        if (next === old) next = node;
+        old.replaceWith(node);
+      }
+      views.set(key, { node, parts });
+    }
+    if (node === next) next = node.nextSibling;
+    else frame.messages.insertBefore(node, next);
+    stale.delete(key);
+    previous = item;
+  }
+  for (const key of stale) {
+    views.get(key)!.node.remove();
+    views.delete(key);
   }
   if (stick) frame.scroll.scrollTop = frame.scroll.scrollHeight;
 }
 
 function paintAll(): void {
   if (!frame) return;
-  nodes.clear();
+  views.clear();
   frame.messages.replaceChildren();
-  paint([...items.keys()].sort((a, b) => a - b));
+  sync();
   frame.scroll.scrollTop = frame.scroll.scrollHeight;
 }
 
@@ -161,10 +206,11 @@ function saveDraft(): void {
 
 async function load(chainId: string): Promise<void> {
   try {
-    const snapshot = await window.cage.chats.open(chainId);
+    const snapshot = await window.cagemate.chats.open(chainId);
     if (selected !== chainId) return;
     items = new Map([...snapshot.entries, ...buffered].map((entry) => [entry.seq, entry.item]));
     live = snapshot.live;
+    queues.set(chainId, snapshot.queue);
   } catch (err) {
     toast((err as Error).message);
   }
@@ -198,6 +244,8 @@ function switchTo(chainId: string, scope: string, key: string): void {
 export function openChat(scope: string, chainId = CHAT_DRAFT): void {
   revealTab(scope, tabId("chat", chainId));
   show("workspace");
+  // 新对话标签已经在前台时不会重新切换，这里补一次聚焦。
+  if (chainId === CHAT_DRAFT) requestAnimationFrame(() => frame?.input.focus());
 }
 
 async function submit(): Promise<void> {
@@ -223,7 +271,7 @@ async function submit(): Promise<void> {
   sending = true;
   redraw();
   try {
-    const sent = await window.cage.chats.send({ chainId: chainId || undefined, agent: kind.agent, cli: kind.cli, cwd, text, images, files });
+    const sent = await window.cagemate.chats.send({ chainId: chainId || undefined, agent: kind.agent, cli: kind.cli, cwd, text, images, files });
     localStorage.setItem("chatAgent", kindKey(kind));
     chosen.delete(key);
     limited.delete(sent);
@@ -264,7 +312,7 @@ async function takeOver(kind: Kind): Promise<void> {
   sending = true;
   redraw();
   try {
-    await window.cage.chats.send({ chainId: conversation.chainId, agent: kind.agent, cli: kind.cli, cwd: conversation.cwd, text: "", takeover: true });
+    await window.cagemate.chats.send({ chainId: conversation.chainId, agent: kind.agent, cli: kind.cli, cwd: conversation.cwd, text: "", takeover: true });
     localStorage.setItem("chatAgent", kindKey(kind));
     chosen.delete(key);
     limited.delete(conversation.chainId);
@@ -275,6 +323,38 @@ async function takeOver(kind: Kind): Promise<void> {
     sending = false;
     redraw();
   }
+}
+
+/** 压缩上下文；输入框里没发出的内容留着。 */
+async function compactContext(kind: Kind): Promise<void> {
+  const conversation = current();
+  if (!conversation || sending) return;
+  sending = true;
+  redraw();
+  try {
+    await window.cagemate.chats.send({ chainId: conversation.chainId, agent: kind.agent, cli: kind.cli, cwd: conversation.cwd, text: "", compact: true });
+    limited.delete(conversation.chainId);
+    await refresh();
+  } catch (err) {
+    toast((err as Error).message);
+  } finally {
+    sending = false;
+    redraw();
+  }
+}
+
+/** 工具在运行时用实时数据，否则用上一轮记下的。 */
+function contextControl(kind: Kind | undefined, view: ChatLive | null, busy: boolean): ContextControl | undefined {
+  if (!kind || !selected) return undefined;
+  const record = view ? undefined : state.status?.chatSessions.find((item) => (item.chainId || item.id) === selected && kindKey(kindOf(item)) === kindKey(kind));
+  if (!view && !record?.nativeId) return undefined;
+  const usage = view ? view.usage : record?.context?.usage;
+  const command = view ? view.compact : record?.context ? record.context.compact : defaultCompact(kind.agent);
+  const known = usage?.size ? usage : undefined;
+  if (!known && !command) return undefined;
+  const previous = lastUsed();
+  const blocked = busy || sending ? "回复结束后可以压缩。" : !view && previous && kindKey(previous) !== kindKey(kind) ? "先发一条消息让这个工具接手，再压缩。" : undefined;
+  return { usage: known, compact: command ? () => void compactContext(kind) : undefined, compacting: !!view?.compacting, blocked };
 }
 
 export async function renameConversation(chainId: string, title: string): Promise<void> {
@@ -290,7 +370,7 @@ export async function askRenameConversation(conversation: Conversation): Promise
 export async function removeConversation(conversation: Conversation): Promise<void> {
   if (!confirm("删除这个对话？之后可以在回收站里恢复。")) return;
   try {
-    await window.cage.chats.release(conversation.chainId);
+    await window.cagemate.chats.release(conversation.chainId);
     await post("/chats/close", { chainId: conversation.chainId });
     const scope = scopeOf(conversation.cwd);
     if (scope) closeTab(scope, tabId("chat", conversation.chainId));
@@ -320,23 +400,14 @@ export async function purgeConversations(chainIds: string[]): Promise<void> {
 
 // ---- 附件与输入 ----
 
-const base64 = (file: File): Promise<string> =>
-  new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onload = () => resolve(String(reader.result).split(",")[1] ?? "");
-    reader.onerror = () => reject(new Error(`无法读取 ${file.name}`));
-    reader.readAsDataURL(file);
-  });
-
-/** 有本机路径的交给主进程；剪贴板里没有路径的小图直接内联，其余落盘。 */
+/** 有本机路径的交给主进程；剪贴板里没有路径的把内容交过去，大图由主进程压缩。 */
 async function attachFile(file: File): Promise<ChatAttachment> {
-  const attached = await window.cage.chats.attach(file);
+  const attached = await window.cagemate.chats.attach(file);
   if (attached) return attached;
-  if (IMAGE_TYPES.includes(file.type) && file.size > 0 && file.size <= IMAGE_BYTES) {
-    return { type: "image", mimeType: file.type, data: await base64(file) };
-  }
   if (file.size > FILE_BYTES) throw new Error(`${file.name} 超过 100MB，无法复制到虚拟机`);
-  return window.cage.chats.attachData(file.name, await file.arrayBuffer());
+  const ext = /^image\/(png|jpeg|gif|webp|bmp|tiff)$/.exec(file.type)?.[1];
+  const name = ext && !/\.(png|jpe?g|gif|webp|bmp|tiff?)$/i.test(file.name) ? `${file.name || "image"}.${ext}` : file.name;
+  return window.cagemate.chats.attachData(name, await file.arrayBuffer());
 }
 
 /** 附件放进发起添加时所在的对话，处理期间用户可能已经切走。 */
@@ -373,7 +444,7 @@ function addFiles(files: File[]): void {
 function pasteFiles(files: File[]): void {
   void prepare("剪贴板内容", async () => {
     // 从访达复制的文件要读系统剪贴板，粘贴事件里可能只有它的图标。
-    const copied = await window.cage.chats.attachClipboard();
+    const copied = await window.cagemate.chats.attachClipboard();
     return copied.length ? copied : Promise.all(files.map(attachFile));
   });
 }
@@ -384,7 +455,10 @@ function attachmentCard(attachment: ChatAttachment): HTMLElement {
     renderAttachments();
   });
   if (attachment.type === "image") {
-    return h("div", { class: "chat-attachment" }, h("img", { src: imageSource(attachment), alt: "待发送的图片" }), remove);
+    return h("div", { class: "chat-attachment" }, zoomable(imageSource(attachment), "待发送的图片"), remove);
+  }
+  if (attachment.preview) {
+    return h("div", { class: "chat-attachment" }, zoomable(imageSource(attachment.preview), attachment.name), remove);
   }
   return h(
     "div",
@@ -407,6 +481,7 @@ function renderAttachments(): void {
       h("div", { class: "chat-attachment file" }, h("span", { class: "spinner" }), h("span", { class: "chat-file-name", textContent: name })),
     ),
   ]);
+  renderToolbar(frame);
 }
 
 function resizeInput(): void {
@@ -460,8 +535,20 @@ function renderSlash(): void {
   );
 }
 
+const sendKey = (): SendKey => state.status?.config.sendKey ?? "enter";
+
+function sendByKey(event: KeyboardEvent): void {
+  event.preventDefault();
+  if (event.repeat) return;
+  hideSlash();
+  void submit();
+}
+
 function onKey(event: KeyboardEvent): void {
   if (!frame || event.isComposing) return;
+  const send = event.key === "Enter" && sendsOnEnter(sendKey(), event);
+  // 功能键组合直接发送；单按 Enter 在命令列表打开时先选命令。
+  if (send && sendKey() === "modifier") return sendByKey(event);
   if (!frame.slash.hidden) {
     const matches = slashMatches();
     if (event.key === "ArrowDown" || event.key === "ArrowUp") {
@@ -481,10 +568,7 @@ function onKey(event: KeyboardEvent): void {
       return;
     }
   }
-  if (event.key === "Enter" && !event.shiftKey) {
-    event.preventDefault();
-    void submit();
-  }
+  if (send) sendByKey(event);
 }
 
 // ---- 页面结构 ----
@@ -497,12 +581,14 @@ function build(): Frame {
   const permissions = h("div", { class: "chat-permissions" });
   const slash = h("div", { class: "chat-slash", hidden: true });
   const images = h("div", { class: "chat-attachments" });
-  const input = h("textarea", { rows: 2, placeholder: "给 Agent 发消息，Enter 发送，Shift+Enter 换行，可粘贴图片和文件" });
+  const input = h("textarea", { rows: 2 });
   const toolbar = h("div", { class: "chat-toolbar" });
   const root = $("chat-root");
-  const composer = h("div", { class: "chat-composer" }, slash, h("div", { class: "chat-box" }, images, input, toolbar));
+  const queue = h("div", { class: "chat-queue", hidden: true });
+  const composer = h("div", { class: "chat-composer" }, slash, queue, h("div", { class: "chat-box" }, images, input, toolbar));
   input.oninput = () => {
     resizeInput();
+    if (frame) renderToolbar(frame);
     slashIndex = 0;
     renderSlash();
   };
@@ -525,14 +611,19 @@ function build(): Frame {
   };
   messages.addEventListener("click", (event) => {
     const target = event.target as HTMLElement;
+    if (target instanceof HTMLImageElement && target.closest(".chat-images")) zoomImage(target.src);
     const file = target.closest<HTMLElement>("[data-file]");
-    if (file) void window.cage.chats.revealFile(selected, file.dataset.file!).catch((err: Error) => toast(err.message));
-    // 记住用户手动开合过的卡片。
-    const summary = target.closest("summary");
-    if (summary) (summary.parentElement as HTMLElement).dataset.touched = "1";
+    if (file) void window.cagemate.chats.revealFile(selected, file.dataset.file!).catch((err: Error) => toast(err.message));
+    const opener = target.closest<HTMLElement>("[data-open]");
+    if (opener) {
+      // 按钮在 summary 里，打开文件时不顺带展开对比。
+      event.preventDefault();
+      revealTab(draftCwd, tabId("file", opener.dataset.open!));
+      changed();
+    }
   });
   root.replaceChildren(scroll, banner, permissions, composer);
-  return { scroll, messages, pending, banner, permissions, slash, images, input, toolbar };
+  return { scroll, messages, pending, banner, permissions, queue, slash, images, input, toolbar };
 }
 
 /** 带名称的下拉：名称说明这一项管什么，悬停看解释。 */
@@ -544,44 +635,100 @@ function field(
 ): HTMLButtonElement {
   const node: HTMLButtonElement = dropdown(value, choices, () => pick(node.value), choices.length > 8);
   node.classList.add("chat-field");
-  node.prepend(h("span", { class: "chat-field-label", textContent: label.label }));
+  // 只显示当前值，点击仍弹出选择。
+  node.querySelector(".icon")?.remove();
+  node.setAttribute("aria-label", `${label.label}：${node.textContent}`);
   node.title = label.hint;
   return node;
 }
 
-function settings(view: ChatLive): HTMLElement[] {
+const isModel = (option: ChatOption): boolean => option.category === "model";
+
+/** 模型以外的配置。 */
+function settings(view: ChatLive): Setting[] {
   const byMode = view.options.some((option: ChatOption) => option.category === "mode");
   const report = (err: Error) => toast(err.message);
+  const choices = (option: ChatOption): [string, string][] =>
+    option.choices.map((item): [string, string] => [item.value, choiceName(item.name, choiceCategory(option), item.value)]);
   return [
+    ...view.options
+      .filter((option) => !isModel(option))
+      .map((option) => ({
+        label: optionLabel(option),
+        value: option.value,
+        choices: choices(option),
+        pick: (value: string) => void window.cagemate.chats.setOption(view.chainId, option.id, value).catch(report),
+      })),
     ...(view.modes && !byMode
       ? [
-          field(
-            modeLabel,
-            view.modes.current,
-            view.modes.available.map((item): [string, string] => [item.value, choiceName(item.name)]),
-            (value) => void window.cage.chats.setMode(view.chainId, value).catch(report),
-          ),
+          {
+            label: modeLabel,
+            value: view.modes.current,
+            choices: view.modes.available.map((item): [string, string] => [item.value, choiceName(item.name)]),
+            pick: (value: string) => void window.cagemate.chats.setMode(view.chainId, value).catch(report),
+          },
         ]
       : []),
-    ...view.options.map((option) =>
-      field(
-        optionLabel(option),
-        option.value,
-        option.choices.map((item): [string, string] => [item.value, choiceName(item.name, option.category)]),
-        (value) => void window.cage.chats.setOption(view.chainId, option.id, value).catch(report),
-      ),
-    ),
   ];
 }
+
+function modelFields(view: ChatLive): HTMLElement[] {
+  return view.options.filter(isModel).map((option) =>
+    field(
+      optionLabel(option),
+      option.value,
+      option.choices.map((item): [string, string] => [item.value, choiceName(item.name, "model", item.value)]),
+      (value) => void window.cagemate.chats.setOption(view.chainId, option.id, value).catch((err: Error) => toast(err.message)),
+    ),
+  );
+}
+
+const report = (err: Error) => toast(err.message);
+
+const queueActions = {
+  send(id: string): void {
+    const kind = currentKind();
+    if (!kind) return;
+    chosen.delete(shownKey);
+    limited.delete(selected);
+    void window.cagemate.chats.resumeQueue(selected, id, kind).catch(report);
+  },
+  edit(id: string): void {
+    const key = shownKey;
+    void window.cagemate.chats.unqueue(key, id).then((taken) => {
+      if (!taken || !frame) return;
+      const join = (draft: string) => [taken.text, draft].filter(Boolean).join("\n");
+      if (key === shownKey) {
+        frame.input.value = join(frame.input.value);
+        attachments = [...taken.attachments, ...attachments];
+        resizeInput();
+        renderAttachments();
+        frame.input.focus();
+      } else {
+        const draft = drafts.get(key) ?? { text: "", attachments: [] };
+        drafts.set(key, { text: join(draft.text), attachments: [...taken.attachments, ...draft.attachments] });
+      }
+    }, report);
+  },
+  remove(id: string): void {
+    void window.cagemate.chats.unqueue(selected, id).catch(report);
+  },
+};
 
 function renderToolbar(target: Frame): void {
   const kind = currentKind();
   const kinds = sessionKinds().map(kindOf);
   const busy = !!live && live.status !== "ready";
   const view = live && kind && kindKey(kindOf(live)) === kindKey(kind) ? live : null;
+  const account = kind && state.status?.accounts.find((item) => item.agent === kind.agent && item.current);
+  const options = view ? settings(view) : [];
+  const context = contextControl(kind, view, busy);
+  const queueing = busy && (!!target.input.value.trim() || attachments.length > 0);
+  const shortcut = sendKeyLabel(sendKey());
+  target.input.placeholder = `给 Agent 发消息，${shortcut} 发送，${newlineKeyLabel(sendKey())} 换行，可粘贴图片和文件`;
   keyed(
     target.toolbar,
-    [selected, kind && kindKey(kind), kinds.map(kindKey), busy, sending, view?.modes, view?.options, view?.usage],
+    [selected, kind && kindKey(kind), kinds.map(kindKey), busy, queueing, shortcut, sending, view?.modes, view?.options, context && [context.usage, !!context.compact, context.compacting, context.blocked], account?.id, account?.loggedIn, account?.windows],
     () => {
       const agent = kind
         ? field(
@@ -593,46 +740,46 @@ function renderToolbar(target: Frame): void {
               if (next) pickKind(next);
             },
           )
-        : h("button", { type: "button", textContent: "添加账号", onclick: () => show("settings", { settingsTab: "claude" }) });
+        : h("button", { type: "button", textContent: "添加账号", onclick: () => show("settings", { settingsTab: "accounts" }) });
       if (kind) agent.disabled = busy || sending;
       const picker = h("input", { type: "file", multiple: true, hidden: true });
       picker.onchange = () => {
         addFiles([...(picker.files ?? [])]);
         picker.value = "";
       };
-      const usage = view?.usage?.size ? Math.min(100, Math.round((view.usage.used / view.usage.size) * 100)) : undefined;
-      const attachButton = lucideButton(Paperclip, "添加图片或文件", () => picker.click());
-      attachButton.classList.add("chat-attach");
-      attachButton.append(h("span", { textContent: "附件" }));
+      const attachButton = lucideButton(Plus, "添加图片或文件", () => picker.click());
+      attachButton.classList.add("chat-round", "chat-attach");
+      const action = busy
+        ? lucideButton(Square, "停止回复", () => void window.cagemate.chats.cancel(selected).catch((err: Error) => toast(err.message)))
+        : lucideButton(ArrowUp, `发送（${shortcut}）`, () => void submit());
+      action.classList.add("primary", "chat-round", "chat-send");
+      if (busy) action.classList.add("stop");
+      else action.disabled = sending;
+      const enqueue = queueing ? lucideButton(ArrowUp, `加入队列（${shortcut}）`, () => void submit()) : undefined;
+      if (enqueue) {
+        enqueue.classList.add("primary", "chat-round", "chat-send");
+        enqueue.disabled = sending;
+      }
       return [
-        agent,
-        ...(view ? settings(view) : []),
-        h("span", { class: "spacer" }),
-        usage !== undefined &&
-          h("span", { class: "meta", textContent: `上下文 ${usage}%`, title: `这段对话占用了模型上下文的 ${usage}%（${view!.usage!.used} / ${view!.usage!.size}）` }),
         picker,
         attachButton,
-        busy
-          ? h(
-              "button",
-              { type: "button", class: "chat-send stop", title: "停止回复", onclick: () => void window.cage.chats.cancel(selected).catch((err: Error) => toast(err.message)) },
-              lucide(Square),
-              h("span", { textContent: "停止" }),
-            )
-          : h(
-              "button",
-              { type: "button", class: "primary chat-send", title: "发送（Enter）", disabled: sending, onclick: () => void submit() },
-              lucide(Send),
-              h("span", { textContent: "发送" }),
-            ),
+        // 额度圆环和工具名并排成两个按钮，回复中不能换工具时仍可查看额度。
+        kind ? h("span", { class: "chat-agent" }, agent, quotaMeter(account)) : agent,
+        ...(view ? modelFields(view) : []),
+        settingsButton(options),
+        h("span", { class: "spacer" }),
+        ...contextMeter(context),
+        action,
+        enqueue,
       ];
     },
   );
+  syncControls({ host: target.toolbar.closest<HTMLElement>(".chat-composer")!, chat: selected, settings: options, account, context });
 }
 
 function permissionCard(permission: ChatPermission): HTMLElement {
   const cwd = current()?.cwd ?? "";
-  const answer = (optionId: string) => void window.cage.chats.permission(selected, permission.id, optionId).catch((err: Error) => toast(err.message));
+  const answer = (optionId: string) => void window.cagemate.chats.permission(selected, permission.id, optionId).catch((err: Error) => toast(err.message));
   return h(
     "div",
     { class: "chat-permission" },
@@ -682,14 +829,15 @@ function renderBanner(banner: HTMLElement): void {
 async function switchAccount(agent: Agent, accountId: string): Promise<void> {
   try {
     await post("/accounts/use", { id: accountId });
-    await window.cage.terminals.rebindAgent(agent, accountId);
+    await window.cagemate.terminals.rebindAgent(agent, accountId);
     limited.delete(selected);
     const last = [...items.entries()]
       .sort((a, b) => b[0] - a[0])
       .map(([, item]) => item)
-      .find((item) => item.type === "user" || (item.type === "notice" && item.takeover));
+      .find(startsTurn);
     // 失败的是自动接手时用新账号重来；是用户的消息时放回输入框，确认后重新发送。
-    if (last?.type === "notice") await takeOver(kindOf(last));
+    if (last?.type === "notice" && last.compact) await compactContext(kindOf(last));
+    else if (last?.type === "notice") await takeOver(kindOf(last));
     else if (frame && last?.type === "user" && !frame.input.value) {
       frame.input.value = last.text;
       attachments = [
@@ -708,12 +856,15 @@ async function switchAccount(agent: Agent, accountId: string): Promise<void> {
 function redraw(): void {
   const target = frame;
   if (!target) return;
+  // 回合开始和结束会改变活动行的时态。
+  sync();
   renderToolbar(target);
   renderBanner(target.banner);
+  renderQueue(target.queue, selected, queues.get(selected), !!live && live.status !== "ready", queueActions);
   keyed(target.permissions, [selected, live?.permissions.map((item) => item.id)], () => (live?.permissions ?? []).map(permissionCard));
-  keyed(target.pending, [live?.status, live?.permissions.length, !items.size, selected, loading], () => {
+  keyed(target.pending, [live?.status, live?.compacting, live?.permissions.length, !items.size, selected, loading], () => {
     if (live && live.status !== "ready" && !live.permissions.length) {
-      return [h("span", { class: "spinner" }), h("span", { textContent: live.status === "starting" ? `正在启动 ${toolName(live.agent, live.cli)}…` : "正在回复…" })];
+      return [h("span", { class: "spinner" }), h("span", { textContent: live.status === "starting" ? `正在启动 ${toolName(live.agent, live.cli)}…` : live.compacting ? "正在压缩上下文…" : "正在回复…" })];
     }
     if (loading) return [h("span", { textContent: "载入中…" })];
     if (!items.size) return [h("span", { textContent: "Agent 在虚拟机里运行，读写文件和执行命令都在隔离环境中。" })];
@@ -732,6 +883,11 @@ export function renderChat(key: string, scope: string): void {
 }
 
 function onEvent(event: ChatEvent): void {
+  if (event.type === "queue") {
+    queues.set(event.chainId, event.queue);
+    if (event.chainId === selected) redraw();
+    return;
+  }
   if (event.type === "items") {
     if (event.chainId !== selected) return;
     if (loading) {
@@ -739,7 +895,7 @@ function onEvent(event: ChatEvent): void {
       return;
     }
     for (const entry of event.entries) items.set(entry.seq, entry.item);
-    paint(event.entries.map((entry) => entry.seq));
+    sync();
     return;
   }
   if (event.type === "limited") {
@@ -761,8 +917,8 @@ function onEvent(event: ChatEvent): void {
   } else if (event.chainId === selected) redraw();
 }
 
-window.cage.chats.subscribe(onEvent);
-void window.cage.chats.activity().then((list) => {
+window.cagemate.chats.subscribe(onEvent);
+void window.cagemate.chats.activity().then((list) => {
   for (const item of list) activity.set(item.chainId, item);
   changed();
 });
