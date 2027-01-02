@@ -6,7 +6,7 @@ swap_gb="${2:-16}"
 lib=/usr/local/lib/cage
 
 install -d -m 755 "$lib" /var/lib/cage
-for f in "$src"/*.js "$src/cage-bridge.py" "$src/hev.yml"; do
+for f in "$src"/*.js "$src/cage-bridge.py" "$src/hev.yml" "$src/acp-package.json" "$src/acp-package-lock.json"; do
   install -m 644 "$f" "$lib/"
 done
 for f in tun-up.sh setup-software.sh setup-disk.sh setup-swap.sh pin-cli.sh; do
@@ -22,6 +22,8 @@ install -m 755 "$src/xcrun-shim" "$lib/xcrun-shim"
 install -m 755 "$src/mac-shim" "$lib/mac-shim"
 # 安装 MCP 服务的命令经同一条通道交给宿主，不受本机构建开关影响。
 install -m 755 "$src/mac-shim" /usr/local/bin/cage-mcp
+# 查看和修改 cagee 配置，修改前在本机弹框确认。
+install -m 755 "$src/mac-shim" /usr/local/bin/cage-config
 bash "$lib/setup-swap.sh" "$swap_gb"
 ln -sf /usr/local/bin/cage-open /usr/local/bin/xdg-open
 install -d -m 755 /etc/chromium/policies/managed

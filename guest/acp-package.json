@@ -1,0 +1,10 @@
+{
+  "name": "cage-acp",
+  "version": "1.0.0",
+  "private": true,
+  "description": "虚拟机里的 ACP 适配器，版本在此锁定。",
+  "dependencies": {
+    "@agentclientprotocol/claude-agent-acp": "0.120.1",
+    "@agentclientprotocol/codex-acp": "2.18.0"
+  }
+}

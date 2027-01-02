@@ -25,7 +25,8 @@ import {
   writeJson,
   type Agent,
 } from "./common";
-import { isCursorCli, prepareCursorEnv, resolveCursorLaunch, type CursorDialect } from "./cursorCli";
+import { acpCommand } from "./acp";
+import { isCursorCli, prepareCursorEnv, resolveCursorLaunch, type CursorDialect, type CursorLaunch } from "./cursorCli";
 import { exportHandoff, handoffDir, handoffFile, handoffPrompt, handoffSize } from "./handoff";
 import type { SessionState } from "./hook";
 import { enableCursorServers, syncFromPayload } from "./mcp";
@@ -73,12 +74,6 @@ export const CODEX_LIMIT =
   /(hit your usage limit|usage limit|rate limit|try again at|purchase more credits)/i;
 
 const binaryOf = (agent: Agent) => (agent === "claude" ? "claude" : agent === "cursor" ? "agent" : "codex");
-
-/** 给统一管理的 MCP 服务做 OAuth 授权。 */
-export function mcpLoginCommand(agent: Agent, name: string): string[] {
-  if (!/^[A-Za-z][A-Za-z0-9_-]*$/.test(name)) throw new Error("MCP 服务名称无效");
-  return [binaryOf(agent), "mcp", "login", name];
-}
 
 export function hasSessionFlag(args: string[]): boolean {
   return args.some((a) => SESSION_FLAGS.includes(a) || a.startsWith("--resume=") || a.startsWith("--session-id="));
@@ -427,6 +422,61 @@ function saveTerminal(): string | null {
   }
 }
 
+/** Claude Code 和 Cursor 读虚拟机里的固定位置；Codex 和 Grok 只认各自的用户级文件。 */
+function writeContext(agent: Agent, env: NodeJS.ProcessEnv, dialect?: CursorDialect): void {
+  const target =
+    agent === "codex"
+      ? path.join(env.CODEX_HOME!, "AGENTS.md")
+      : dialect === "grok"
+        ? path.join(env.GROK_HOME || path.join(os.homedir(), ".grok"), "AGENTS.md")
+        : undefined;
+  if (!target) return;
+  const source = "/etc/cagee/context.md";
+  applyContext(target, fs.existsSync(source) ? fs.readFileSync(source, "utf8") : "");
+}
+
+/** 新账号的配置目录是刚建的，启动前补写一次 MCP 配置。输出只进 stderr，ACP 的 stdout 不能混入别的内容。 */
+function syncMcpConfig(env: NodeJS.ProcessEnv, cursorLaunch?: CursorLaunch): void {
+  try {
+    const failed = syncFromPayload();
+    if (failed.length) process.stderr.write(`[cage] 这些配置文件解析不了，MCP 服务没有写入：${failed.join("、")}\n`);
+  } catch (err) {
+    process.stderr.write(`[cage] MCP 配置写入失败：${(err as Error).message}\n`);
+  }
+  if (cursorLaunch?.dialect === "cursor") enableCursorServers(cursorLaunch.binary, env);
+}
+
+/** 对话页：stdin/stdout 原样交给 agent 走 ACP，不加任何终端参数。 */
+async function runAcp(
+  agent: Agent,
+  env: NodeJS.ProcessEnv,
+  account: string,
+  seedFrom: string,
+  cursorLaunch: CursorLaunch | undefined,
+  deps: string[],
+): Promise<number> {
+  const dialect = cursorLaunch?.dialect ?? "cursor";
+  writeContext(agent, env, cursorLaunch?.dialect);
+  // 换号或交接时生成的历史文件在项目目录之外，一并信任。
+  const trusted = [...deps, process.cwd(), handoffDir()];
+  if (agent === "claude") {
+    seedClaude(seedFrom, account, process.cwd());
+    trustClaudeDirs(account, trusted);
+  }
+  if (agent === "codex") trustCodexDirs(trusted);
+  syncMcpConfig(env, cursorLaunch);
+  const launch = acpCommand(agent, dialect, env);
+  if (cursorLaunch) launch.command[0] = cursorLaunch.binary;
+  const supervisor = new Supervisor(agent, { ...env, ...launch.env }, launch.command, dialect);
+  try {
+    return await supervisor.runInherit();
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== "ENOENT") throw err;
+    process.stderr.write(`[cage] 虚拟机内找不到 ${launch.command[0]}\n`);
+    return 127;
+  }
+}
+
 async function main(): Promise<number> {
   const { values } = parseArgs({
     options: {
@@ -446,9 +496,9 @@ async function main(): Promise<number> {
       "resume-quota": { type: "boolean", default: false },
       resume: { type: "boolean", default: false },
       login: { type: "boolean", default: false },
-      "mcp-login": { type: "string", default: "" },
       cli: { type: "string", default: "cursor" },
       args: { type: "string", default: "" },
+      acp: { type: "boolean", default: false },
     },
   });
   const agent = values.agent as Agent;
@@ -458,10 +508,7 @@ async function main(): Promise<number> {
   const preferred = isCursorCli(values.cli ?? "") ? (values.cli as CursorDialect) : "cursor";
   const cursorLaunch = agent === "cursor" ? resolveCursorLaunch(env, undefined, preferred) : undefined;
   if (cursorLaunch) prepareCursorEnv(env, values.account!, cursorLaunch.dialect);
-  const mcpLogin = values["mcp-login"]!;
-  // 账号登录和 MCP 授权都只跑一条授权命令，不带会话相关的准备。
-  const authorizing = values.login || !!mcpLogin;
-  if (authorizing) env.CAGE_FRESH = "1";
+  if (values.login) env.CAGE_FRESH = "1";
   if (values.run) env.CAGE_SESSION_FILE = path.join(root(), "runs", `${values.run}.json`);
   let handoff: Handoff | undefined;
   if (values["handoff-from"]) {
@@ -495,32 +542,21 @@ async function main(): Promise<number> {
   }
   // 设备与 Docker 开关写入的变量，优先于上面的默认值。
   Object.assign(env, bridgeEnv());
-  let command = mcpLogin
-    ? mcpLoginCommand(agent, mcpLogin)
-    : buildCommand(
-        agent,
-        values.session!,
-        values.resume!,
-        args,
-        values.login,
-        handoff,
-        values.native || "",
-        values["resume-quota"]!,
-        cursorLaunch?.dialect ?? "cursor",
-      );
+  if (values.acp) return runAcp(agent, env, values.account!, values["seed-from"]!, cursorLaunch, deps);
+  let command = buildCommand(
+    agent,
+    values.session!,
+    values.resume!,
+    args,
+    values.login,
+    handoff,
+    values.native || "",
+    values["resume-quota"]!,
+    cursorLaunch?.dialect ?? "cursor",
+  );
   if (cursorLaunch) command[0] = cursorLaunch.binary;
-  // Claude Code 和 Cursor 读虚拟机里的固定位置；Codex 和 Grok 只认各自的用户级文件。
-  const contextTarget =
-    agent === "codex"
-      ? path.join(env.CODEX_HOME!, "AGENTS.md")
-      : cursorLaunch?.dialect === "grok"
-        ? path.join(env.GROK_HOME || path.join(os.homedir(), ".grok"), "AGENTS.md")
-        : undefined;
-  if (contextTarget && !authorizing) {
-    const source = "/etc/cagee/context.md";
-    applyContext(contextTarget, fs.existsSync(source) ? fs.readFileSync(source, "utf8") : "");
-  }
-  if (!authorizing) command = withDependencyDirs(command, deps);
+  if (!values.login) writeContext(agent, env, cursorLaunch?.dialect);
+  if (!values.login) command = withDependencyDirs(command, deps);
   const chain = values["handoff-chain"] || values.session || "";
   // 接力过的会话以后续接时还可能要读交接文件，它在项目目录之外。
   if (chain && fs.existsSync(handoffFile(chain))) command.splice(1, 0, `--add-dir=${handoffDir()}`);
@@ -532,33 +568,19 @@ async function main(): Promise<number> {
   if (agent === "cursor" && grokOmitsAddDirOnResume(command, cursorLaunch?.dialect ?? "cursor")) {
     command = stripAddDir(command);
   }
-  if (agent === "claude" && !authorizing) {
+  if (agent === "claude" && !values.login) {
     installHooks(env);
     seedClaude(values["seed-from"]!, values.account!, process.cwd());
     const trusted = [...deps, process.cwd()];
     if (chain && fs.existsSync(handoffFile(chain))) trusted.push(handoffDir());
     trustClaudeDirs(values.account!, trusted);
   }
-  if (agent === "codex" && !authorizing) {
+  if (agent === "codex" && !values.login) {
     const trusted = [...deps, process.cwd()];
     if (chain && fs.existsSync(handoffFile(chain))) trusted.push(handoffDir());
     trustCodexDirs(trusted);
   }
-  if (!values.login) {
-    // 新账号的配置目录是刚建的，启动前补写一次 MCP 配置。
-    try {
-      const failed = syncFromPayload();
-      if (failed.length) process.stderr.write(`[cage] 这些配置文件解析不了，MCP 服务没有写入：${failed.join("、")}\n`);
-    } catch (err) {
-      process.stderr.write(`[cage] MCP 配置写入失败：${(err as Error).message}\n`);
-    }
-    if (cursorLaunch?.dialect === "cursor") enableCursorServers(cursorLaunch.binary, env, mcpLogin);
-  }
-  if (mcpLogin) {
-    // 检测到 SSH 时工具只打印地址让人手动粘贴；这里的浏览器和回调都在虚拟机里。
-    for (const name of ["SSH_CONNECTION", "SSH_CLIENT", "SSH_TTY"]) delete env[name];
-    env.DISPLAY = ":1";
-  }
+  if (!values.login) syncMcpConfig(env, cursorLaunch);
 
   const supervisor = new Supervisor(agent, env, command, cursorLaunch?.dialect ?? "cursor");
   cleanupDeadFifos(path.join(root(), "runs"));
@@ -568,7 +590,7 @@ async function main(): Promise<number> {
   process.on("SIGINT", () => undefined);
   let code: number;
   try {
-    if (agent === "claude" || authorizing) code = await supervisor.runInherit();
+    if (agent === "claude" || values.login) code = await supervisor.runInherit();
     else if (interactive) code = await supervisor.runScript();
     else code = await supervisor.runCapture();
   } catch (err) {

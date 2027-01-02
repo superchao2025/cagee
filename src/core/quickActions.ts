@@ -18,6 +18,16 @@ export const ACTION_TITLE: Record<QuickAction, string> = {
   "deploy-env": "部署到服务端",
 };
 
+/** 通用 Agent 的工作目录。只存在于虚拟机里，不对应本机目录。 */
+export const GENERAL_AGENT_DIR = "/Users/cagee-agent";
+export const GENERAL_AGENT_NAME = "通用 Agent";
+
+/** 通用 Agent 的会话：在专用目录里，或是旧版本挂在项目下的 MCP 安装会话。 */
+export const isGeneralSession = (cwd: string, mcpInstall?: boolean): boolean => cwd === GENERAL_AGENT_DIR || !!mcpInstall;
+
+/** 会话位置的显示文字。 */
+export const locationName = (cwd: string): string => (cwd === GENERAL_AGENT_DIR ? GENERAL_AGENT_NAME : cwd);
+
 /** 部署对话框里的顺序。 */
 export const DEVICE_ACTIONS: DeviceAction[] = ["deploy-mac", "deploy-android", "deploy-android-emulator", "deploy-ios", "deploy-ios-simulator"];
 export const DEPLOY_ACTIONS: DeployAction[] = [...DEVICE_ACTIONS, "deploy-env"];

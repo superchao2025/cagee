@@ -1,9 +1,12 @@
 // 统一管理的 MCP 服务：存储、校验、脱敏和下发给虚拟机的内容。
 // 单独存一份文档，不放进 Config，免得密钥随 /status 或 cage status --json 带出去。
+// 公网远程服务由宿主代理，虚拟机只拿到本机地址和本地密钥。
+import { randomBytes } from "node:crypto";
 import net from "node:net";
 import type { McpPayload, McpTarget, McpTransport } from "../guest/mcp";
 import { readDocument, transaction, writeDocument } from "./db";
 import { isPublicIPv4, isPublicName } from "./gateway/policy";
+import { MCP_VSOCK_PORT } from "./vm/vfkit";
 
 export type { McpPayload, McpTarget, McpTransport } from "../guest/mcp";
 
@@ -47,9 +50,14 @@ export interface McpView extends Omit<McpServer, "env" | "token" | "password"> {
   env: { name: string; set: boolean }[];
   hasToken: boolean;
   hasPassword: boolean;
+  /** 经宿主代理连接。 */
+  proxied: boolean;
+  /** OAuth 服务是否已经登录。 */
+  authorized: boolean;
 }
 
 export const MCP_DOCUMENT = "mcp";
+const MCP_PROXY_DOCUMENT = "mcp-proxy";
 export const MAX_PENDING = 20;
 
 const NAME = /^[A-Za-z][A-Za-z0-9_-]{0,39}$/;
@@ -120,6 +128,39 @@ export function isLoopbackHost(host: string): boolean {
   return host === "localhost" || host === "[::1]" || (net.isIPv4(host) && host.startsWith("127."));
 }
 
+export function originOf(url: string): string {
+  try {
+    return new URL(url).origin;
+  } catch {
+    return "";
+  }
+}
+
+/** 公网远程服务经宿主代理；本地命令和虚拟机内的服务仍由工具直接连。 */
+export function isProxied(server: McpInput): boolean {
+  if (server.transport === "stdio") return false;
+  try {
+    return !isLoopbackHost(new URL(server.url).hostname);
+  } catch {
+    return false;
+  }
+}
+
+/** 虚拟机访问代理用的密钥，挡住虚拟机浏览器里的网页。首次使用时生成。 */
+export function mcpProxyKey(): string {
+  const saved = () => readDocument<{ key?: string }>(MCP_PROXY_DOCUMENT, {}).key;
+  return (
+    saved() ??
+    transaction(() => {
+      const existing = saved();
+      if (existing) return existing;
+      const key = randomBytes(32).toString("base64url");
+      writeDocument(MCP_PROXY_DOCUMENT, { key });
+      return key;
+    })
+  );
+}
+
 /** 回环地址指虚拟机里自己起的服务；其他内网地址会被检查网关拦下，直接拒绝。 */
 function checkUrl(url: string, auth: McpAuth): void {
   let parsed: URL;
@@ -131,7 +172,10 @@ function checkUrl(url: string, auth: McpAuth): void {
   if (parsed.protocol !== "http:" && parsed.protocol !== "https:") throw new Error("地址只支持 http 和 https");
   if (parsed.username || parsed.password) throw new Error("账号密码请填在认证方式里，不要写进地址");
   const host = parsed.hostname;
-  if (isLoopbackHost(host)) return;
+  if (isLoopbackHost(host)) {
+    if (auth === "oauth") throw new Error("OAuth 登录只支持公网远程服务");
+    return;
+  }
   if (net.isIPv4(host) ? !isPublicIPv4(host) : !isPublicName(host)) {
     throw new Error("检查网关不放行内网地址，只能用公网地址或虚拟机内的 127.0.0.1");
   }
@@ -206,7 +250,8 @@ export function findMcp(servers: readonly McpServer[], name: string): McpServer 
 export function saveServer(servers: McpServer[], input: McpInput, original = ""): McpServer[] {
   const old = original ? findMcp(servers, original) : undefined;
   if (servers.some((server) => server !== old && sameName(server.name, input.name))) throw new Error(`已经有名为 ${input.name} 的服务`);
-  const keep = old && old.auth === input.auth;
+  // 换了认证方式或站点就不沿用旧密钥，免得发到别的地方。
+  const keep = old && old.auth === input.auth && originOf(old.url) === originOf(input.url);
   const merged = trimFields({
     ...input,
     token: input.token || (keep ? old.token : ""),
@@ -244,17 +289,20 @@ export function dismissRemove(servers: McpServer[], name: string): McpServer[] {
   return servers.map((item) => (item === old ? { ...old, removeRequested: false } : item));
 }
 
-export function maskMcp(server: McpServer): McpView {
+export function maskMcp(server: McpServer, authorized = false): McpView {
   const { env, token, password, ...rest } = server;
   return {
     ...rest,
     env: Object.entries(env).map(([name, value]) => ({ name, set: !!value })),
     hasToken: !!token,
     hasPassword: !!password,
+    proxied: isProxied(server),
+    authorized,
   };
 }
 
-function headersOf(server: McpServer): Record<string, string> {
+/** 静态密钥对应的请求头；OAuth 的令牌由代理另外加。 */
+export function headersOf(server: McpServer): Record<string, string> {
   if (server.auth === "bearer") return { Authorization: `Bearer ${server.token}` };
   if (server.auth === "apikey") return { [server.header]: server.token };
   if (server.auth === "basic") {
@@ -268,26 +316,27 @@ export interface McpTool {
   description: string;
 }
 
-/** 把一条服务整理成下发格式，查看工具列表时也用它带上认证头。 */
-export function mcpEntryOf(server: McpServer): McpPayload["servers"][number] {
+/** 把一条服务整理成下发格式，查看工具列表时也用它。代理的服务不带上游密钥。 */
+export function mcpEntryOf(server: McpServer, proxyKey: string): McpPayload["servers"][number] {
+  const proxied = isProxied(server);
   return {
     name: server.name,
     transport: server.transport,
-    url: server.url,
+    url: proxied ? `http://127.0.0.1:${MCP_VSOCK_PORT}/mcp/${server.name}` : server.url,
     command: server.command,
     args: server.args,
     env: server.env,
-    headers: headersOf(server),
+    headers: proxied ? { Authorization: `Bearer ${proxyKey}` } : headersOf(server),
     targets: server.targets,
   };
 }
 
 /** 只下发已启用的服务。 */
-export function mcpPayload(servers: readonly McpServer[]): McpPayload {
+export function mcpPayload(servers: readonly McpServer[], proxyKey: string): McpPayload {
   return {
     servers: servers
       .filter((server) => server.state === "enabled")
-      .map((server) => mcpEntryOf(server)),
+      .map((server) => mcpEntryOf(server, proxyKey)),
   };
 }
 
@@ -300,7 +349,8 @@ export const MCP_USAGE = `用法：
                [--username <名>] [--password <值>] [--target ...] [--env KEY=值]... [-- <命令> [参数...]]
   cage-mcp remove <名称>
 添加的服务处于“待启用”状态，需要用户在 cagee 设置的“MCP 服务”页启用；密钥可以留空，让用户在页面里填。
-修改和删除立即生效。修改时未写出的字段和留空的密钥保持原值。`;
+OAuth 服务由用户在同一页点“登录”，不要在工具里自行授权。
+修改和删除立即生效。修改时未写出的字段和留空的密钥保持原值；地址换到别的站点时，原密钥清除，服务回到“待启用”。`;
 
 const stateText: Record<McpState, string> = { enabled: "已启用", disabled: "已停用", pending: "待启用" };
 
@@ -434,7 +484,8 @@ export function agentCommand(servers: McpServer[], args: string[], project: stri
     }
     const server: McpServer = { ...input, state: "pending", source: "agent", project, removeRequested: false };
     const missing = missingSecrets(server);
-    const hint = missing.length ? `；还需填写：${missing.join("、")}` : "";
+    const login = server.auth === "oauth" ? "；启用后请用户在同一页点“登录”" : "";
+    const hint = missing.length ? `；还需填写：${missing.join("、")}` : login;
     return {
       servers: [...servers, server],
       output: `已记录 ${server.name}，当前为待启用。请用户在 cagee 设置的“MCP 服务”页启用${hint}。启用后新开的会话即可使用。`,
@@ -444,14 +495,19 @@ export function agentCommand(servers: McpServer[], args: string[], project: stri
   if (command === "update") {
     const name = rest[0] ?? "";
     const old = findMcp(servers, name);
-    const next = saveServer(servers, parseUpdate(old, rest), old.name);
+    const draft = parseUpdate(old, rest);
+    // 带认证的服务换了站点，要用户重新确认，免得密钥或登录被引到别处。
+    const moved = old.auth !== "none" && originOf(draft.url) !== originOf(old.url);
+    const base = moved ? servers.map((item) => (item === old ? { ...old, state: "pending" as const } : item)) : servers;
+    const next = saveServer(base, draft, old.name);
     const server = findMcp(next, old.name);
     const missing = missingSecrets(server);
     const hint = missing.length ? `；还需填写：${missing.join("、")}` : "";
     const effect = server.state === "enabled" ? "新开或重新接入的会话即可使用。" : `当前为${stateText[server.state]}${hint}。`;
+    const cleared = moved ? "地址换了站点，原来的密钥和登录已清除，需要用户重新确认。" : "";
     return {
       servers: next,
-      output: `已更新 ${server.name}。${effect}`,
+      output: `已更新 ${server.name}。${cleared}${effect}`,
       log: `update ${server.name}`,
     };
   }

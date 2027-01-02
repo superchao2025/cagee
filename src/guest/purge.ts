@@ -171,6 +171,11 @@ function purgeCursorChat(id: string, home: string, cage: string): void {
   for (const project of listDir(projects)) {
     removeExact(path.join(projects, project, "agent-transcripts"), id);
   }
+  // 对话页经 ACP 建的会话另存一处。
+  removeExact(path.join(home, ".cursor", "acp-sessions"), id);
+  for (const account of listDir(path.join(cage, "accounts", "cursor"))) {
+    removeExact(path.join(cage, "accounts", "cursor", account, "config", "acp-sessions"), id);
+  }
 }
 
 function purgeCursor(id: string, home: string, cage: string, reserved: Set<string>): void {

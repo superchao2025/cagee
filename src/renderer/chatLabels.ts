@@ -1,0 +1,59 @@
+// 工具上报的可选项是英文的，这里给出中文名称和说明；认不出的保持原样。
+export interface OptionLabel {
+  label: string;
+  hint: string;
+}
+
+interface Described {
+  id: string;
+  name: string;
+  category?: string;
+}
+
+const MODEL: OptionLabel = { label: "模型", hint: "回复这条对话用的模型" };
+const MODE: OptionLabel = { label: "权限模式", hint: "改文件、执行命令前是否需要你确认" };
+
+const BY_ID: Record<string, OptionLabel> = {
+  ultracode: { label: "Ultracode", hint: "每个任务都走动态工作流，耗时和用量更高" },
+  agent: { label: "角色", hint: "主对话使用的自定义 agent" },
+};
+
+const BY_CATEGORY: Record<string, OptionLabel> = {
+  model: MODEL,
+  mode: MODE,
+  thought_level: { label: "推理强度", hint: "越高想得越久，用量也越多" },
+  speed: { label: "快速模式", hint: "回复更快，用量更高；仅部分模型支持" },
+  collaboration_mode: { label: "协作模式", hint: "直接动手，还是先给出计划" },
+};
+
+const VALUES: Record<string, string> = {
+  default: "默认",
+  on: "开",
+  off: "关",
+  minimal: "最低",
+  low: "低",
+  medium: "中",
+  high: "高",
+  xhigh: "超高",
+  max: "最高",
+  standard: "标准",
+  fast: "快速",
+  ultrafast: "极速",
+  manual: "每次询问",
+  "accept edits": "自动接受修改",
+  plan: "只做计划",
+  auto: "自动判断",
+  "bypass permissions": "全部放行",
+  "read-only": "只读",
+  "workspace access": "工作区内放行",
+  "auto review": "自动审查",
+  "full access": "完全访问",
+};
+
+export const modeLabel = MODE;
+
+export const optionLabel = (option: Described): OptionLabel =>
+  BY_ID[option.id] ?? BY_CATEGORY[option.category ?? ""] ?? { label: option.name, hint: option.name };
+
+/** 模型名称不翻译。 */
+export const choiceName = (name: string, category?: string): string => (category === "model" ? name : (VALUES[name.toLowerCase()] ?? name));

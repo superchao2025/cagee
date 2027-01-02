@@ -21,8 +21,10 @@ import {
 import {
   ACTION_TITLE,
   followUpInput,
+  GENERAL_AGENT_DIR,
   GIT_TASKS,
   isDeployAction,
+  locationName,
   quickTaskOf,
   sessionTitle,
   type DeployTarget,
@@ -31,9 +33,12 @@ import {
 import type { SessionCli } from "../core/sessions";
 import type { TerminalInfo } from "../main/terminals";
 import { askConfirm, askText, dialog, dropdown, h, toast } from "./dom";
+import { tabId } from "../core/workspaceTabs";
+import { revealTab, revealTerminal, scopeOf, workspace } from "./workspaceState";
 
-export type View = "home" | "terminal" | "browser" | "files" | "network" | "vm" | "settings";
-export type SettingsTab = "claude" | "cursor" | "codex" | "network" | "session" | "quick" | "mcp" | "projects" | "devices" | "vm";
+/** login 是账号登录：只显示虚拟机浏览器，登录终端在后台。 */
+export type View = "home" | "workspace" | "login" | "browser" | "network" | "vm" | "settings";
+export type SettingsTab = "claude" | "cursor" | "codex" | "network" | "session" | "quick" | "mcp" | "projects" | "devices" | "vm" | "appearance";
 
 export const state = {
   status: undefined as Status | undefined,
@@ -84,6 +89,9 @@ export function show(view: View, patch: Partial<typeof state> = {}): void {
 }
 
 export const isOpen = () => state.status?.gate.mode === "open";
+
+/** 这两个页面需要为当前终端建立画面并同步尺寸。 */
+export const terminalVisible = (): boolean => state.view === "workspace" || state.view === "login";
 
 /** 用户改过的名称优先；否则用终端实时标题，再退回已保存标题。 */
 export function displaySessionTitle(sessionId?: string, liveTitle?: string): string {
@@ -203,8 +211,8 @@ function requireOpen(agent: Agent): boolean {
 async function openTerminal(request: Omit<TerminalRequest, "cols" | "rows">, focus = true): Promise<string | undefined> {
   try {
     const id = await window.cage.terminals.open({ ...request, cols: 120, rows: 32 });
-    // MCP 授权要同时看到终端和虚拟机浏览器。快捷任务默认不抢当前画面。
-    if (focus) show("terminal", { terminalId: id, split: !!request.mcpServer });
+    // 快捷任务默认不抢当前画面。
+    if (focus) revealOpened(id, request);
     return id;
   } catch (err) {
     toast((err as Error).message);
@@ -212,45 +220,78 @@ async function openTerminal(request: Omit<TerminalRequest, "cols" | "rows">, foc
   }
 }
 
-/** 已结束但仍留在列表里的会话：重新接入原终端，保留之前的输出。 */
-export function resumeEndedSession(info: TerminalInfo): void {
-  if (info.kind !== "session" || !info.sessionId || info.running) {
-    show("terminal", { terminalId: info.id, split: !!info.mcpServer });
+/** 切到刚打开的终端；它可能还没出现在终端列表里。 */
+function revealOpened(id: string, request: Omit<TerminalRequest, "cols" | "rows">): void {
+  const scope = request.cwd ? scopeOf(request.cwd, !!request.mcpInstall) : undefined;
+  if (request.kind === "login" || !scope) {
+    show("login", { terminalId: id, split: false });
     return;
   }
-  if (!requireOpen(info.agent)) return;
+  // 续接之前收起过的会话要重新显示。
+  if (request.resume) workspace.hidden.delete(tabId("agent", request.resume));
+  revealTab(scope, tabId("agent", id));
+  show("workspace", { terminalId: id, split: false });
+}
+
+export function focusTerminal(info: TerminalInfo): void {
+  if (info.kind === "login") {
+    show("login", { terminalId: info.id, split: false });
+    return;
+  }
+  revealTerminal(info);
+  show("workspace", { terminalId: info.id, split: false });
+}
+
+/** 续接需要网络放行和可用账号；不满足时提示并跳到对应页面。 */
+function canReconnect(info: TerminalInfo): boolean {
+  if (!requireOpen(info.agent)) return false;
   if (info.cli === "grok") {
     if (!state.status?.accounts.some((a) => a.agent === "cursor")) {
       toast("还没有 Cursor 账号，请先添加账号后再启动 Grok");
       show("settings", { settingsTab: "cursor" });
-      return;
+      return false;
     }
   } else if (!state.status?.accounts.some((a) => a.agent === info.agent && a.loggedIn)) {
     toast(`还没有已登录的 ${agentName[info.agent]} 账号，请先添加并登录`);
     show("settings", { settingsTab: info.agent });
+    return false;
+  }
+  return true;
+}
+
+async function reconnect(id: string): Promise<void> {
+  if (!(await window.cage.terminals.reconnect(id))) toast("这个会话当前不能续接");
+}
+
+/** 续接条上的按钮：点击本身就是确认。 */
+export function reconnectSession(info: TerminalInfo): void {
+  if (!canReconnect(info)) return;
+  focusTerminal(info);
+  void reconnect(info.id).catch((err: Error) => toast(err.message));
+}
+
+/** 已结束但仍留在列表里的会话：重新接入原终端，保留之前的输出。 */
+export function resumeEndedSession(info: TerminalInfo): void {
+  if (info.kind !== "session" || !info.sessionId || info.running) {
+    focusTerminal(info);
     return;
   }
-  show("terminal", { terminalId: info.id, split: false });
+  if (!canReconnect(info)) return;
+  focusTerminal(info);
   // 先切过去让用户看到之前的输出，确认后才重新启动 CLI。
   const title = displaySessionTitle(info.sessionId, info.title);
-  void askConfirm("续接会话", [...(title ? [`会话：${title}`] : []), `项目：${info.cwd}`, `会启动 ${toolName(info.agent, info.cli)} 续接这个会话。`], "续接")
+  void askConfirm("续接会话", [...(title ? [`会话：${title}`] : []), `项目：${locationName(info.cwd)}`, `会启动 ${toolName(info.agent, info.cli)} 续接这个会话。`], "续接")
     .then(async (ok) => {
-      if (ok && !(await window.cage.terminals.reconnect(info.id))) toast("这个会话当前不能续接");
+      if (ok) await reconnect(info.id);
     })
     .catch((err: Error) => toast(err.message));
 }
 
-/** 设置页用 Agent 方式添加 MCP：在第一个项目里开内置会话，按用户粘贴的说明安装。 */
+/** 设置页用 Agent 方式添加 MCP：在通用 Agent 里开内置会话，按用户粘贴的说明安装。 */
 export function startMcpInstall(text: string): void {
   const status = state.status;
   if (!status) {
     toast("守护进程未连接");
-    return;
-  }
-  const cwd = status.config.workspaces[0];
-  if (!cwd) {
-    toast("请先添加项目目录，Agent 需要在项目里执行安装");
-    show("settings", { settingsTab: "projects" });
     return;
   }
   const preferred = status.config.quickTasks.agent;
@@ -265,7 +306,7 @@ export function startMcpInstall(text: string): void {
     kind: "session",
     agent,
     cli: agent === "cursor" ? "cursor" : undefined,
-    cwd,
+    cwd: GENERAL_AGENT_DIR,
     mcpInstall: text,
   });
 }
@@ -288,7 +329,7 @@ export function openSession(agent: Agent, cwd: string, resume?: string, from?: s
   const open = () => void openTerminal({ kind: "session", agent, cli: launch, cwd, resume, from });
   // 新建会话要先在下拉菜单里选工具，不再另外确认；续接是单击即启动。
   if (!resume) return open();
-  const lines = [...(record?.title ? [`会话：${record.title}`] : []), `项目：${cwd}`, `会启动 ${toolName(agent, launch)} 续接这个会话。`];
+  const lines = [...(record?.title ? [`会话：${record.title}`] : []), `项目：${locationName(cwd)}`, `会启动 ${toolName(agent, launch)} 续接这个会话。`];
   void askConfirm("续接会话", lines, "续接").then((ok) => {
     if (ok) open();
   });
@@ -347,12 +388,12 @@ async function resumeDeploy(action: QuickAction, cwd: string, agent: Agent, key:
     .sort((a, b) => b.updatedAt - a.updatedAt)[0];
   if (!record) return false;
   const previous = state.terminals.filter((item) => item.kind === "session" && item.sessionId === record.id);
-  const viewing = previous.some((item) => item.id === state.terminalId);
+  const viewing = state.view === "workspace" && previous.some((item) => item.id === state.terminalId);
   for (const info of previous) window.cage.terminals.release(info.id);
   actionSentAt.set(key, Date.now());
   const id = await openTerminal({ kind: "session", agent, cli: record.cli, cwd, resume: record.id, action, target }, false);
   // 本来就在看这个部署会话时，接到新终端上，避免画面落空。
-  if (viewing && id) show("terminal", { terminalId: id, split: false });
+  if (viewing && id) revealOpened(id, { kind: "session", agent, cwd, resume: record.id });
   return true;
 }
 
@@ -455,36 +496,17 @@ export function openContinue(choice: LimitChoice, cwd: string, sessionId: string
 export function openLogin(agent: Agent, account: string, cli?: SessionCli): void {
   if (!requireOpen(agent)) return;
   const running = state.terminals.find(
-    (t) => t.kind === "login" && !t.mcpServer && t.agent === agent && t.cli === cli && t.account === account && t.running,
+    (t) => t.kind === "login" && t.agent === agent && t.cli === cli && t.account === account && t.running,
   );
-  if (running) show("terminal", { terminalId: running.id, split: false });
+  if (running) focusTerminal(running);
   else void openTerminal({ kind: "login", agent, cli, account });
-}
-
-/** 在某个工具里给 OAuth 类型的 MCP 服务授权。 */
-export function openMcpLogin(agent: Agent, mcpServer: string): void {
-  if (!requireOpen(agent)) return;
-  if (!hasLogin(agent)) {
-    toast(`请先登录一个 ${agentName[agent]} 账号`);
-    show("settings", { settingsTab: agent });
-    return;
-  }
-  const same = state.terminals.filter((t) => t.kind === "login" && t.agent === agent && t.mcpServer === mcpServer);
-  const running = same.find((t) => t.running);
-  if (running) {
-    show("terminal", { terminalId: running.id, split: true });
-    return;
-  }
-  // 上次失败留下的终端先清掉。
-  for (const info of same) window.cage.terminals.close(info.id);
-  void openTerminal({ kind: "login", agent, mcpServer });
 }
 
 export function closeTerminal(info: TerminalInfo): void {
   // 已结束的会话删除同样要确认；只有已结束的登录记录直接移除。
-  if ((info.running || info.kind === "session") && !confirm(info.mcpServer ? "结束授权流程？" : info.kind === "login" ? "结束登录流程？" : "删除这个会话？之后可以在该项目的回收站里续接。")) return;
+  if ((info.running || info.kind === "session") && !confirm(info.kind === "login" ? "结束登录流程？" : "删除这个会话？之后可以在回收站里续接。")) return;
   window.cage.terminals.close(info.id);
-  if (state.terminalId === info.id) show("home", { terminalId: "", split: false });
+  if (state.view === "login" && state.terminalId === info.id) show("settings", { settingsTab: info.agent, terminalId: "" });
 }
 
 export function closeOpenSession(session: { id: string; agent: Agent; cwd: string }): void {
@@ -493,15 +515,15 @@ export function closeOpenSession(session: { id: string; agent: Agent; cwd: strin
     closeTerminal(live);
     return;
   }
-  if (!confirm("删除这个会话？之后可以在该项目的回收站里续接。")) return;
+  if (!confirm("删除这个会话？之后可以在回收站里续接。")) return;
   window.cage.terminals.closeSession(session.id);
   void refresh();
 }
 
 /** 彻底删除回收站里的会话，连虚拟机内的对话一起去掉。 */
-export async function purgeSessions(ids: string[], confirmText: string): Promise<void> {
+export async function purgeSessions(ids: string[], confirmText?: string): Promise<void> {
   if (!ids.length) return;
-  if (!confirm(confirmText)) return;
+  if (confirmText && !confirm(confirmText)) return;
   await act(async () => {
     const result = await post<{ purged: string[]; warnings: string[] }>("/sessions/purge", { ids });
     if (result.warnings.length) toast(result.warnings[0]!);

@@ -192,6 +192,37 @@ export function proxyDialer(url: string, resolve: Resolver = systemResolver): Di
   };
 }
 
+/** 网关规则可能让新连接排队等复核，留出比暂停上限更长的时间。 */
+const GATEWAY_TIMEOUT_MS = 70_000;
+
+/** 宿主自己的出站请求走检查网关的 SOCKS5，和虚拟机一样受门禁、上游和内网规则约束。 */
+export function gatewayDialer(socketPath: string): Dialer {
+  return async (target, signal) => {
+    checkTarget(target);
+    const socket = net.connect(socketPath);
+    const onAbort = () => socket.destroy(new Error("已取消"));
+    signal?.addEventListener("abort", onAbort);
+    try {
+      const handshake = new Promise<void>((resolve, reject) => {
+        socket.once("error", reject);
+        socket.once("connect", () => {
+          socks5Connect(socket, target).then(resolve, reject);
+        });
+      });
+      await withTimeout(handshake, GATEWAY_TIMEOUT_MS, "连接检查网关超时");
+      return socket;
+    } catch (err) {
+      socket.destroy();
+      const message = (err as Error).message;
+      if (message.includes("代码 2")) throw new Error("检查网关拒绝连接，请确认网络已放行");
+      if (message.includes("代码 1")) throw new Error(`无法连接 ${target.host}`);
+      throw err;
+    } finally {
+      signal?.removeEventListener("abort", onAbort);
+    }
+  };
+}
+
 /** 解析 `scutil --proxy`，返回可用的系统代理地址。 */
 export function parseScutilProxy(text: string): string {
   const value = (key: string) => new RegExp(`^\\s*${key}\\s*:\\s*(\\S+)`, "m").exec(text)?.[1];

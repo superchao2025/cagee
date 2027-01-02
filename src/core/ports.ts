@@ -8,8 +8,8 @@ import { killGroup, spawnSsh } from "./vm/sshGroup";
 export const PORT_OFFSET = 10_000;
 export const MIN_GUEST_PORT = 1024;
 export const MAX_GUEST_PORT = 32_767;
-/** 网关桥接、adb 桥接和浏览器显示端口，不映射到本机。 */
-export const INTERNAL_PORTS = new Set([1080, 5037, 5901]);
+/** 网关桥接、MCP 代理桥接、adb 桥接和浏览器显示端口，不映射到本机。 */
+export const INTERNAL_PORTS = new Set([1080, 1085, 5037, 5901]);
 export const POLL_MS = 2_000;
 export const GRACE_MS = 6_000;
 

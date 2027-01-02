@@ -1,7 +1,9 @@
 // 虚拟机内与设备、Docker、本机构建相关的附加组件、环境变量和命令垫片。
 import path from "node:path";
+import { GENERAL_AGENT_GUIDE } from "../agentConfig";
 import type { HostBridgeConfig } from "../config";
 import { SHIM_TOOLS } from "../hostBridge/build";
+import { GENERAL_AGENT_DIR } from "../quickActions";
 import { quote } from "./ssh";
 
 export const extras = ["adb", "docker", "dockerd", "mcp", "kubectl"] as const;
@@ -108,6 +110,10 @@ export function bridgeScript({ bridge, hostHome, context }: BridgeGuestOptions):
     "install -d -m 755 /etc/claude-code /Users",
     `cp ${CONTEXT_FILE} /etc/claude-code/CLAUDE.md`,
     `cp ${CONTEXT_FILE} /Users/AGENTS.md`,
+    // 通用 Agent 的工作目录，说明只对在这里开的会话生效。
+    `install -d -o cage -g cage -m 755 ${GENERAL_AGENT_DIR}`,
+    `printf '%s\\n' ${quote(GENERAL_AGENT_GUIDE)} > ${GENERAL_AGENT_DIR}/AGENTS.md`,
+    `cp ${GENERAL_AGENT_DIR}/AGENTS.md ${GENERAL_AGENT_DIR}/CLAUDE.md`,
   );
 
   // 登录 shell 里也能拿到同样的变量。

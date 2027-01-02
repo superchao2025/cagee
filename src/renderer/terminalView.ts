@@ -1,42 +1,28 @@
 // 终端视图：每个终端一个 xterm 实例，切换时只改可见性。
-import { FitAddon } from "@xterm/addon-fit";
-import { WebLinksAddon } from "@xterm/addon-web-links";
-import { Terminal } from "@xterm/xterm";
-import { oscClipboardText } from "../main/oscClipboard";
+import type { Terminal } from "@xterm/xterm";
 import type { LimitChoice } from "../core/daemon";
 import type { Agent } from "../core/gateway/agents";
 import { $, dialog, dismissDialog, dropdown, h, toast } from "./dom";
 import { hostUrlForGuestLink } from "../core/hostLink";
-import { agentName, displaySessionTitle, refresh, show, state } from "./store";
-import { atBufferBottom, holdOrWrite, pinAfterWheel, wheelLines } from "./terminalScroll";
+import { GENERAL_AGENT_DIR, GENERAL_AGENT_NAME } from "../core/quickActions";
+import { agentName, displaySessionTitle, refresh, show, state, terminalVisible } from "./store";
+import { createPane, disposePane, loadPane, refreshPane, scrollPaneToBottom, writePane, type Pane } from "./xtermPane";
 
-interface View {
-  element: HTMLElement;
-  term: Terminal;
-  fit: FitAddon;
-  /** 历史输出写入之前的增量已包含在历史里，需要丢弃。 */
-  ready: boolean;
-  /** 视口停在底部时跟随新输出；用户往上翻时先停住。 */
-  pinned: boolean;
-  /** 离开底部期间暂存的输出，回到底部再写入。 */
-  held: string;
-  /** 触控板尚未凑满一行的像素位移。 */
-  wheelCarry: number;
-  /** 鼠标按住拖选时不自动拉回底部。 */
-  selecting: boolean;
-}
-
-const views = new Map<string, View>();
+const views = new Map<string, Pane>();
 /** 上次真正展示过的终端；离开终端页后清空，回来时必须重新适配尺寸。 */
 let shownTerminalId = "";
 let shownSplit = false;
 let syncTimer = 0;
+let scrollListener: () => void = () => undefined;
 
-function refreshView(view: View): void {
-  view.term.refresh(0, Math.max(0, view.term.rows - 1));
+/** 某个终端离开或回到底部时通知。 */
+export function onTerminalScroll(listener: () => void): void {
+  scrollListener = listener;
 }
 
-function syncView(id: string, view: View, focus: boolean): void {
+export const terminalAtBottom = (id: string): boolean => views.get(id)?.atBottom ?? true;
+
+function syncView(id: string, view: Pane, focus: boolean): void {
   const box = $("terminals");
   if (box.clientWidth < 2 || box.clientHeight < 2) return;
   view.fit.fit();
@@ -44,16 +30,16 @@ function syncView(id: string, view: View, focus: boolean): void {
   // 先改一行再改回来，确保 CLI 收到窗口变化并按当前尺寸重绘。
   window.cage.terminals.resize(id, cols, Math.max(2, rows - 1));
   window.cage.terminals.resize(id, cols, rows);
-  refreshView(view);
+  refreshPane(view);
   if (focus) view.term.focus();
 }
 
-function scheduleSync(id: string, view: View, focus: boolean): void {
-  const ready = () => state.view === "terminal" && state.terminalId === id && views.has(id);
+function scheduleSync(id: string, view: Pane, focus: boolean): void {
+  const ready = () => terminalVisible() && state.terminalId === id && views.has(id);
   // 先按当前可见尺寸刷新，等布局稳定后再通知 CLI 重绘，避免切回来只画出一部分。
   if (ready()) {
     view.fit.fit();
-    refreshView(view);
+    refreshPane(view);
   }
   requestAnimationFrame(() => {
     requestAnimationFrame(() => {
@@ -65,7 +51,7 @@ function scheduleSync(id: string, view: View, focus: boolean): void {
   syncTimer = window.setTimeout(() => {
     if (!ready()) return;
     view.fit.fit();
-    refreshView(view);
+    refreshPane(view);
     if (focus) view.term.focus();
   }, 120);
 }
@@ -127,112 +113,10 @@ async function pasteDroppedFiles(term: Terminal, files: File[]): Promise<void> {
   if (failures.length) toast(failures.join("；"));
 }
 
-function copyHost(text: string): void {
-  if (!text) return;
-  void window.cage.files.copyText(text).catch((err: Error) => toast(err.message));
-}
-
-function bufferBottom(term: Terminal): boolean {
-  const buffer = term.buffer.active;
-  return atBufferBottom(buffer.viewportY, buffer.baseY);
-}
-
-function rowHeight(term: Terminal): number {
-  const canvas = term.element?.querySelector("canvas");
-  const height = canvas instanceof HTMLElement ? canvas.clientHeight : 0;
-  if (term.rows > 0 && height > 0) return height / term.rows;
-  return (term.options.fontSize ?? 13) * 1.2;
-}
-
-/** CLI 清空回滚区整屏重画时，xterm 可能把视口留在顶部；跟随状态下拉回底部。 */
-function follow(view: View): void {
-  if (view.pinned && !view.selecting && !bufferBottom(view.term)) view.term.scrollToBottom();
-}
-
-function release(view: View): void {
-  if (view.pinned && !view.held) return;
-  const data = view.held;
-  view.held = "";
-  view.pinned = true;
-  if (!data) {
-    view.term.scrollToBottom();
-    return;
-  }
-  view.term.write(data, () => {
-    if (view.pinned) view.term.scrollToBottom();
-  });
-}
-
-function bindScroll(view: View): void {
-  const { term } = view;
-  term.onScroll(() => {
-    if (!view.pinned && bufferBottom(term)) release(view);
-  });
-  term.onRender(() => follow(view));
-  view.element.addEventListener(
-    "mousedown",
-    (event) => {
-      if (event.button !== 0) return;
-      view.selecting = true;
-      addEventListener(
-        "mouseup",
-        () => {
-          view.selecting = false;
-          // 拖选时滚离了底部，停在选中的位置。
-          if (term.hasSelection() && !bufferBottom(term)) view.pinned = false;
-          else follow(view);
-        },
-        { once: true, capture: true },
-      );
-    },
-    true,
-  );
-  term.attachCustomWheelEventHandler((event) => {
-    if (term.buffer.active.type !== "normal") return true;
-    if (term.modes.mouseTrackingMode !== "none") return true;
-    if (event.shiftKey || event.deltaY === 0) return true;
-    view.pinned = pinAfterWheel(view.pinned, bufferBottom(term), event.deltaY, event.shiftKey);
-    const moved = wheelLines(event.deltaY, event.deltaMode, rowHeight(term), term.rows, view.wheelCarry);
-    view.wheelCarry = moved.carry;
-    if (moved.lines) term.scrollLines(moved.lines);
-    // 向上滚但视口仍停在底部时，继续跟随，避免画面停住却看不到新输出。
-    if (event.deltaY < 0 && bufferBottom(term)) view.pinned = true;
-    if (event.deltaY > 0 && bufferBottom(term)) release(view);
-    event.preventDefault();
-    return false;
-  });
-}
-
-function bindImagePaste(id: string, element: HTMLElement, term: Terminal): void {
+/** 会话里 Ctrl+V 和系统粘贴支持图片，拖入文件贴路径。 */
+function bindAttachments(id: string, pane: Pane): void {
+  const { element, term } = pane;
   const session = () => state.terminals.find((item) => item.id === id)?.kind === "session";
-
-  term.parser.registerOscHandler(52, (data) => {
-    const text = oscClipboardText(data);
-    if (text === undefined) return false;
-    copyHost(text);
-    return true;
-  });
-
-  term.attachCustomKeyEventHandler((event) => {
-    if (event.type !== "keydown") return true;
-    const key = event.key.toLowerCase();
-    if (event.metaKey && !event.ctrlKey && !event.altKey && key === "c" && term.hasSelection()) {
-      event.preventDefault();
-      copyHost(term.getSelection());
-      return false;
-    }
-    const view = views.get(id);
-    if (view && event.shiftKey && (event.key === "PageUp" || event.key === "Home")) view.pinned = false;
-    if (!session()) return true;
-    if (!event.ctrlKey || event.metaKey || event.altKey || key !== "v") return true;
-    event.preventDefault();
-    void pasteClipboardImage(term)
-      .then((pasted) => {
-        if (!pasted) window.cage.terminals.input(id, "\x16");
-      })
-      .catch((err: Error) => toast(err.message));
-    return false;
-  });
 
   element.addEventListener(
     "paste",
@@ -262,59 +146,46 @@ function bindImagePaste(id: string, element: HTMLElement, term: Terminal): void 
   });
 }
 
-function create(id: string): View {
-  const element = h("div", { class: "term-pane" });
-  $("terminals").append(element);
-  const term = new Terminal({
-    fontFamily: 'ui-monospace, "SF Mono", Menlo, monospace',
-    fontSize: 13,
-    scrollback: 5000,
-    cursorBlink: true,
-    macOptionIsMeta: true,
-    theme: { background: "#1c1c1e", foreground: "#e6e6e6" },
+function pasteImageKey(id: string, event: KeyboardEvent, term: Terminal): boolean {
+  if (state.terminals.find((item) => item.id === id)?.kind !== "session") return true;
+  if (!event.ctrlKey || event.metaKey || event.altKey || event.key.toLowerCase() !== "v") return true;
+  event.preventDefault();
+  void pasteClipboardImage(term)
+    .then((pasted) => {
+      if (!pasted) window.cage.terminals.input(id, "\x16");
+    })
+    .catch((err: Error) => toast(err.message));
+  return false;
+}
+
+function create(id: string): Pane {
+  const view = createPane({
+    host: $("terminals"),
+    onInput: (data) => window.cage.terminals.input(id, data),
+    onResize: (cols, rows) => window.cage.terminals.resize(id, cols, rows),
     // 普通点击在虚拟机浏览器打开；按住 Ctrl / Command 在本机打开。
-    linkHandler: { activate: (event, url) => openLink(id, url, event) },
+    openLink: (url, event) => openLink(id, url, event),
+    onKey: (event, term) => pasteImageKey(id, event, term),
+    onAtBottom: () => scrollListener(),
   });
-  const fit = new FitAddon();
-  term.loadAddon(fit);
-  term.loadAddon(new WebLinksAddon((event, url) => openLink(id, url, event)));
-  term.open(element);
-  // 隐藏滚动条后 xterm 测得宽度为 0，会回退预留 15px，这里把这块宽度还给终端。
-  const viewport = (term as Terminal & { _core?: { viewport?: { scrollBarWidth: number } } })._core?.viewport;
-  if (viewport) viewport.scrollBarWidth = 0;
-  term.onData((data) => {
-    const current = views.get(id);
-    if (current && !current.pinned && !data.startsWith("\x1b")) release(current);
-    window.cage.terminals.input(id, data);
-  });
-  term.onResize(({ cols, rows }) => window.cage.terminals.resize(id, cols, rows));
-  bindImagePaste(id, element, term);
-  const view: View = { element, term, fit, ready: false, pinned: true, held: "", wheelCarry: 0, selecting: false };
-  bindScroll(view);
+  bindAttachments(id, view);
   views.set(id, view);
   void window.cage.terminals.output(id).then((output) => {
-    term.write(output, () => follow(view));
-    view.ready = true;
-    if (state.view === "terminal" && state.terminalId === id) scheduleSync(id, view, true);
+    loadPane(view, output);
+    if (terminalVisible() && state.terminalId === id) scheduleSync(id, view, true);
   });
   return view;
 }
 
 export function writeTerminal(id: string, data: string): void {
   const view = views.get(id);
-  if (!view?.ready) return;
-  const next = holdOrWrite(view.pinned, view.held, data);
-  view.held = next.held;
-  if (next.write) view.term.write(next.write, () => follow(view));
+  if (view) writePane(view, data);
 }
 
 /** 顶栏按钮：写出暂存的输出，回到底部并恢复跟随。 */
 export function scrollTerminalToBottom(): void {
   const view = views.get(state.terminalId);
-  if (!view) return;
-  release(view);
-  follow(view);
-  view.term.focus();
+  if (view) scrollPaneToBottom(view);
 }
 
 export function fitTerminal(): void {
@@ -327,16 +198,19 @@ export function fitTerminal(): void {
 export function renderTerminals(): void {
   for (const [id, view] of views) {
     if (state.terminals.some((t) => t.id === id)) continue;
-    view.term.dispose();
-    view.element.remove();
+    disposePane(view);
     views.delete(id);
   }
-  if (state.view !== "terminal") {
+  if (!terminalVisible()) {
     shownTerminalId = "";
     return;
   }
   const info = state.terminals.find((t) => t.id === state.terminalId);
-  if (!info) return;
+  if (!info) {
+    // 切到文件标签等处再回来时要重新适配并聚焦。
+    shownTerminalId = "";
+    return;
+  }
   const view = views.get(info.id) ?? create(info.id);
   const switched = shownTerminalId !== info.id || shownSplit !== state.split;
   shownTerminalId = info.id;
@@ -361,6 +235,7 @@ function sessionLabel(info: TerminalInfo): string {
 }
 
 function projectName(cwd: string): string {
+  if (cwd === GENERAL_AGENT_DIR) return GENERAL_AGENT_NAME;
   return cwd.split("/").filter(Boolean).pop() ?? cwd;
 }
 

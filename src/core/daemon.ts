@@ -2,9 +2,11 @@
 import { randomUUID } from "node:crypto";
 import { EventEmitter } from "node:events";
 import fs from "node:fs";
+import type http from "node:http";
 import net from "node:net";
 import path from "node:path";
 import { AGENT_LABEL, crossArgs, exhausted } from "../guest/common";
+import { configCommand } from "./agentConfig";
 import { AccountStore, type Account, type UsageWindow } from "./accounts";
 import { LIST_CODEX_THREADS, parseCodexSessionMeta, pickCodexThread, type CodexThreadMeta } from "./codexSessions";
 import { evaluate, bindMissing, type Verdict } from "./checks/exitPolicy";
@@ -48,8 +50,10 @@ import { AGENTS, isAgent, type Agent } from "./gateway/policy";
 import { HostBridge, type BridgeInfo } from "./hostBridge";
 import { hostEnv, resetHostEnv } from "./hostBridge/build";
 import { listenGateway } from "./gateway/socks";
-import { createDialer, type Dialer } from "./gateway/upstream";
+import { createDialer, gatewayDialer, type Dialer } from "./gateway/upstream";
 import { gitIdentityEnv } from "./gitIdentity";
+import { deleteChatItems, loadChatItems, saveChatItems, type ChatEntry } from "./chats";
+import { SESSION_ID } from "../guest/purge";
 import { KeyedLock } from "./keyedLock";
 import { formatLogTime } from "./logTime";
 import { MCP_PAYLOAD } from "../guest/mcp";
@@ -57,6 +61,7 @@ import {
   agentCommand,
   dismissRemove,
   findMcp,
+  isProxied,
   loadMcp,
   maskMcp,
   MCP_DOCUMENT,
@@ -65,6 +70,7 @@ import {
   mcpInstallPrompt,
   mcpEntryOf,
   mcpPayload,
+  mcpProxyKey,
   missingSecrets,
   readMcpInput,
   removeServer,
@@ -75,6 +81,8 @@ import {
   type McpServer,
   type McpTool,
 } from "./mcp";
+import { McpOauth } from "./mcpOauth";
+import { listenMcpProxy } from "./mcpProxy";
 import { readFlatKubeconfig } from "./kubeconfig";
 import { cleanTmp, ensureDirs, paths } from "./paths";
 import { PortForwarder, type PortForwarderLike } from "./ports";
@@ -83,6 +91,7 @@ import {
   actionPrompt,
   builtinFlags,
   cleanSerials,
+  GENERAL_AGENT_DIR,
   GIT_TASKS,
   isDeployAction,
   isDeviceAction,
@@ -151,6 +160,9 @@ export interface VmLike {
   layout(): Promise<VmLayout>;
   missingComponents(): Promise<Component[]>;
   installComponent(component: Component, progress: (update: InstallUpdate) => void): Promise<void>;
+  /** 对话页的 ACP 适配器，首次使用 Claude 或 Codex 对话时才安装。 */
+  adaptersReady?(): Promise<boolean>;
+  installAdapters?(progress: (update: InstallUpdate) => void): Promise<void>;
   /** 应用设备与 Docker 的虚拟机内设置，返回还需安装的附加组件。 */
   applyBridge?(config: Config, stdioMcp?: boolean): Promise<Extra[]>;
   installExtra?(name: Extra, progress: (update: InstallUpdate) => void): Promise<void>;
@@ -224,6 +236,31 @@ export interface Run {
   fresh: boolean;
   /** 本次是从另一个工具接过来的。 */
   handoffFrom?: Agent;
+}
+
+/** 对话页启动一个工具；带 chainId 时在已有对话里续接或换工具。 */
+export interface ChatStartRequest {
+  agent: Agent;
+  cli?: SessionCli;
+  cwd: string;
+  chainId?: string;
+}
+
+export interface ChatStart {
+  sessionId: string;
+  chainId: string;
+  agent: Agent;
+  cli?: SessionCli;
+  cwd: string;
+  accountId: string;
+  accountName: string;
+  remoteCommand: string;
+  /** 本工具上次的 ACP 会话 ID，用来续接。 */
+  nativeId?: string;
+  /** 原生会话已经包含到历史里的第几条；之后的内容要交接给它。 */
+  seenSeq: number;
+  /** 项目目录之外需要读取的目录。 */
+  additionalDirectories: string[];
 }
 
 export interface LimitReport extends SessionRequest {
@@ -334,18 +371,25 @@ export class Daemon extends EventEmitter {
   private usageTimer: NodeJS.Timeout | undefined;
   private nativeTimer: NodeJS.Timeout | undefined;
   private installRunning = false;
+  private adapterJob: Promise<void> | undefined;
   private installToken = 0;
   private usageJobs = new Map<string, Promise<Account>>();
   private modelCache = new Map<Agent, { at: number; models: { id: string; name: string }[] }>();
   private modelJobs = new Map<Agent, Promise<{ agent: Agent; models: { id: string; name: string }[] }>>();
   private gateway: net.Server | undefined;
   private bridge: HostBridge | undefined;
+  /** MCP 代理和 OAuth 的出站请求经检查网关。 */
+  private readonly mcpDialer: Dialer = gatewayDialer(paths.gateSocket);
+  private readonly mcpOauth: McpOauth;
+  private mcpProxy: http.Server | undefined;
   private confirm: Confirm = async () => false;
   /** 桌面端设置了确认框后才为 true。 */
   private confirmable = false;
   private readonly toolchain: EnvService;
   /** 首次自动扫描本机环境只尝试一次，失败后由用户手动重扫。 */
   private scanTried = false;
+  /** cage-config 的改动正在等用户确认。 */
+  private configPending = false;
   /** 附加组件（adb、docker）的安装状态。 */
   private extras: Partial<Record<Extra, ComponentInstall>> = {};
   /** 安装进行中开关又变了，结束后再核对一次。 */
@@ -397,6 +441,12 @@ export class Daemon extends EventEmitter {
     this.ports = options.ports ?? new PortForwarder({ log: (message) => this.log(message) });
     this.probeChannel = options.probeChannel ?? (() => probeSshChannel(paths.sshSocket));
     this.dialerCache = createDialer(this.config.upstream);
+    this.mcpOauth = new McpOauth({
+      dialer: this.mcpDialer,
+      servers: () => loadMcp(),
+      changed: () => this.emit("status"),
+      log: (message) => this.log(message),
+    });
     cleanTmp();
     this.toolchain = new EnvService({
       runAgent: (prompt) => this.runEnvAgent(prompt),
@@ -501,6 +551,18 @@ export class Daemon extends EventEmitter {
       probe: createProbeService({ gate: this.gate, dialer: this.dialer }),
       log: (message) => this.log(message),
     });
+    // 代理启动失败只影响远程 MCP 服务。
+    this.mcpProxy = await listenMcpProxy(paths.mcpSocket, {
+      servers: () => loadMcp(),
+      key: mcpProxyKey,
+      dialer: this.mcpDialer,
+      oauth: this.mcpOauth,
+      unavailable: () => (this.gate.mode === "open" ? "" : `网络未放行：${this.message}`),
+      log: (message) => this.log(message),
+    }).catch((err: Error) => {
+      this.log(`MCP 代理启动失败：${err.message}`);
+      return undefined;
+    });
     this.bridge = new HostBridge({
       config: () => this.config.hostBridge,
       vmRunning: () => this.vm.running,
@@ -511,6 +573,7 @@ export class Daemon extends EventEmitter {
       confirm: (title, detail) => this.confirm(title, detail),
       toolchain: (args, note) => this.toolchain.handle(args, note),
       mcp: (args, cwd) => this.agentMcp(args, cwd),
+      agentConfig: (args, cwd, cancelled) => this.agentConfig(args, cwd, cancelled),
     });
     // 通道启动失败只影响设备与 Docker，不能拖垮网关。
     await this.bridge.listen().catch((err: Error) => this.log(`设备与 Docker 通道启动失败：${err.message}`));
@@ -1188,6 +1251,10 @@ export class Daemon extends EventEmitter {
     onSshFailure(undefined);
     await this.stopVm();
     await controlMaster.close();
+    this.mcpOauth.close();
+    this.mcpProxy?.close();
+    this.mcpProxy?.closeAllConnections();
+    this.mcpProxy = undefined;
     this.gateway?.close();
     this.gateway = undefined;
     await this.bridge?.close();
@@ -1310,7 +1377,7 @@ export class Daemon extends EventEmitter {
       if (!this.vm.running || documentRevision(MCP_DOCUMENT) === 0) return;
       await this.exec(
         `sudo install -d -m 755 /etc/cagee && sudo install -m 600 -o cage -g cage /dev/stdin ${MCP_PAYLOAD} && ${LIB}/node ${LIB}/mcp.js`,
-        { input: JSON.stringify(mcpPayload(loadMcp())), timeoutMs: 30_000 },
+        { input: JSON.stringify(mcpPayload(loadMcp(), mcpProxyKey())), timeoutMs: 30_000 },
       );
     });
   }
@@ -1318,6 +1385,7 @@ export class Daemon extends EventEmitter {
   private async changeMcp(change: (servers: McpServer[]) => McpServer[]): Promise<void> {
     const runtime = this.needsMcpRuntime();
     if (!updateMcp(change)) return;
+    this.mcpOauth.prune(loadMcp());
     this.emit("status");
     if (runtime !== this.needsMcpRuntime()) this.extrasChanged();
     await this.syncMcpGuest().catch((err: Error) => {
@@ -1351,6 +1419,7 @@ export class Daemon extends EventEmitter {
     const changed = updateMcp((servers) => (reply = agentCommand(servers, args, cwd)).servers);
     this.log(`agent MCP：${reply!.log}`);
     if (!changed) return reply!.output;
+    this.mcpOauth.prune(loadMcp());
     this.emit("status");
     if (runtime !== this.needsMcpRuntime()) this.extrasChanged();
     await this.syncMcpGuest().catch((err: Error) => {
@@ -1360,16 +1429,45 @@ export class Daemon extends EventEmitter {
     return reply!.output;
   }
 
+  /** 虚拟机里的 cage-config。修改要在桌面端确认；cancelled 表示命令已经断开。 */
+  async agentConfig(args: string[], cwd: string, cancelled: () => boolean): Promise<string> {
+    const command = configCommand(this.config, args, cwd);
+    if ("output" in command) return command.output;
+    const { title, lines, patch } = command.change;
+    if (!this.confirmable) throw new Error("当前没有桌面界面，无法确认，不能修改配置");
+    if (this.configPending) throw new Error("还有一个配置改动在等待确认，处理完再试");
+    // 先试算一次，无效的改动不弹框。
+    const draft = patch(this.config);
+    validateConfig(structuredClone({ ...this.config, ...draft, quickPrompts: { ...this.config.quickPrompts, ...draft.quickPrompts } }));
+    const agent = draft.quickTasks?.agent;
+    if (agent && agent !== this.config.quickTasks.agent && !this.loggedInAccount(agent)) throw new Error("快捷任务只能选已登录账号的工具");
+    this.configPending = true;
+    try {
+      if (!(await this.confirm(`Agent 请求${title}`, lines.join("\n")))) throw new Error("用户拒绝了这次修改，不要换个方式重试");
+      if (cancelled()) throw new Error("命令已经中断，改动没有生效");
+      // 确认期间配置可能在界面上改过，按最新值重算。
+      await this.updateConfig(patch(this.config));
+      this.log(`agent 配置：${title}`);
+      return "已保存。";
+    } finally {
+      this.configPending = false;
+    }
+  }
+
   /** 连上一个已保存的 MCP 服务，列出它提供的工具。密钥只经标准输入进虚拟机。 */
   async listMcpTools(name: string): Promise<McpTool[]> {
     if (!this.vm.running) throw new Error("虚拟机尚未启动");
     const server = findMcp(loadMcp(), name);
     const missing = missingSecrets(server);
     if (missing.length) throw new Error(`请先填写：${missing.join("、")}`);
+    if (isProxied(server)) {
+      if (server.state !== "enabled") throw new Error("启用后才能查看服务列表");
+      if (server.auth === "oauth" && !this.mcpOauth.authorized(server)) throw new Error("请先点“登录”");
+    }
     const script = guestJs("mcpTools.js");
     await this.exec(`sudo install -m 644 /dev/stdin ${LIB}/mcpTools.js`, { input: script, timeoutMs: 15_000 });
     const raw = await this.exec(`${LIB}/node ${LIB}/mcpTools.js`, {
-      input: JSON.stringify(mcpEntryOf(server)),
+      input: JSON.stringify(mcpEntryOf(server, mcpProxyKey())),
       timeoutMs: 45_000,
     });
     let parsed: unknown;
@@ -1387,19 +1485,17 @@ export class Daemon extends EventEmitter {
     });
   }
 
-  /** 在某个工具里给 OAuth 服务授权。令牌由工具自己保存，按账号区分。 */
-  async mcpLoginCommand(agent: Agent, name: string): Promise<{ account: Account; remoteCommand: string }> {
-    if (!isAgent(agent)) throw new Error("工具类型无效");
+  /** 登录 OAuth 服务，返回要在本机浏览器打开的地址。令牌保存在宿主，所有工具和账号共用。 */
+  async authorizeMcp(name: string): Promise<{ url: string }> {
     const server = findMcp(loadMcp(), name);
-    if (server.auth !== "oauth" || server.state !== "enabled" || !server.targets.includes(agent)) {
-      throw new Error(`${server.name} 没有为 ${AGENT_LABEL[agent]} 启用 OAuth`);
-    }
-    if (!this.vm.running) throw new Error("虚拟机尚未启动");
-    this.requireOpen(agent);
-    const account = this.loggedInAccount(agent);
-    if (!account) throw new Error(`请先登录一个 ${AGENT_LABEL[agent]} 账号`);
-    await this.syncMcpGuest();
-    return { account, remoteCommand: this.remote("/home/cage", agent, account, ["--mcp-login", server.name]) };
+    if (server.auth !== "oauth" || server.state !== "enabled") throw new Error(`${server.name} 没有启用 OAuth 登录`);
+    this.gate.expireIfNeeded();
+    if (this.gate.mode !== "open") throw new Error(`网络未放行，无法登录：${this.message}`);
+    return { url: await this.mcpOauth.authorize(server) };
+  }
+
+  logoutMcp(name: string): void {
+    this.mcpOauth.forget(findMcp(loadMcp(), name).name);
   }
 
   private requireOpen(agent: Agent): void {
@@ -1644,6 +1740,8 @@ export class Daemon extends EventEmitter {
   }
 
   private mountedCwd(cwd: string): string {
+    // 通用 Agent 的目录只在虚拟机里，本机没有对应路径。
+    if (cwd === GENERAL_AGENT_DIR) return cwd;
     const real = fs.realpathSync(cwd);
     if (!workspaceFor(real, this.vm.mountedWorkspaces)) {
       throw new Error(`当前目录未共享给虚拟机。请先执行：cage workspace add ${quote(real)}`);
@@ -1744,6 +1842,9 @@ export class Daemon extends EventEmitter {
       if (error) throw new Error(error);
     }
     const promptOptions = this.promptOptions(request);
+    if ([request.resume, request.from].some((id) => id && this.sessions.get(id)?.ui === "chat")) {
+      throw new Error("对话页的会话请在对话页继续");
+    }
     await this.serial(() => this.syncAccountTargets());
     this.requireOpen(request.agent);
     if (request.agent === "claude") await this.restoreClaudeIfReplaced();
@@ -1755,8 +1856,8 @@ export class Daemon extends EventEmitter {
       if (source.agent === request.agent) throw new Error("同一工具的会话请直接续接，接力只用于换工具");
       if (request.resume) throw new Error("续接和接力不能同时使用");
     }
-    // 接力在原会话的项目目录里进行，与调用时所在目录无关。
-    const cwd = this.mountedCwd(source?.cwd ?? request.cwd);
+    // 接力在原会话的项目目录里进行，与调用时所在目录无关。MCP 安装固定在通用 Agent 里。
+    const cwd = this.mountedCwd(source?.cwd ?? (request.mcpInstall !== undefined ? GENERAL_AGENT_DIR : request.cwd));
     if (request.resume) {
       const existing = this.sessions.get(request.resume);
       if (existing?.cli === "grok") request = { ...request, cli: "grok" };
@@ -1874,7 +1975,7 @@ export class Daemon extends EventEmitter {
 
   private async finishSession(ended: Parameters<Daemon["endSession"]>[0]): Promise<void> {
     const before = this.sessions.get(ended.sessionId);
-    if (!before) return;
+    if (!before || before.ui === "chat") return;
     if (!this.superseded(before, ended.runId)) this.cliSessions.delete(ended.sessionId);
     let state: SessionState;
     try {
@@ -1936,7 +2037,7 @@ export class Daemon extends EventEmitter {
   private async runNativeSync(): Promise<void> {
     if (!this.vm.running) return;
     for (const record of this.sessions.list()) {
-      if (record.agent !== "codex" || record.nativeId || record.open === false) continue;
+      if (record.agent !== "codex" || record.nativeId || record.open === false || record.ui === "chat") continue;
       await this.ensureCodexNative(record);
     }
   }
@@ -2041,9 +2142,13 @@ export class Daemon extends EventEmitter {
   private async purgeRecords(targets: SessionRecord[]): Promise<{ purged: string[]; warnings: string[] }> {
     const unique = targets.map((item) => item.id);
     const keep = this.sessions.list().filter((item) => !unique.includes(item.id));
+    // 对话页会话在虚拟机里用的是 ACP 返回的 ID，清理和回报都按这个 ID。
+    const guestId = (item: SessionRecord) =>
+      item.ui === "chat" && item.nativeId && SESSION_ID.test(item.nativeId) ? item.nativeId : item.id;
+    const recordIds = new Map(targets.map((item) => [guestId(item), item.id]));
     const payload = {
       sessions: targets.map((item) => ({
-        id: item.id,
+        id: guestId(item),
         agent: item.agent,
         cli: item.cli,
         nativeId: item.nativeId,
@@ -2052,7 +2157,7 @@ export class Daemon extends EventEmitter {
         accountId: item.accountId,
       })),
       keep: keep.map((item) => ({
-        id: item.id,
+        id: guestId(item),
         agent: item.agent,
         nativeId: item.nativeId,
         chainId: item.chainId,
@@ -2082,11 +2187,17 @@ export class Daemon extends EventEmitter {
     const failed: string[] = [];
     for (const item of result.results ?? []) {
       if (item.ok) {
-        this.sessions.remove(item.id);
-        purged.push(item.id);
+        const id = recordIds.get(item.id) ?? item.id;
+        this.sessions.remove(id);
+        purged.push(id);
         if (item.warning) warnings.push(item.warning);
       } else {
         failed.push(item.error || "删除失败");
+      }
+    }
+    for (const item of targets) {
+      if (item.ui === "chat" && purged.includes(item.id) && !this.chatRecords(item.chainId || item.id).length) {
+        deleteChatItems(item.chainId || item.id);
       }
     }
     this.emit("status");
@@ -2102,10 +2213,137 @@ export class Daemon extends EventEmitter {
     this.emit("status");
   }
 
+  async startChat(request: ChatStartRequest): Promise<ChatStart> {
+    const { agent } = request;
+    if (!isAgent(agent)) throw new Error("只支持 claude、cursor 或 codex");
+    const cli: SessionCli | undefined = agent === "cursor" ? (request.cli === "grok" ? "grok" : "cursor") : undefined;
+    await this.serial(() => this.syncAccountTargets());
+    this.requireOpen(agent);
+    if (agent === "claude") await this.restoreClaudeIfReplaced();
+    if (agent === "cursor") await this.ensureCliCoexist();
+    const records = request.chainId ? this.chatRecords(request.chainId) : [];
+    if (request.chainId && !records.length) throw new Error("找不到这个对话");
+    if (records.some((item) => this.purging.has(item.id))) throw new Error("这个对话正在删除");
+    const existing = records.find((item) => item.agent === agent && item.cli === cli);
+    const cwd = this.mountedCwd(records[0]?.cwd ?? request.cwd);
+    const current = this.accounts.current(agent);
+    // 续接跟当前账号走；新会话优先挑没有在等额度恢复的账号。
+    const preferred = current?.loggedIn ? current : this.loggedInAccount(agent);
+    let account = existing ? preferred : (this.accounts.candidates(agent)[0] ?? preferred);
+    if (!account && cli === "grok") account = current ?? this.accounts.list("cursor")[0];
+    if (!account) throw new Error(`还没有已登录的 ${AGENT_LABEL[agent]} 账号，请先添加并登录`);
+    const sessionId = existing?.id ?? randomUUID();
+    const chainId = request.chainId ?? sessionId;
+    const accountId = account.id;
+    transaction(() => {
+      this.accounts.use(accountId);
+      if (existing) this.sessions.update(sessionId, { accountId, open: true });
+      else {
+        this.sessions.add({
+          id: sessionId,
+          agent,
+          cli,
+          ui: "chat",
+          cwd,
+          title: records[0]?.title ?? "",
+          ...(records[0]?.titleLocked ? { titleLocked: true } : {}),
+          accountId,
+          chainId,
+        });
+      }
+    });
+    const seedFrom = existing && existing.accountId !== accountId ? existing.accountId : "";
+    const extra = ["--acp", ...(cli ? ["--cli", cli] : []), ...(seedFrom ? ["--seed-from", seedFrom] : [])];
+    return {
+      sessionId,
+      chainId,
+      agent,
+      cli,
+      cwd,
+      accountId,
+      accountName: account.name,
+      remoteCommand: this.remote(cwd, agent, account, extra),
+      nativeId: existing?.nativeId,
+      seenSeq: existing?.seenSeq ?? 0,
+      additionalDirectories: this.vm.mountedDependencies,
+    };
+  }
+
+  async chatAdapters(): Promise<{ ready: boolean }> {
+    return { ready: (await this.vm.adaptersReady?.()) ?? true };
+  }
+
+  /** 多个对话同时首次使用时只装一次。 */
+  async installChatAdapters(agent: Agent): Promise<void> {
+    this.requireOpen(agent);
+    this.adapterJob ??= (async () => {
+      this.log("正在安装对话适配器");
+      await this.vm.installAdapters?.(() => undefined);
+      this.log("对话适配器安装完成");
+    })().finally(() => {
+      this.adapterJob = undefined;
+    });
+    await this.adapterJob;
+  }
+
+  private chatRecords(chainId: string): SessionRecord[] {
+    return this.sessions.list().filter((item) => item.ui === "chat" && (item.chainId || item.id) === chainId);
+  }
+
+  private requireChat(chainId: string): SessionRecord[] {
+    const records = this.chatRecords(chainId);
+    if (!records.length) throw new Error("找不到这个对话");
+    return records;
+  }
+
+  /** ACP 会话建好、每轮结束时记下状态。title 是自动标题，用户改过名称后忽略。 */
+  updateChatSession(id: string, patch: { nativeId?: string; seenSeq?: number; title?: string }): void {
+    const record = this.sessions.get(id);
+    if (!record || record.ui !== "chat") throw new Error("找不到这个对话");
+    this.sessions.update(id, {
+      ...(patch.nativeId !== undefined ? { nativeId: patch.nativeId } : {}),
+      ...(patch.seenSeq !== undefined ? { seenSeq: patch.seenSeq } : {}),
+    });
+    const title = patch.title?.trim().slice(0, 80);
+    if (title) {
+      for (const item of this.chatRecords(record.chainId || record.id)) {
+        if (!item.titleLocked && item.title !== title) this.sessions.update(item.id, { title }, item.updatedAt);
+      }
+    }
+    this.emit("status");
+  }
+
+  chatItems(chainId: string): ChatEntry[] {
+    return loadChatItems(chainId);
+  }
+
+  saveChat(chainId: string, entries: ChatEntry[]): void {
+    this.requireChat(chainId);
+    saveChatItems(chainId, entries);
+  }
+
+  setChatTitle(chainId: string, title: string): void {
+    const next = title.trim().slice(0, 80);
+    if (!next) throw new Error("会话名称不能为空");
+    for (const item of this.requireChat(chainId)) this.sessions.update(item.id, { title: next, titleLocked: true }, item.updatedAt);
+    this.emit("status");
+  }
+
+  /** 删除对话进回收站，或从回收站恢复。 */
+  setChatOpen(chainId: string, open: boolean): void {
+    for (const item of this.requireChat(chainId)) this.sessions.update(item.id, { open }, item.updatedAt);
+    this.emit("status");
+  }
+
+  purgeChat(chainId: string): Promise<{ purged: string[]; warnings: string[] }> {
+    return this.purgeSessions(this.requireChat(chainId).map((item) => item.id));
+  }
+
   /** 手动换工具继续时的建议。不记额度冷却，账号状态用缓存，弹框可以立刻打开。 */
   async continueProposal(sessionId: string, agent: Agent): Promise<LimitProposal> {
     const record = this.sessions.get(sessionId);
     if (!record) throw new Error("找不到这个会话");
+    if (record.ui === "chat") throw new Error("对话页的会话请在对话页继续");
     if (record.agent === agent) throw new Error("同一工具的会话请直接续接，接力只用于换工具");
     await this.serial(() => this.syncAccountTargets());
     const agents = await this.limitAgents(undefined, false);
@@ -2133,7 +2371,7 @@ export class Daemon extends EventEmitter {
       agents,
       sessions: this.sessions
         .list()
-        .filter((item) => item.cwd === record.cwd && item.id !== record.id)
+        .filter((item) => item.cwd === record.cwd && item.id !== record.id && item.ui !== "chat")
         .map((item) => ({ id: item.id, agent: item.agent, title: item.title, open: item.open })),
     };
   }
@@ -2710,13 +2948,15 @@ export class Daemon extends EventEmitter {
       // 版本号要先于配置读取：万一中间被改过，只会让提交按冲突重试，不会覆盖。
       configRevision: documentRevision(CONFIG_DOCUMENT),
       config: this.config,
-      mcp: loadMcp().map(maskMcp),
+      mcp: loadMcp().map((server) => maskMcp(server, this.mcpOauth.authorized(server))),
       accounts: this.accounts.list().map((account) => ({
         ...account,
         current: this.accounts.current(account.agent)?.id === account.id,
         cooling: this.accounts.cooling(account),
       })),
-      sessions: this.sessions.list(),
+      // 对话页的记录单独给，终端会话的列表、历史和回收站都不用再过滤。
+      sessions: this.sessions.list().filter((item) => item.ui !== "chat"),
+      chatSessions: this.sessions.list().filter((item) => item.ui === "chat"),
       ports: this.ports.list(),
       channel: this.channel,
       traffic: this.gate.traffic,

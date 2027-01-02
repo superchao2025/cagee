@@ -1,4 +1,5 @@
-// 会话记录：只记元数据，对话内容留在虚拟机内。进行中的会话会在重启后恢复；只有删除才进入回收站。
+// 会话记录：只记元数据，终端会话的对话内容留在虚拟机内，对话页的历史另存在 chat_items。
+// 进行中的会话会在重启后恢复；只有删除才进入回收站。
 // 每次都从数据库读取：拿到的是快照，跨 await 后要重新读。
 import type { DatabaseSync } from "node:sqlite";
 import { database, transaction } from "./db";
@@ -44,6 +45,10 @@ export interface SessionRecord {
   limitWait?: LimitWait;
   /** 已停止但仍留在列表。重启不会自动拉起；用户续接或重新启动后清除。 */
   stopped?: boolean;
+  /** 对话页的会话；缺省是终端会话。nativeId 记 ACP 返回的会话 ID。 */
+  ui?: "chat";
+  /** 对话页：本工具的原生会话已经包含到历史里的第几条（之前的不用再交接）。 */
+  seenSeq?: number;
   /** 进行中。缺省视为进行中；只有用户删除后才为 false，进入回收站。 */
   open: boolean;
   createdAt: number;
@@ -76,10 +81,10 @@ function rewrite(db: DatabaseSync, id: string, record: SessionRecord): void {
   db.prepare("UPDATE sessions SET id = ?, updated_at = ?, data = ? WHERE id = ?").run(record.id, record.updatedAt, JSON.stringify(record), id);
 }
 
-/** 进行中的记录只留最近的一批；回收站不裁剪。 */
+/** 进行中的终端记录只留最近的一批；回收站和对话页的记录不裁剪，对话历史要一直能看。 */
 function prune(db: DatabaseSync): void {
   db.prepare(
-    `DELETE FROM sessions WHERE id IN (SELECT id FROM sessions WHERE json_extract(data, '$.open') IS NOT 0 ${ORDER} LIMIT -1 OFFSET ?)`,
+    `DELETE FROM sessions WHERE id IN (SELECT id FROM sessions WHERE json_extract(data, '$.open') IS NOT 0 AND json_extract(data, '$.ui') IS NOT 'chat' ${ORDER} LIMIT -1 OFFSET ?)`,
   ).run(LIMIT);
 }
 

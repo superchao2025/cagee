@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""把虚拟机内的本地连接经 vsock 转给宿主：检查网关、adb、iOS 模拟器、Docker 和本机构建。"""
+"""把虚拟机内的本地连接经 vsock 转给宿主：检查网关、MCP 代理、adb、iOS 模拟器、Docker 和本机构建。"""
 import asyncio
 import functools
 import os
@@ -8,6 +8,8 @@ import sys
 
 HOST_CID = 2
 GATE_PORT = 1080
+# 远程 MCP 服务经宿主代理转发，密钥留在宿主。
+MCP_PORT = 1085
 # 设备与 Docker 通道；功能是否开启由宿主决定。
 ADB_LISTEN = 5037
 ADB_PORT = 1081
@@ -61,6 +63,10 @@ async def listen_unix(path, port):
 async def main():
     servers = [await asyncio.start_server(functools.partial(handle, GATE_PORT), "127.0.0.1", GATE_PORT)]
     # 附加通道监听失败不能拖垮网关桥接。
+    try:
+        servers.append(await asyncio.start_server(functools.partial(handle, MCP_PORT), "127.0.0.1", MCP_PORT))
+    except OSError as err:
+        print(f"MCP 通道监听失败: {err}", file=sys.stderr)
     try:
         servers.append(await asyncio.start_server(functools.partial(handle, ADB_PORT), "127.0.0.1", ADB_LISTEN))
     except OSError as err:

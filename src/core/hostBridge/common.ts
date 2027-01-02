@@ -12,6 +12,10 @@ export class Connections {
     socket.once("close", () => this.open.delete(socket));
   }
 
+  untrack(socket: net.Socket): void {
+    this.open.delete(socket);
+  }
+
   destroyAll(): void {
     for (const socket of this.open) socket.destroy();
     this.open.clear();

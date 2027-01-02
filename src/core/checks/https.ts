@@ -6,6 +6,7 @@ import type { Dialer } from "../gateway/upstream";
 export interface FetchResult {
   status: number;
   body: string;
+  headers: http.IncomingHttpHeaders;
 }
 
 export interface FetchOptions {
@@ -16,6 +17,8 @@ export interface FetchOptions {
   headers?: Record<string, string>;
   body?: string;
   signal?: AbortSignal;
+  /** 只要状态和响应头，用于可能一直不结束的流式响应。 */
+  headersOnly?: boolean;
 }
 
 /** 经指定上游拨号器发起请求；不读取环境代理，不跟随重定向，没有直连回退。 */
@@ -55,6 +58,11 @@ export async function fetchViaDialer(rawUrl: string, options: FetchOptions): Pro
           },
         },
         (response) => {
+          const { statusCode: status = 0, headers } = response;
+          if (options.headersOnly) {
+            resolve({ status, headers, body: "" });
+            return;
+          }
           const chunks: Buffer[] = [];
           let size = 0;
           const max = options.maxBytes ?? 128 * 1024;
@@ -67,7 +75,7 @@ export async function fetchViaDialer(rawUrl: string, options: FetchOptions): Pro
             }
             chunks.push(chunk);
           });
-          response.on("end", () => resolve({ status: response.statusCode ?? 0, body: Buffer.concat(chunks).toString("utf8") }));
+          response.on("end", () => resolve({ status, headers, body: Buffer.concat(chunks).toString("utf8") }));
           response.on("error", fail);
         },
       );

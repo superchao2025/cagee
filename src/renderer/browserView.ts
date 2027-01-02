@@ -12,13 +12,7 @@ let wasVisible = false;
 let awaitFullFrame = false;
 let refreshTimer: number | undefined;
 
-const loginBrowser = () => {
-  if (state.view !== "terminal") return false;
-  const info = state.terminals.find((t) => t.id === state.terminalId);
-  return info?.kind === "login" && !info.mcpServer;
-};
-
-const visible = () => state.view === "browser" || (state.view === "terminal" && state.split) || loginBrowser();
+const visible = () => state.view === "browser" || (state.view === "workspace" && state.split) || state.view === "login";
 
 // 进入页面或远端改分辨率后，Chromium 静态界面可能还没进 VNC 画面；重连一次拉全帧。
 function scheduleFullFrame(): void {
@@ -47,6 +41,8 @@ async function connect(): Promise<void> {
     const screen = $("screen");
     screen.replaceChildren();
     const client = new RFB(screen, await window.cage.vncUrl());
+    // noVNC 默认用深灰填充画面四周，改为跟随主题。
+    client.background = "var(--surface)";
     client.scaleViewport = true;
     client.resizeSession = true;
     client.addEventListener("connect", () => {

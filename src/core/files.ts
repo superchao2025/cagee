@@ -19,6 +19,8 @@ export interface FileListing {
   parent: string | null;
   roots: boolean;
   entries: FileEntry[];
+  /** 条目过多时只给出前面一部分。 */
+  truncated?: boolean;
 }
 
 export interface FileContent {
@@ -33,8 +35,8 @@ export interface FileContent {
   truncated?: boolean;
 }
 
-const TEXT_LIMIT = 1_500_000;
-const IMAGE_LIMIT = 8_000_000;
+export const TEXT_LIMIT = 1_500_000;
+export const IMAGE_LIMIT = 8_000_000;
 const IMAGE_MIME: Record<string, string> = {
   ".png": "image/png",
   ".jpg": "image/jpeg",
@@ -45,6 +47,8 @@ const IMAGE_MIME: Record<string, string> = {
   ".ico": "image/x-icon",
   ".svg": "image/svg+xml",
 };
+
+export const imageMime = (name: string): string | undefined => IMAGE_MIME[path.extname(name).toLowerCase()];
 
 export function existingWorkspaces(workspaces: string[]): string[] {
   const roots: string[] = [];
@@ -103,7 +107,7 @@ function entryOf(full: string, name: string, roots: string[]): FileEntry {
   return { name, path: full, kind, size, mtime };
 }
 
-function sortEntries(entries: FileEntry[]): FileEntry[] {
+export function sortEntries(entries: FileEntry[]): FileEntry[] {
   return entries.sort((a, b) => {
     if (a.kind === "dir" && b.kind !== "dir") return -1;
     if (a.kind !== "dir" && b.kind === "dir") return 1;
@@ -141,7 +145,7 @@ export function listWorkspace(dir: string | undefined, workspaces: string[]): Fi
   };
 }
 
-function looksBinary(buffer: Buffer): boolean {
+export function looksBinary(buffer: Buffer): boolean {
   const sample = buffer.subarray(0, Math.min(buffer.length, 8_192));
   return sample.includes(0);
 }

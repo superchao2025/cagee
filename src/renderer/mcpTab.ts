@@ -1,9 +1,8 @@
 // 设置页：统一管理的 MCP 服务。
 import type { Status } from "../core/daemon";
-import type { Agent } from "../core/gateway/agents";
 import type { McpAuth, McpTarget, McpTool, McpTransport, McpView } from "../core/mcp";
 import { askConfirm, dialog, dropdown, h, heading, iconButton, toast } from "./dom";
-import { act, agentName, openMcpLogin, post, refresh, startMcpInstall } from "./store";
+import { act, agentName, post, refresh, startMcpInstall } from "./store";
 
 const targetName: Record<McpTarget, string> = { ...agentName, grok: "Grok" };
 const targets: McpTarget[] = ["claude", "codex", "cursor", "grok"];
@@ -19,8 +18,11 @@ const authName: Record<McpAuth, string> = {
 
 const options = <T extends string>(names: Record<T, string>): [string, string][] => Object.entries(names) as [string, string][];
 
+const needsLogin = (server: McpView): boolean => server.auth === "oauth" && server.state === "enabled" && !server.authorized;
+
 /** 需要用户处理的条目数，显示在标签上。 */
-export const mcpAttention = (status?: Status): number => status?.mcp?.filter((server) => server.state === "pending").length ?? 0;
+export const mcpAttention = (status?: Status): number =>
+  status?.mcp?.filter((server) => server.state === "pending" || needsLogin(server)).length ?? 0;
 
 const commandLine = (server: McpView): string =>
   server.transport === "stdio"
@@ -67,15 +69,21 @@ async function remove(server: McpView): Promise<void> {
 const textButton = (textContent: string, onclick: () => void, className = "") =>
   h("button", { type: "button", class: className, textContent, onclick });
 
-function authorizeButtons(server: McpView): HTMLElement | false {
+/** 授权页在本机浏览器里打开，回调由 cagee 接收。 */
+const login = (server: McpView) =>
+  act(async () => {
+    const { url } = await post<{ url: string }>("/mcp/authorize", { name: server.name });
+    await window.cage.openHostLink(url);
+    toast("请在打开的浏览器页面里完成授权");
+  });
+
+function loginButtons(server: McpView): HTMLElement | false {
   if (server.auth !== "oauth" || server.state !== "enabled") return false;
   return h(
     "div",
     { class: "mcp-actions" },
-    ...server.targets
-      .filter((target): target is Agent => target !== "grok")
-      .map((agent) => textButton(`授权 ${agentName[agent]}`, () => openMcpLogin(agent, server.name))),
-    server.targets.includes("grok") && h("span", { class: "muted", textContent: "Grok：在会话里输入 /mcps，选中后按 i 授权" }),
+    textButton(server.authorized ? "重新登录" : "登录", () => void login(server), server.authorized ? "" : "primary"),
+    server.authorized && textButton("退出登录", () => void change("/mcp/logout", { name: server.name })),
   );
 }
 
@@ -124,16 +132,20 @@ function serverRow(server: McpView): HTMLElement {
       { class: "mcp-head" },
       h("strong", { textContent: server.name }),
       stateChip,
+      server.auth === "oauth" &&
+        server.state === "enabled" &&
+        h("span", { class: server.authorized ? "chip on" : "chip warn", textContent: server.authorized ? "已登录" : "待登录" }),
       h("span", { class: "spacer" }),
       server.state === "enabled"
         ? textButton("停用", () => void change("/mcp/toggle", { name: server.name, enabled: false }))
         : textButton("启用", () => void enable(server), pending ? "primary" : ""),
-      textButton("服务", () => void showTools(server)),
+      // 代理的服务启用后才能经代理读取工具列表。
+      (!server.proxied || server.state === "enabled") && textButton("服务", () => void showTools(server)),
       textButton("编辑", () => openMcpForm(server)),
       iconButton("trash", "删除", () => void remove(server)),
     ),
     h("div", { class: "mcp-target", textContent: commandLine(server) }),
-    authorizeButtons(server),
+    loginButtons(server),
   );
 }
 
@@ -178,7 +190,7 @@ export function openMcpForm(server?: McpView): void {
   const passwordRow = row("密码", password);
   const oauthHint = h("p", {
     class: "muted",
-    textContent: "保存后在列表里点“授权”，在虚拟机浏览器里登录。授权结果由各工具按账号保存。",
+    textContent: "保存后在列表里点“登录”，在本机浏览器里完成授权。只需登录一次，所有工具和账号共用。",
   });
   const authRow = row("认证方式", auth);
   const remote = h("div", { class: "settings-form" }, row("地址", url), authRow, headerRow, tokenRow, userRow, passwordRow, oauthHint);
@@ -265,7 +277,7 @@ export function openMcpForm(server?: McpView): void {
     { class: "settings-form", hidden: true },
     h("p", {
       class: "muted",
-      textContent: "由快捷任务里配置的工具按说明安装。添加后是待启用，需要在列表里确认。",
+      textContent: "由快捷任务里配置的工具按说明安装，过程在左侧“通用 Agent”里查看。添加后是待启用，需要在列表里确认。",
     }),
     instructions,
   );
@@ -325,7 +337,7 @@ export function mcpTab(status: Status): HTMLElement {
     { class: "settings-form settings-section" },
     heading(
       "MCP 服务",
-      "cagee 把这里启用的服务写进虚拟机里 Claude Code、Codex、Cursor 和 Grok 的配置，新开的会话生效；你在虚拟机里自己添加的服务保持原样。流量经过检查网关，只能连公网地址或虚拟机内的 127.0.0.1。密钥保存在本机数据库和虚拟机的工具配置里，虚拟机里的 agent 读得到。添加时可以填表，也可以选 Agent 方式并粘贴安装说明。会话里的 agent 可以用 cage-mcp add 安装服务，需要在这里启用后才生效；也可以用 cage-mcp update 修改、用 cage-mcp remove 直接删除。Codex 不支持 SSE。",
+      "cagee 把这里启用的服务写进虚拟机里 Claude Code、Codex、Cursor 和 Grok 的配置，新开的会话生效；你在虚拟机里自己添加的服务保持原样。流量经过检查网关，只能连公网地址或虚拟机内的 127.0.0.1。公网远程服务由 cagee 代理，密钥和登录令牌只保存在本机，虚拟机里读不到；本地命令的环境变量和虚拟机内服务的密钥仍写在虚拟机配置里。添加时可以填表，也可以选 Agent 方式并粘贴安装说明。会话里的 agent 可以用 cage-mcp add 安装服务，需要在这里启用后才生效；也可以用 cage-mcp update 修改、用 cage-mcp remove 直接删除。Codex 不支持 SSE。",
     ),
     ...servers.map(serverRow),
     !servers.length && h("p", { class: "muted", textContent: "还没有 MCP 服务" }),

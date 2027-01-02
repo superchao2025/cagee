@@ -40,6 +40,39 @@ contextBridge.exposeInMainWorld("cage", {
   openLink: (url: string, accountId: string) => ipcRenderer.invoke("open-link", url, accountId),
   openHostLink: (url: string) => ipcRenderer.invoke("open-host-link", url),
   onNavigate: (listener: (view: string) => void) => ipcRenderer.on("navigate", (_event, view: string) => listener(view)),
+  onCloseTab: (listener: () => void) => ipcRenderer.on("close-tab", () => listener()),
+  theme: {
+    get: () => ipcRenderer.invoke("theme-get"),
+    set: (value: string) => ipcRenderer.invoke("theme-set", value),
+  },
+  shells: {
+    list: () => ipcRenderer.invoke("shell-list"),
+    output: (id: string) => ipcRenderer.invoke("shell-output", id),
+    open: (options: unknown) => ipcRenderer.invoke("shell-open", options),
+    input: (id: string, data: string) => ipcRenderer.send("shell-input", id, data),
+    resize: (id: string, cols: number, rows: number) => ipcRenderer.send("shell-resize", id, cols, rows),
+    close: (id: string) => ipcRenderer.send("shell-close", id),
+    subscribe: (listener: (event: unknown) => void) => ipcRenderer.on("shell", (_event, payload) => listener(payload)),
+  },
+  chats: {
+    open: (chainId: string) => ipcRenderer.invoke("chat-open", chainId),
+    activity: () => ipcRenderer.invoke("chat-activity"),
+    send: (message: unknown) => ipcRenderer.invoke("chat-send", message),
+    cancel: (chainId: string) => ipcRenderer.invoke("chat-cancel", chainId),
+    permission: (chainId: string, requestId: string, optionId: string) => ipcRenderer.invoke("chat-permission", chainId, requestId, optionId),
+    setMode: (chainId: string, modeId: string) => ipcRenderer.invoke("chat-set-mode", chainId, modeId),
+    setOption: (chainId: string, optionId: string, value: string) => ipcRenderer.invoke("chat-set-option", chainId, optionId, value),
+    release: (chainId: string) => ipcRenderer.invoke("chat-release", chainId),
+    // 和 dropFile 一样，路径只从 File 对象取得；剪贴板内容没有路径时返回 null。
+    attach: async (file: File) => {
+      const hostPath = webUtils.getPathForFile(file);
+      return hostPath ? ipcRenderer.invoke("chat-attach", hostPath) : null;
+    },
+    attachData: (name: string, data: ArrayBuffer) => ipcRenderer.invoke("chat-attach-data", name, data),
+    attachClipboard: () => ipcRenderer.invoke("chat-attach-clipboard"),
+    revealFile: (chainId: string, fileId: string) => ipcRenderer.invoke("chat-reveal-file", chainId, fileId),
+    subscribe: (listener: (event: unknown) => void) => ipcRenderer.on("chat", (_event, payload) => listener(payload)),
+  },
   terminals: {
     list: () => ipcRenderer.invoke("terminal-list"),
     output: (id: string) => ipcRenderer.invoke("terminal-output", id),

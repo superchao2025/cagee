@@ -24,6 +24,8 @@ export interface HostBridgeHost {
   toolchain?(args: string[], note: Note): Promise<EnvReply>;
   /** agent 的 cage-mcp 命令。 */
   mcp?(args: string[], cwd: string): string | Promise<string>;
+  /** agent 的 cage-config 命令。 */
+  agentConfig?(args: string[], cwd: string, cancelled: () => boolean): Promise<string>;
   /** 以下供测试替换。 */
   adbPort?: number;
   dockerSocket?(): string | undefined;
@@ -129,6 +131,8 @@ export class HostBridge {
         log: (message) => this.host.log(message),
         toolchain: this.host.toolchain?.bind(this.host),
         mcp: this.host.mcp?.bind(this.host),
+        agentConfig: this.host.agentConfig?.bind(this.host),
+        keepOpen: () => this.connections.hostBuild.untrack(client),
       });
     });
     for (const [server, socket] of [

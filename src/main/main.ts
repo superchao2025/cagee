@@ -22,7 +22,12 @@ import { detectApps } from "../core/projectKind";
 import { listRealDevices } from "../core/realDevices";
 import { paths } from "../core/paths";
 import { sshExec } from "../core/vm/ssh";
-import { clipboardText, dropFile, pasteClipboardImage, uploadPasteImage } from "./clipboardPaste";
+import { vmFiles } from "../core/vm/files";
+import { isVmPath } from "../core/vmPath";
+import { Chats, parseChatSend } from "./chats";
+import { registerShellIpc } from "./shellIpc";
+import { initTheme, windowBackground } from "./theme";
+import { clipboardFiles, clipboardText, dropFile, pasteClipboardImage, uploadPasteImage } from "./clipboardPaste";
 import { ensureCommand, openCommand, Terminals, type TerminalRequest } from "./terminals";
 import { startVncProxy } from "./vnc";
 
@@ -39,6 +44,8 @@ function appIconPath(): string {
 }
 
 const terminals = new Terminals(request, (event) => mainWindow?.webContents.send("terminal", event));
+const chats = new Chats({ api: request, emit: (event) => mainWindow?.webContents.send("chat", event) });
+const shells = registerShellIpc(() => mainWindow);
 const restoring = new Set<string>();
 
 /** 重启后把仍标记为进行中的会话重新打开；用户删除过的不会恢复。 */
@@ -57,6 +64,8 @@ async function restoreOpenSessions(): Promise<void> {
   }
   const live = new Set(terminals.list().filter((item) => item.kind === "session" && item.sessionId).map((item) => item.sessionId));
   for (const session of status.sessions) {
+    // 对话页的会话只在发消息时启动。
+    if (session.ui === "chat") continue;
     if (session.open === false || session.stopped || live.has(session.id) || restoring.has(session.id) || terminals.closed(session.id)) continue;
     if (session.handoffFromId && live.has(session.handoffFromId)) continue;
     if (session.limitWait?.owner === "cli") continue;
@@ -97,16 +106,31 @@ function showWindow(view = ""): void {
     minHeight: 600,
     title: APP_NAME,
     titleBarStyle: "hiddenInset",
-    backgroundColor: "#ffffff",
+    backgroundColor: windowBackground(),
     icon: appIconPath(),
     webPreferences: { preload: path.join(__dirname, "preload.js"), contextIsolation: true, sandbox: true, nodeIntegration: false },
   });
   // 界面里不允许跳转或弹窗，避免任何页面在宿主网络上打开。
   window.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
   window.webContents.on("will-navigate", (event) => event.preventDefault());
+  // Cmd+W 默认会关掉整个窗口，改为交给界面关当前标签。
+  window.webContents.on("before-input-event", (event, input) => {
+    if (input.type !== "keyDown" || input.code !== "KeyW" || !input.meta || input.shift || input.alt || input.control) return;
+    event.preventDefault();
+    window.webContents.send("close-tab");
+  });
   window.on("closed", () => (mainWindow = undefined));
   mainWindow = window;
   void window.loadFile(path.join(__dirname, "..", "renderer", "index.html"), { query: { view } });
+}
+
+const guestFiles = vmFiles(sshExec);
+
+/** 虚拟机没启动时不发起连接，避免被当成通道故障。 */
+async function runningGuest(): Promise<typeof guestFiles> {
+  const status = await request<Status>("GET", "/status");
+  if (!status.vm.running) throw new Error("虚拟机未启动");
+  return guestFiles;
 }
 
 function registerIpc(): void {
@@ -117,11 +141,18 @@ function registerIpc(): void {
     return result.canceled ? null : result.filePaths[0];
   });
   ipcMain.handle("show-logs", () => shell.openPath(paths.logs));
-  ipcMain.handle("files-list", async (_event, dir?: string) => listWorkspace(dir, await workspaceRoots()));
-  ipcMain.handle("files-read", async (_event, file: string) => readWorkspaceFile(String(file ?? ""), await workspaceRoots()));
-  ipcMain.handle("files-write", async (_event, file: string, text: string) =>
-    writeWorkspaceFile(String(file ?? ""), String(text ?? ""), await workspaceRoots()),
+  ipcMain.handle("files-list", async (_event, dir?: string) =>
+    dir && isVmPath(dir) ? (await runningGuest()).list(dir) : listWorkspace(dir, await workspaceRoots()),
   );
+  ipcMain.handle("files-read", async (_event, value: string) => {
+    const file = String(value ?? "");
+    return isVmPath(file) ? (await runningGuest()).read(file) : readWorkspaceFile(file, await workspaceRoots());
+  });
+  ipcMain.handle("files-write", async (_event, value: string, text: string) => {
+    const file = String(value ?? "");
+    const content = String(text ?? "");
+    return isVmPath(file) ? (await runningGuest()).write(file, content) : writeWorkspaceFile(file, content, await workspaceRoots());
+  });
   ipcMain.handle("files-copy-text", (_event, text: string) => clipboard.writeText(String(text ?? "")));
   ipcMain.handle("clipboard-paste-image", () => pasteClipboardImage());
   ipcMain.handle("clipboard-text", () => clipboardText());
@@ -134,11 +165,19 @@ function registerIpc(): void {
     return dropFile(String(file ?? ""), status.vm.workspaces);
   });
   ipcMain.handle("files-relative", async (_event, file: string) => relativeWorkspacePath(String(file ?? ""), await workspaceRoots()));
-  ipcMain.handle("files-duplicate", async (_event, file: string) => duplicateWorkspacePath(String(file ?? ""), await workspaceRoots()));
-  ipcMain.handle("files-rename", async (_event, file: string, name: string) =>
-    renameWorkspacePath(String(file ?? ""), String(name ?? ""), await workspaceRoots()),
-  );
-  ipcMain.handle("files-remove", async (_event, file: string) => removeWorkspacePath(String(file ?? ""), await workspaceRoots()));
+  ipcMain.handle("files-duplicate", async (_event, value: string) => {
+    const file = String(value ?? "");
+    return isVmPath(file) ? (await runningGuest()).duplicate(file) : duplicateWorkspacePath(file, await workspaceRoots());
+  });
+  ipcMain.handle("files-rename", async (_event, value: string, name: string) => {
+    const file = String(value ?? "");
+    const next = String(name ?? "");
+    return isVmPath(file) ? (await runningGuest()).rename(file, next) : renameWorkspacePath(file, next, await workspaceRoots());
+  });
+  ipcMain.handle("files-remove", async (_event, value: string) => {
+    const file = String(value ?? "");
+    return isVmPath(file) ? (await runningGuest()).remove(file) : removeWorkspacePath(file, await workspaceRoots());
+  });
   ipcMain.handle("files-reveal", async (_event, file: string) => {
     shell.showItemInFolder(resolveWorkspacePath(String(file ?? ""), await workspaceRoots()));
   });
@@ -172,8 +211,33 @@ function registerIpc(): void {
   ipcMain.handle("terminal-open", (_event, options: TerminalRequest) => terminals.open(options));
   ipcMain.handle("terminal-reconnect", (_event, id: string) => terminals.reconnect(String(id ?? "")));
   ipcMain.handle("terminal-rebind-agent", (_event, agent: string, accountId: string) => {
-    if (agent === "claude" || agent === "cursor" || agent === "codex") terminals.rebindAgent(agent, String(accountId ?? ""));
+    if (agent !== "claude" && agent !== "cursor" && agent !== "codex") return;
+    terminals.rebindAgent(agent, String(accountId ?? ""));
+    chats.releaseAgent(agent);
   });
+  ipcMain.handle("chat-open", (_event, chainId: string) => chats.open(String(chainId ?? "")));
+  ipcMain.handle("chat-activity", () => chats.activity());
+  ipcMain.handle("chat-send", (_event, message: unknown) => chats.send(parseChatSend(message)));
+  ipcMain.handle("chat-cancel", (_event, chainId: string) => chats.cancel(String(chainId ?? "")));
+  ipcMain.handle("chat-permission", (_event, chainId: string, requestId: string, optionId: string) =>
+    chats.permission(String(chainId ?? ""), String(requestId ?? ""), String(optionId ?? "")),
+  );
+  ipcMain.handle("chat-set-mode", (_event, chainId: string, modeId: string) => chats.setMode(String(chainId ?? ""), String(modeId ?? "")));
+  ipcMain.handle("chat-set-option", (_event, chainId: string, optionId: string, value: string) =>
+    chats.setOption(String(chainId ?? ""), String(optionId ?? ""), String(value ?? "")),
+  );
+  ipcMain.handle("chat-release", (_event, chainId: string) => chats.release(String(chainId ?? "")));
+  const attachChatFile = async (file: string) => {
+    const status = await request<Status>("GET", "/status");
+    return chats.attachments.attachPath(file, status.vm.workspaces);
+  };
+  ipcMain.handle("chat-attach", (_event, file: string) => attachChatFile(String(file ?? "")));
+  ipcMain.handle("chat-attach-data", (_event, name: string, data: ArrayBuffer) => chats.attachments.attachData(String(name ?? ""), Buffer.from(data)));
+  ipcMain.handle("chat-attach-clipboard", async () => Promise.all((await clipboardFiles()).map(attachChatFile)));
+  // 只在访达中定位，不直接打开：虚拟机能改写共享目录里的文件。
+  ipcMain.handle("chat-reveal-file", async (_event, chainId: string, fileId: string) =>
+    shell.showItemInFolder(await chats.filePath(String(chainId ?? ""), String(fileId ?? ""))),
+  );
   ipcMain.on("terminal-input", (_event, id: string, data: string) => terminals.input(id, data));
   ipcMain.on("terminal-resize", (_event, id: string, cols: number, rows: number) => terminals.resize(id, cols, rows));
   ipcMain.on("terminal-decide", (_event, id: string, decision: unknown) => terminals.decide(id, decision as Parameters<Terminals["decide"]>[1]));
@@ -234,13 +298,16 @@ if (!app.requestSingleInstanceLock()) {
     if (!hosted) app.quit();
   });
   app.on("before-quit", (event) => {
-    if (!hosted || quitting) return;
+    shells.closeAll();
+    if (quitting || (!hosted && !chats.activity().length)) return;
     event.preventDefault();
     quitting = true;
-    void hosted.shutdown();
+    // 先关掉对话进程并写完历史，再停守护服务。
+    void chats.releaseAll().finally(() => (hosted ? hosted.shutdown() : app.quit()));
   });
 
   void app.whenReady().then(async () => {
+    initTheme();
     if (process.platform === "darwin") app.dock?.setIcon(appIconPath());
     registerPreviewProtocol();
     registerIpc();
@@ -249,6 +316,7 @@ if (!app.requestSingleInstanceLock()) {
         () => new Daemon(),
         () => {
           quitting = true;
+          void chats.releaseAll();
           app.quit();
         },
       );
@@ -259,7 +327,9 @@ if (!app.requestSingleInstanceLock()) {
     }
     showWindow(viewFromArgs(process.argv));
     if (hosted) {
-      hosted.daemon.setDesktopBusy(() => terminals.list().some((item) => item.running && (item.busy || item.kind === "login")));
+      hosted.daemon.setDesktopBusy(
+        () => terminals.list().some((item) => item.running && (item.busy || item.kind === "login")) || chats.activity().some((item) => item.busy),
+      );
       hosted.daemon.setConfirm(async (title, detail) => {
         showWindow();
         const options = { type: "warning" as const, message: title, detail, buttons: ["拒绝", "允许"], defaultId: 0, cancelId: 0, noLink: true };
@@ -269,6 +339,8 @@ if (!app.requestSingleInstanceLock()) {
       // 守护进程重启虚拟机前放开终端；会话仍标记为进行中，随后由恢复逻辑续接。
       hosted.daemon.on("release-terminals", () => {
         for (const item of terminals.list()) if (item.running && item.kind === "session") terminals.release(item.id);
+        void chats.releaseAll();
+        shells.closeAll("vm");
       });
     }
     void restoreOpenSessions();

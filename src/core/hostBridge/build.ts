@@ -50,6 +50,10 @@ export interface BuildContext {
   toolchain?(args: string[], note: Note): Promise<EnvReply>;
   /** 处理 cage-mcp …：agent 安装、修改或删除 MCP 服务。 */
   mcp?(args: string[], cwd: string): string | Promise<string>;
+  /** 处理 cage-config …：查看和修改 cagee 配置。cancelled 表示命令已经断开。 */
+  agentConfig?(args: string[], cwd: string, cancelled: () => boolean): Promise<string>;
+  /** 这条连接不执行本机命令，本机构建开关变化时不要断开它。 */
+  keepOpen?(): void;
   /** 供测试替换。 */
   env?(): Promise<NodeJS.ProcessEnv>;
 }
@@ -256,6 +260,8 @@ export function handleBuild(socket: net.Socket, context: BuildContext): void {
   let requested = false;
   let exited = false;
   let finished = false;
+  /** 对端发来过信号或已经断开。 */
+  let cancelled = false;
   /** 进程启动前收到的输入。 */
   let waiting: Input[] = [];
 
@@ -276,7 +282,14 @@ export function handleBuild(socket: net.Socket, context: BuildContext): void {
     }, KILL_AFTER_MS).unref();
   };
 
+  /** 是 cage-config 请求；它没有子进程，收到信号就直接结束。 */
+  let configuring = false;
+
   const apply = (input: Input) => {
+    if (input.signal) {
+      cancelled = true;
+      if (configuring) return finish(130, "已取消，改动没有生效");
+    }
     if (!child) {
       waiting.push(input);
       return;
@@ -292,6 +305,15 @@ export function handleBuild(socket: net.Socket, context: BuildContext): void {
     if (request.tool === "mcp") {
       if (!context.mcp) throw new Error("MCP 管理尚未就绪");
       send({ out: Buffer.from(`${await context.mcp(request.args, request.cwd)}\n`).toString("base64") });
+      return finish(0);
+    }
+    // 同样只改宿主上的记录，修改前由用户确认。
+    if (request.tool === "config") {
+      if (!context.agentConfig) throw new Error("配置管理尚未就绪");
+      configuring = true;
+      context.keepOpen?.();
+      const text = await context.agentConfig(request.args, request.cwd, () => cancelled || socket.destroyed);
+      send({ out: Buffer.from(`${text}\n`).toString("base64") });
       return finish(0);
     }
     const blocked = context.blocked();
@@ -373,8 +395,12 @@ export function handleBuild(socket: net.Socket, context: BuildContext): void {
     }
   });
   // 虚拟机端用 eof 帧表示输入结束，从不半关闭；收到 end 就是它已经退出。
-  socket.on("end", terminate);
+  socket.on("end", () => {
+    cancelled = true;
+    terminate();
+  });
   socket.on("close", () => {
+    cancelled = true;
     terminate();
     // 因对端读得慢而暂停的输出要放开，否则管道一直不关闭。
     child?.stdout?.resume();

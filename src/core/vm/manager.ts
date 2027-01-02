@@ -227,12 +227,35 @@ export class VmManager {
   }
 
   private async installNode(archive: string): Promise<void> {
-    const current = await sshExec("/usr/local/lib/cage/node --version 2>/dev/null || true", { timeoutMs: 20_000 });
-    if (current.trim() === nodeAsset.version) return;
+    const current = await sshExec(
+      "/usr/local/lib/cage/node --version 2>/dev/null || true; test -f /usr/local/lib/cage/lib/node_modules/npm/bin/npm-cli.js && echo npm || true",
+      { timeoutMs: 20_000 },
+    );
+    const [version, npm] = current.trim().split("\n");
+    if (version === nodeAsset.version && npm === "npm") return;
+    const input = fs.readFileSync(archive);
     await sshExec(
       `sudo install -d -m 755 /usr/local/lib/cage && sudo tar -xzf - -C /usr/local/lib/cage --no-same-owner --strip-components=2 ${nodeAsset.name}/bin/node`,
-      { input: fs.readFileSync(archive), timeoutMs: 180_000 },
+      { input, timeoutMs: 180_000 },
     );
+    // npm 只用来按锁文件安装对话页的适配器，取自同一个校验过的安装包。
+    await sshExec(
+      `sudo rm -rf /usr/local/lib/cage/lib/node_modules/npm && sudo tar -xzf - -C /usr/local/lib/cage --no-same-owner --strip-components=1 ${nodeAsset.name}/lib/node_modules/npm`,
+      { input, timeoutMs: 180_000 },
+    );
+  }
+
+  /** 锁文件与已安装的一致时不用重装。 */
+  async adaptersReady(): Promise<boolean> {
+    const out = await sshExec(
+      "cmp -s /usr/local/lib/cage/acp-package-lock.json /usr/local/lib/cage/acp/installed.lock && echo ok || true",
+      { timeoutMs: 20_000 },
+    );
+    return out.trim() === "ok";
+  }
+
+  installAdapters(progress: (update: InstallUpdate) => void): Promise<void> {
+    return this.runSetup("acp", progress);
   }
 
   private async installCatchup(archive: string): Promise<void> {

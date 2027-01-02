@@ -55,13 +55,17 @@
     }
   },
   "dependencies": {
+    "@agentclientprotocol/sdk": "^2.16.1",
     "@novnc/novnc": "^1.7.0",
     "@xterm/addon-fit": "^0.10.0",
     "@xterm/addon-web-links": "^0.11.0",
     "@xterm/headless": "^5.5.0",
     "@xterm/xterm": "^5.5.0",
+    "diff": "^10.0.1",
+    "lucide": "^1.98.0",
     "node-pty": "^1.1.0",
-    "ws": "^8.23.4"
+    "ws": "^8.23.4",
+    "zod": "^4.6.7"
   },
   "devDependencies": {
     "@types/node": "^24.19.5",

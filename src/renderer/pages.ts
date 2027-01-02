@@ -4,6 +4,7 @@ import { AGENTS, agentCheckHosts, type Agent } from "../core/gateway/agents";
 import type { HostVerdict, State } from "../core/checks/exitPolicy";
 import { formatLogLine } from "../core/logTime";
 import { groupIdOfProject, groupLabelOfProject, listProjectGroups, projectDisplayName, syncProjectTree, type ProjectTreeNode } from "../core/projectGroups";
+import { appearanceTab } from "./appearanceTab";
 import { countries } from "./countries";
 import { bridgeInfo, devicesTab, loadBridgeInfo } from "./devicesTab";
 import { $, dialog, dismissDialog, dropdown, h, heading, icon, iconButton, infoButton, keyed, menu, toast } from "./dom";
@@ -213,7 +214,7 @@ function drawAgentWires(): void {
   ].join(" ");
   svg.setAttribute("viewBox", `0 0 ${box.width} ${box.height}`);
   svg.setAttribute("preserveAspectRatio", "none");
-  svg.innerHTML = `<path d="${path}" fill="none" stroke="#8d8d8d" stroke-width="2" stroke-linecap="butt" stroke-linejoin="miter"/>`;
+  svg.innerHTML = `<path d="${path}" fill="none" style="stroke: var(--faint)" stroke-width="2" stroke-linecap="butt" stroke-linejoin="miter"/>`;
 }
 
 function renderAgentBoard(status: Status): HTMLElement {
@@ -364,6 +365,7 @@ const tabs: [SettingsTab, string][] = [
   ["projects", "项目"],
   ["devices", "设备与 Docker"],
   ["vm", "虚拟机"],
+  ["appearance", "外观"],
 ];
 
 const usageRefreshing = new Set<string>();
@@ -997,8 +999,13 @@ export function renderSettings(): void {
     ),
   );
   keyed($("settings-tools"), tab, () => settingsActions(tab));
-  if (!status) return;
   const body = $("settings-body");
+  // 外观不依赖守护进程。
+  if (tab === "appearance") {
+    keyed(body, tab, () => [appearanceTab()]);
+    return;
+  }
+  if (!status) return;
   if (tab === "claude" || tab === "cursor" || tab === "codex") {
     // 账号列表单独刷新，避免轮询打断页面。
     keyed(body, tab, () => [accountsTab()]);

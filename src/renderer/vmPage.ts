@@ -59,7 +59,7 @@ let timer = 0;
 let inflight = false;
 let built = false;
 
-function bytes(value: number): string {
+export function bytes(value: number): string {
   if (value >= 1024 ** 3) return `${(value / 1024 ** 3).toFixed(1)} GB`;
   if (value >= 1024 ** 2) return `${Math.round(value / 1024 ** 2)} MB`;
   if (value >= 1024) return `${Math.round(value / 1024)} KB`;

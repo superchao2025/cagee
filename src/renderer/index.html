@@ -6,11 +6,14 @@
     <title>cagee</title>
     <link rel="stylesheet" href="xterm.css" />
     <link rel="stylesheet" href="style.css" />
+    <link rel="stylesheet" href="chat.css" />
+    <link rel="stylesheet" href="workspace.css" />
   </head>
   <body>
     <aside class="sidebar">
       <div class="sidebar-top drag"></div>
       <nav id="nav"></nav>
+      <div id="general" class="sidebar-general"></div>
       <div id="projects" class="sidebar-scroll"></div>
     </aside>
 
@@ -26,9 +29,6 @@
         </span>
         <span id="settings-tools" hidden></span>
         <span id="page-tools" hidden></span>
-        <button type="button" id="scroll-bottom" class="icon-button" hidden></button>
-        <button type="button" id="session-info" class="icon-button" hidden></button>
-        <button type="button" id="toggle-browser" class="icon-button" hidden></button>
       </header>
 
       <div id="content" data-view="home">
@@ -51,20 +51,6 @@
             <div id="vm"></div>
           </div>
         </section>
-        <section id="layer-files">
-          <div class="files-main">
-            <div id="files-tabs" class="files-tabs"></div>
-            <div id="files-crumb" class="files-crumb"></div>
-            <div class="files-viewer-wrap">
-              <div id="files-find" class="files-find" hidden></div>
-              <div id="files-viewer" class="files-viewer"></div>
-            </div>
-          </div>
-          <aside class="files-side">
-            <div id="files-side-head" class="files-side-head"></div>
-            <div id="files-list" class="files-list"></div>
-          </aside>
-        </section>
         <section id="layer-browser">
           <div id="screen"></div>
           <div id="vnc-placeholder">
@@ -72,12 +58,51 @@
             <button type="button" id="vnc-start" class="primary">启动环境</button>
           </div>
         </section>
-        <section id="layer-terminal">
-          <div id="question" hidden>
-            <span id="question-text"></span>
-            <button type="button" id="question-reopen" class="primary">改用其他方式继续</button>
+        <section id="layer-workspace">
+          <div id="ws-main">
+            <div id="ws-tabbar" class="drag">
+              <div id="ws-tabs"></div>
+              <span id="ws-browser-tools"></span>
+              <div id="ws-actions"></div>
+            </div>
+            <div id="ws-body">
+              <div id="ws-browser-slot" hidden></div>
+              <div id="ws-content">
+                <div id="ws-terminal">
+                  <div id="ws-resume" hidden></div>
+                  <div id="question" hidden>
+                    <span id="question-text"></span>
+                    <button type="button" id="question-reopen" class="primary">改用其他方式继续</button>
+                  </div>
+                  <div id="terminals"></div>
+                  <button type="button" id="ws-bottom" hidden></button>
+                </div>
+                <div id="ws-chat">
+                  <div id="chat-root"></div>
+                </div>
+                <div id="ws-file">
+                  <div id="files-crumb" class="files-crumb"></div>
+                  <div class="files-viewer-wrap">
+                    <div id="files-find" class="files-find" hidden></div>
+                    <div id="files-viewer" class="files-viewer"></div>
+                  </div>
+                </div>
+                <div id="ws-empty" hidden></div>
+              </div>
+            </div>
+            <div id="ws-shell-resizer" class="ws-resizer" hidden></div>
+            <div id="ws-shell" hidden>
+              <div id="ws-shell-head"></div>
+              <div id="ws-shell-body">
+                <div id="ws-shell-empty" hidden></div>
+              </div>
+            </div>
           </div>
-          <div id="terminals"></div>
+          <div id="ws-tree-resizer" class="ws-resizer"></div>
+          <aside id="ws-side">
+            <div id="files-side-head" class="files-side-head drag"></div>
+            <div id="files-list" class="files-list"></div>
+          </aside>
         </section>
       </div>
 

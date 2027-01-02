@@ -9,6 +9,9 @@ import { isQuickAction } from "./quickActions";
 
 type Body = Record<string, any>;
 
+const BODY_LIMIT = 1_000_000;
+const CHAT_BODY_LIMIT = 64_000_000;
+
 export function createApi(daemon: Daemon, shutdown: () => Promise<void>): http.Server {
   let closing = false;
 
@@ -67,7 +70,11 @@ export function createApi(daemon: Daemon, shutdown: () => Promise<void>): http.S
     },
     "POST /k8s/test": (body) => daemon.testK8s(String(body.id ?? "")),
     "POST /mcp/tools": (body) => daemon.listMcpTools(String(body.name ?? "")),
-    "POST /mcp/login-command": (body) => daemon.mcpLoginCommand(body.agent as Agent, String(body.name)),
+    "POST /mcp/authorize": (body) => daemon.authorizeMcp(String(body.name ?? "")),
+    "POST /mcp/logout": (body) => {
+      daemon.logoutMcp(String(body.name ?? ""));
+      return daemon.status();
+    },
     "POST /login-command": (body) =>
       daemon.loginCommand(body.agent as Agent, String(body.name ?? ""), body.cli === "grok" ? "grok" : undefined),
     "POST /sessions": (body) =>
@@ -111,6 +118,27 @@ export function createApi(daemon: Daemon, shutdown: () => Promise<void>): http.S
     "POST /sessions/end": (body) => daemon.endSession(body as Parameters<Daemon["endSession"]>[0]),
     "POST /sessions/close": (body) => daemon.closeSession(String(body.id)),
     "POST /sessions/purge": (body) => daemon.purgeSessions(Array.isArray(body.ids) ? body.ids.map(String) : [String(body.id ?? "")]),
+    "POST /chats/start": (body) =>
+      daemon.startChat({
+        agent: body.agent as Agent,
+        cli: body.cli === "grok" ? "grok" : undefined,
+        cwd: String(body.cwd ?? ""),
+        chainId: typeof body.chainId === "string" && body.chainId ? body.chainId : undefined,
+      }),
+    "POST /chats/adapters": () => daemon.chatAdapters(),
+    "POST /chats/adapters/install": (body) => daemon.installChatAdapters(body.agent as Agent),
+    "POST /chats/session": (body) =>
+      daemon.updateChatSession(String(body.sessionId), {
+        nativeId: typeof body.nativeId === "string" ? body.nativeId : undefined,
+        seenSeq: typeof body.seenSeq === "number" ? body.seenSeq : undefined,
+        title: typeof body.title === "string" ? body.title : undefined,
+      }),
+    "POST /chats/items": (body) => daemon.chatItems(String(body.chainId)),
+    "POST /chats/save": (body) => daemon.saveChat(String(body.chainId), Array.isArray(body.entries) ? body.entries : []),
+    "POST /chats/title": (body) => daemon.setChatTitle(String(body.chainId), String(body.title ?? "")),
+    "POST /chats/close": (body) => daemon.setChatOpen(String(body.chainId), false),
+    "POST /chats/restore": (body) => daemon.setChatOpen(String(body.chainId), true),
+    "POST /chats/purge": (body) => daemon.purgeChat(String(body.chainId)),
     // 关闭完成后才回复，调用方返回时可以放心启动新实例。
     "POST /shutdown": async () => {
       closing = true;
@@ -128,14 +156,19 @@ export function createApi(daemon: Daemon, shutdown: () => Promise<void>): http.S
     const handler = routes[`${req.method} ${req.url}`];
     if (!handler) return reply(404, { error: "未知接口" });
     if (closing && req.method !== "GET") return reply(400, { error: "守护进程正在退出，请稍后重试" });
-    let raw = "";
+    // 对话历史里有图片和文件改动，单独放宽上限。
+    const limit = req.url === "/chats/save" ? CHAT_BODY_LIMIT : BODY_LIMIT;
+    const chunks: Buffer[] = [];
+    let size = 0;
     req.on("data", (chunk: Buffer) => {
-      raw += chunk.toString();
-      if (raw.length > 1_000_000) req.destroy();
+      chunks.push(chunk);
+      size += chunk.length;
+      if (size > limit) req.destroy();
     });
     req.on("end", () => {
       void (async () => {
         try {
+          const raw = Buffer.concat(chunks).toString();
           reply(200, await handler(raw ? (JSON.parse(raw) as Body) : {}));
         } catch (err) {
           reply(400, { error: (err as Error).message });

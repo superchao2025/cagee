@@ -57,7 +57,8 @@ function runOnMac(call: MacCall): void {
   let interrupts = 0;
   const send = (frame: unknown) => socket.write(`${JSON.stringify(frame)}\n`);
   const fail = (message: string) => {
-    process.stderr.write(`[cagee] ${call.tool === "mcp" ? "MCP 管理" : "本机构建"}通道：${message}\n`);
+    const channel = call.tool === "mcp" ? "MCP 管理" : call.tool === "config" ? "配置管理" : "本机构建";
+    process.stderr.write(`[cagee] ${channel}通道：${message}\n`);
     process.exit(1);
   };
 
@@ -122,8 +123,9 @@ function main(name: string, args: string[]): void {
     const call = wrapperCall(args);
     return call ? runOnMac(call) : localJava(args);
   }
-  // cage-mcp 借同一条通道交给宿主，只记录配置，不在本机执行命令。
-  runOnMac({ tool: name === "cage-mcp" ? "mcp" : name, args });
+  // cage-mcp、cage-config 借同一条通道交给宿主，只记录配置，不在本机执行命令。
+  const tools: Record<string, string> = { "cage-mcp": "mcp", "cage-config": "config" };
+  runOnMac({ tool: tools[name] ?? name, args });
 }
 
 if (require.main === module) main(process.argv[2] ?? "mac", process.argv.slice(3));

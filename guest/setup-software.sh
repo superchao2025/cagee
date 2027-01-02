@@ -76,6 +76,39 @@ EOF
   systemctl enable --now docker.service
 }
 
+older_than() {
+  [ "$(printf '%s\n%s\n' "$2" "$1" | sort -V | head -n1)" != "$2" ]
+}
+
+# 对话页的 ACP 适配器，版本由锁文件固定；只装纯 JS 部分，claude 和 codex 用虚拟机里已装的程序。
+install_acp() {
+  local lib=/usr/local/lib/cage
+  local adapters=$lib/acp/node_modules/@agentclientprotocol
+  rm -f "$lib/acp/installed.lock"
+  install -d -m 755 "$lib/acp"
+  install -m 644 "$lib/acp-package.json" "$lib/acp/package.json"
+  install -m 644 "$lib/acp-package-lock.json" "$lib/acp/package-lock.json"
+  (cd "$lib/acp" && "$lib/node" "$lib/lib/node_modules/npm/bin/npm-cli.js" ci \
+    --omit=optional --ignore-scripts --no-audit --no-fund \
+    --registry https://registry.npmjs.org/ --cache /tmp/cage-npm)
+  rm -rf /tmp/cage-npm
+  chmod -R a+rX "$lib/acp"
+
+  # 适配器要求的最低版本比已装的新时先升级命令行。
+  local need have
+  need=$("$lib/node" -p "require('$adapters/claude-agent-acp/package.json').minimumClaudeCodeVersion")
+  have=$(as_user 'claude --version 2>/dev/null || true' | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | head -n1 || true)
+  if [ -n "$have" ] && older_than "$have" "$need"; then
+    as_user 'set -o pipefail; curl -fsSL https://claude.ai/install.sh | bash'
+  fi
+  need=$("$lib/node" -p "require('$adapters/codex-acp/package.json').dependencies['@openai/codex'].replace(/^[^0-9]*/, '')")
+  have=$(as_user 'codex --version 2>/dev/null || true' | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | head -n1 || true)
+  if [ -n "$have" ] && older_than "$have" "$need"; then
+    as_user 'set -o pipefail; curl -fsSL https://chatgpt.com/codex/install.sh | CODEX_NON_INTERACTIVE=1 sh'
+  fi
+  install -m 644 "$lib/acp-package-lock.json" "$lib/acp/installed.lock"
+}
+
 for component in "$@"; do
   case "$component" in
     base) install_base ;;
@@ -90,6 +123,7 @@ for component in "$@"; do
       pin_cli
       ;;
     codex) as_user 'set -o pipefail; curl -fsSL https://chatgpt.com/codex/install.sh | CODEX_NON_INTERACTIVE=1 sh' ;;
+    acp) install_acp ;;
     adb) apt_install adb ;;
     docker) apt_install docker-cli docker-compose ;;
     dockerd) install_dockerd ;;

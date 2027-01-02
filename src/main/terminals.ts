@@ -35,8 +35,6 @@ export interface TerminalRequest {
   waitLimit?: boolean;
   /** 登录时的账号名称。 */
   account?: string;
-  /** kind 为 login 且有值时，给这个 MCP 服务做 OAuth 授权。 */
-  mcpServer?: string;
   cols: number;
   rows: number;
 }
@@ -51,7 +49,6 @@ export interface TerminalInfo {
   sessionId: string;
   account: string;
   accountId: string;
-  mcpServer?: string;
   title: string;
   running: boolean;
   /** CLI 正在执行当前回合。 */
@@ -166,7 +163,6 @@ export class Terminals {
       sessionId: request.resume ?? request.continue?.sessionId ?? request.from ?? "",
       account: request.account ?? "",
       accountId: "",
-      mcpServer: request.mcpServer,
       title: "",
       running: true,
       busy: false,
@@ -481,7 +477,7 @@ export class Terminals {
       item.info.limit = null;
       item.info.limitWait = false;
       this.clearIdle(item);
-      this.note(item, request.kind === "login" ? `${request.mcpServer ? "授权" : "登录"}${code === 0 ? "完成" : `未完成（退出码 ${code}）`}` : `会话已结束（退出码 ${code}）`);
+      this.note(item, request.kind === "login" ? `登录${code === 0 ? "完成" : `未完成（退出码 ${code}）`}` : `会话已结束（退出码 ${code}）`);
       this.changed();
       return;
     }
@@ -507,16 +503,6 @@ export class Terminals {
   }
 
   private async login(item: Terminal, request: TerminalRequest): Promise<number> {
-    if (request.mcpServer) {
-      // 授权页由工具自己在虚拟机浏览器里打开，回调也落在虚拟机里。
-      const run = await this.api<{ account: { id: string; name: string }; remoteCommand: string }>("POST", "/mcp/login-command", {
-        agent: request.agent,
-        name: request.mcpServer,
-      });
-      item.info.accountId = run.account.id;
-      this.changed();
-      return this.exec(item, run.remoteCommand);
-    }
     const { account, remoteCommand } = await this.api<{ account: { id: string }; remoteCommand: string }>("POST", "/login-command", {
       agent: request.agent,
       name: request.account,

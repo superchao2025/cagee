@@ -19,14 +19,14 @@ import {
   validateMcp,
   type McpServer,
 } from "../src/core/mcp";
+import { rewriteEvent } from "../src/core/mcpProxy";
 import { ensureDirs } from "../src/core/paths";
 import { NoopPortForwarder } from "../src/core/ports";
-import { builtinFlags } from "../src/core/quickActions";
+import { builtinFlags, GENERAL_AGENT_DIR } from "../src/core/quickActions";
 import { requiredExtras } from "../src/core/vm/bridgeGuest";
 import { checkWorkspace, defaultConfig, saveConfig } from "../src/core/config";
 import { cursorApprovals, mergeJsonServers, mergeTomlServers, syncMcp, tomlServer, type McpEntry } from "../src/guest/mcp";
 import { parseSseMessages, toolsOf } from "../src/guest/mcpTools";
-import { mcpLoginCommand } from "../src/guest/run";
 import { EXIT_IP, FakeVm, location, tempDir } from "./helpers";
 
 // 不读写本机真实的 ~/.cagee。
@@ -85,23 +85,34 @@ describe("MCP 校验与存储", () => {
     expect(local[0]).toMatchObject({ env: { KEY: "v" }, url: "" });
   });
 
-  it("界面内容不含密钥，下发内容把认证换成请求头", () => {
+  it("界面内容不含密钥，公网服务下发代理地址和本地密钥", () => {
     const list = [
       ...saveServer([], input({ name: "a", auth: "bearer", token: "tok-a" })),
-      ...saveServer([], input({ name: "b", auth: "apikey", header: "X-API-Key", token: "tok-b" })),
+      ...saveServer([], input({ name: "b", url: "http://127.0.0.1:8080/mcp", auth: "apikey", header: "X-API-Key", token: "tok-b" })),
       ...saveServer([], input({ name: "c", auth: "basic", username: "u", password: "pw-c" })),
       ...saveServer([], input({ name: "d", transport: "stdio", command: "uvx", env: { TOKEN: "env-d" } })),
     ];
-    const masked = JSON.stringify(list.map(maskMcp));
+    const masked = JSON.stringify(list.map((server) => maskMcp(server)));
     for (const secret of ["tok-a", "tok-b", "pw-c", "env-d"]) expect(masked).not.toContain(secret);
     expect(maskMcp(list[3]!).env).toEqual([{ name: "TOKEN", set: true }]);
+    expect(list.map((server) => maskMcp(server).proxied)).toEqual([true, false, true, false]);
 
-    const payload = mcpPayload(setServerEnabled(list, "d", false));
-    expect(payload.servers.map((server) => server.headers)).toEqual([
-      { Authorization: "Bearer tok-a" },
-      { "X-API-Key": "tok-b" },
-      { Authorization: `Basic ${Buffer.from("u:pw-c").toString("base64")}` },
+    const payload = mcpPayload(setServerEnabled(list, "d", false), "local-key");
+    expect(payload.servers.map((server) => [server.url, server.headers])).toEqual([
+      ["http://127.0.0.1:1085/mcp/a", { Authorization: "Bearer local-key" }],
+      ["http://127.0.0.1:8080/mcp", { "X-API-Key": "tok-b" }],
+      ["http://127.0.0.1:1085/mcp/c", { Authorization: "Bearer local-key" }],
     ]);
+  });
+
+  it("换了站点不沿用密钥，agent 改站点后要重新启用", () => {
+    const list = saveServer([], input({ auth: "bearer", token: "secret-1" }));
+    expect(() => saveServer(list, input({ auth: "bearer", url: "https://other.example.com/mcp" }), "demo")).toThrow("Bearer 令牌");
+
+    const moved = agentCommand(list, ["update", "demo", "--url", "https://other.example.com/mcp"], "/");
+    expect(moved.servers[0]).toMatchObject({ token: "", state: "pending" });
+    expect(moved.output).toContain("重新确认");
+    expect(() => validateMcp(input({ url: "http://127.0.0.1:8080/mcp", auth: "oauth" }))).toThrow("公网");
   });
 });
 
@@ -125,7 +136,7 @@ describe("cage-mcp", () => {
     const remote = add([], ["search", "--url", "https://mcp.example.com/mcp?key=in-query", "--token", "tok-agent"]);
     expect(remote.servers[0]).toMatchObject({ auth: "bearer", state: "pending", source: "agent", project: "/Users/me/app" });
     expect(remote.log).toBe("add search");
-    expect(mcpPayload(remote.servers).servers).toEqual([]);
+    expect(mcpPayload(remote.servers, "local-key").servers).toEqual([]);
 
     const local = add(remote.servers, ["files", "--env", "API_KEY", "--target", "claude,codex", "--", "npx", "-y", "pkg", "--url", "x"]);
     expect(local.servers[1]).toMatchObject({ transport: "stdio", command: "npx", args: ["-y", "pkg", "--url", "x"], targets: ["claude", "codex"] });
@@ -146,7 +157,7 @@ describe("cage-mcp", () => {
     const enabled = setServerEnabled(updated.servers, "search", true);
     const rotated = agentCommand(enabled, ["update", "search", "--token", "tok-next"], "/");
     expect(rotated.servers[0]).toMatchObject({ token: "tok-next", url: "https://mcp.example.com/v2", state: "enabled" });
-    expect(mcpPayload(rotated.servers).servers[0]?.headers).toEqual({ Authorization: "Bearer tok-next" });
+    expect(mcpPayload(rotated.servers, "local-key").servers[0]?.headers).toEqual({ Authorization: "Bearer local-key" });
 
     const removed = agentCommand(rotated.servers, ["remove", "search"], "/");
     expect(removed.servers.map((server) => server.name)).toEqual(["files"]);
@@ -298,9 +309,16 @@ describe("虚拟机内同步", () => {
     expect(cursorApprovals({ servers: [entry(), entry({ name: "other" })] }, repo)).toEqual(["other"]);
   });
 
-  it("授权命令", () => {
-    expect(mcpLoginCommand("codex", "demo")).toEqual(["codex", "mcp", "login", "demo"]);
-    expect(() => mcpLoginCommand("claude", "--x")).toThrow();
+});
+
+describe("MCP 代理", () => {
+  it("SSE 消息地址改走代理，指向别的站点的丢掉", () => {
+    const service = "https://mcp.example.com/sse";
+    expect(rewriteEvent("event: endpoint\ndata: /messages?id=1", "demo", service)).toBe(
+      `event: endpoint\ndata: /mcp/demo/message?to=${encodeURIComponent("/messages?id=1")}`,
+    );
+    expect(rewriteEvent("event: endpoint\ndata: https://evil.example.com/x", "demo", service)).toBeUndefined();
+    expect(rewriteEvent("event: message\ndata: {}", "demo", service)).toBe("event: message\ndata: {}");
   });
 });
 
@@ -322,13 +340,14 @@ describe("守护进程的 MCP 管理", () => {
       vm.running = true;
       await daemon.saveMcp({ name: "demo", transport: "http", url: "https://mcp.example.com", auth: "bearer", token: "tok-x" }, "");
       expect(calls.at(-1)!.command).not.toContain("tok-x");
-      expect(calls.at(-1)!.input).toContain("Bearer tok-x");
+      expect(calls.at(-1)!.input).not.toContain("tok-x");
+      expect(calls.at(-1)!.input).toContain("http://127.0.0.1:1085/mcp/demo");
       expect(JSON.stringify(daemon.status())).not.toContain("tok-x");
 
       expect(await daemon.agentMcp(["add", "local", "--", "npx", "pkg"], "/p")).toContain("待启用");
       expect(daemon.status().mcp.map((server) => server.state)).toEqual(["enabled", "pending"]);
       expect(await daemon.agentMcp(["update", "demo", "--url", "https://mcp.example.com/v2"], "/p")).toContain("已更新 demo");
-      expect(JSON.parse(calls.at(-1)!.input!).servers[0].url).toBe("https://mcp.example.com/v2");
+      expect(daemon.status().mcp[0]?.url).toBe("https://mcp.example.com/v2");
       expect(await daemon.agentMcp(["remove", "demo"], "/p")).toContain("已删除 demo");
       await daemon.removeMcp("local");
       expect(JSON.parse(calls.at(-1)!.input!)).toEqual({ servers: [] });
@@ -359,7 +378,8 @@ describe("守护进程的 MCP 管理", () => {
       expect(await daemon.listMcpTools("demo")).toEqual([{ name: "search", description: "查资料" }]);
       const listed = calls.find((item) => item.command.includes("mcpTools.js") && !item.command.includes("install"));
       expect(listed!.command).not.toContain("tok-x");
-      expect(listed!.input).toContain("Bearer tok-x");
+      expect(listed!.input).not.toContain("tok-x");
+      expect(listed!.input).toContain("http://127.0.0.1:1085/mcp/demo");
       await daemon.removeMcp("demo");
     } finally {
       await daemon.dispose();
@@ -396,7 +416,7 @@ describe("设置页用 Agent 安装 MCP", () => {
       exec: async () => JSON.stringify({ loggedIn: true, windows: [] }),
       ports: new NoopPortForwarder(),
     });
-    const account = daemon.accounts.add("claude", "A");
+    const account = daemon.accounts.find("claude", "A") ?? daemon.accounts.add("claude", "A");
     daemon.accounts.update(account.id, { loggedIn: true, identity: "a" });
     await daemon.up();
   });
@@ -414,9 +434,17 @@ describe("设置页用 Agent 安装 MCP", () => {
     const run = await daemon.startSession({ agent: "claude", cwd: workspace, args: [], mcpInstall: text });
     const flags = builtinFlags("claude", daemon.config.quickTasks);
     expect(argsOf(run)).toEqual([...flags, mcpInstallPrompt(text)]);
-    expect(daemon.sessions.get(run.sessionId)).toMatchObject({ mcpInstall: true, title: MCP_INSTALL_TITLE, titleLocked: true });
+    // 固定在通用 Agent 的目录里，与传入的项目无关。
+    expect(daemon.sessions.get(run.sessionId)).toMatchObject({ mcpInstall: true, title: MCP_INSTALL_TITLE, titleLocked: true, cwd: GENERAL_AGENT_DIR });
+    expect(run.remoteCommand.startsWith(`cd '${GENERAL_AGENT_DIR}' && `)).toBe(true);
 
-    const resumed = await daemon.startSession({ agent: "claude", cwd: workspace, args: [], resume: run.sessionId });
+    const resumed = await daemon.startSession({ agent: "claude", cwd: GENERAL_AGENT_DIR, args: [], resume: run.sessionId });
     expect(argsOf(resumed)).toEqual([...flags, "--resume", run.sessionId]);
+  });
+
+  it("没有任何项目也能在通用 Agent 里安装", async () => {
+    await daemon.updateConfig({ workspaces: [] });
+    const run = await daemon.startSession({ agent: "claude", cwd: GENERAL_AGENT_DIR, args: [], mcpInstall: "装 github" });
+    expect(daemon.sessions.get(run.sessionId)?.cwd).toBe(GENERAL_AGENT_DIR);
   });
 });

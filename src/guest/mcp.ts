@@ -9,7 +9,7 @@ import { root, withLock } from "./common";
 export type McpTransport = "stdio" | "http" | "sse";
 export type McpTarget = "claude" | "codex" | "cursor" | "grok";
 
-/** 宿主下发的一条服务：认证信息已经换成请求头。 */
+/** 宿主下发的一条服务：认证信息已经换成请求头；公网远程服务是宿主代理地址和本地密钥。 */
 export interface McpEntry {
   name: string;
   transport: McpTransport;
@@ -314,11 +314,10 @@ export function cursorApprovals(payload: McpPayload, cwd: string): string[] {
 }
 
 /** Cursor 默认不启用用户没确认过的服务；只对 cagee 管理的这些执行启用。 */
-export function enableCursorServers(binary: string, env: NodeJS.ProcessEnv, only = ""): void {
+export function enableCursorServers(binary: string, env: NodeJS.ProcessEnv): void {
   const payload = readPayload();
   if (!payload) return;
   for (const name of cursorApprovals(payload, process.cwd())) {
-    if (only && name !== only) continue;
     try {
       execFileSync(binary, ["mcp", "enable", name], { env, stdio: "ignore", timeout: 10_000 });
     } catch {

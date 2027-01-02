@@ -10,6 +10,8 @@ export const ADB_VSOCK_PORT = 1081;
 export const IOS_VSOCK_PORT = 1082;
 export const DOCKER_VSOCK_PORT = 1083;
 export const BUILD_VSOCK_PORT = 1084;
+/** 虚拟机里同号的回环端口经这个通道接到宿主的 MCP 代理。 */
+export const MCP_VSOCK_PORT = 1085;
 
 export interface VfkitSpec {
   cpus: number;
@@ -37,6 +39,7 @@ export function vfkitArgs(spec: VfkitSpec): string[] {
     "--device", `virtio-vsock,port=${IOS_VSOCK_PORT},socketURL=${paths.iosSocket},listen`,
     "--device", `virtio-vsock,port=${DOCKER_VSOCK_PORT},socketURL=${paths.dockerSocket},listen`,
     "--device", `virtio-vsock,port=${BUILD_VSOCK_PORT},socketURL=${paths.buildSocket},listen`,
+    "--device", `virtio-vsock,port=${MCP_VSOCK_PORT},socketURL=${paths.mcpSocket},listen`,
     "--device", `virtio-serial,logFilePath=${path.join(paths.logs, "console.log")}`,
     "--device", "virtio-rng",
     "--device", "virtio-balloon",

@@ -110,6 +110,19 @@ async function clipboardImage(): Promise<{ data: Buffer; ext: string } | undefin
   return undefined;
 }
 
+/** 在访达里复制的文件。浏览器的粘贴事件可能只给图标，要直接读系统剪贴板。 */
+export async function clipboardFiles(): Promise<string[]> {
+  const files = new Set<string>();
+  for (const item of await clipboard.read()) {
+    const list = await blobBytes(item, "text/uri-list");
+    for (const line of clipboardFileUrls(list?.toString("utf8") ?? "")) {
+      const file = hostFilePath(line);
+      if (file && fs.existsSync(file)) files.add(file);
+    }
+  }
+  return [...files];
+}
+
 async function writeGuest(name: string, data: Buffer, timeoutMs: number): Promise<string> {
   const guest = `${GUEST_PASTE_DIR}/${name}`;
   await sshExec(

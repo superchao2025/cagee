@@ -76,6 +76,9 @@ export const paths = {
   get buildSocket() {
     return path.join(homeDir(), "run", "build.sock");
   },
+  get mcpSocket() {
+    return path.join(homeDir(), "run", "mcp.sock");
+  },
   /** 待安装的 iOS 应用副本；虚拟机看不到这个目录。 */
   get iosApps() {
     return path.join(homeDir(), "private", "ios-apps");

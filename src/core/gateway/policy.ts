@@ -110,4 +110,6 @@ export const installDomains = [
   "release-assets.githubusercontent.com",
   "dl.k8s.io",
   "cdn.dl.k8s.io",
+  // 对话页的 ACP 适配器。
+  "registry.npmjs.org",
 ] as const;

@@ -37,6 +37,26 @@ interface CageBridge {
   openLink(url: string, accountId: string): Promise<void>;
   openHostLink(url: string): Promise<void>;
   onNavigate(listener: (view: string) => void): void;
+  onCloseTab(listener: () => void): void;
+  theme: {
+    get(): Promise<import("../main/theme").ThemeSource>;
+    set(value: import("../main/theme").ThemeSource): Promise<void>;
+  };
+  chats: {
+    open(chainId: string): Promise<import("../main/chats").ChatSnapshot>;
+    activity(): Promise<import("../main/chats").ChatActivity[]>;
+    send(message: import("../main/chats").ChatSend): Promise<string>;
+    cancel(chainId: string): Promise<void>;
+    permission(chainId: string, requestId: string, optionId: string): Promise<void>;
+    setMode(chainId: string, modeId: string): Promise<void>;
+    setOption(chainId: string, optionId: string, value: string): Promise<void>;
+    release(chainId: string): Promise<void>;
+    attach(file: File): Promise<import("../main/chatFiles").ChatAttachment | null>;
+    attachData(name: string, data: ArrayBuffer): Promise<import("../main/chatFiles").ChatAttachment>;
+    attachClipboard(): Promise<import("../main/chatFiles").ChatAttachment[]>;
+    revealFile(chainId: string, fileId: string): Promise<void>;
+    subscribe(listener: (event: import("../main/chats").ChatEvent) => void): void;
+  };
   terminals: {
     list(): Promise<TerminalInfo[]>;
     output(id: string): Promise<string>;
@@ -64,6 +84,7 @@ declare module "@novnc/novnc" {
     constructor(target: Element, url: string);
     scaleViewport: boolean;
     resizeSession: boolean;
+    background: string;
     clipboardPasteFrom(text: string): void;
     focus(): void;
     disconnect(): void;
